@@ -189,6 +189,15 @@ constexpr int kApMaxClients = 2;
 constexpr const char *kTimezone = "EET-2EEST,M3.5.0/3,M10.5.0/4";   // Київ
 constexpr int kMinValidYear = 2025;
 
+// ---------------- Оновлення прошивки (GitHub Releases) ----------------
+constexpr const char *kOtaRepo = "J3sus777/ESP32-S3-FortiGuardMON";   // публічний репозиторій з випусками
+constexpr const char *kOtaAsset = "fortiguard.bin";    // файл прошивки у випуску
+constexpr size_t kOtaJsonMax = 64 * 1024;              // відповідь api.github.com (releases/latest)
+constexpr size_t kOtaUrlMax = 512;
+constexpr uint32_t kOtaStack = 8192;
+constexpr uint32_t kOtaRestartDelayMs = 4000;          // після запису — перезапуск
+constexpr int64_t kOtaValidAfterSec = 60;              // нова прошивка робоча, якщо є IP і пропрацювала стільки
+
 // ---------------- Пам'ять ----------------
 constexpr uint32_t kHeapLogPeriodMs = 10 * 60 * 1000;
 

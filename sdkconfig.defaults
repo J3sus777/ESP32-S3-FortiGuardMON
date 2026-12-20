@@ -32,3 +32,6 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
 
 # Аварійний дамп у флеш (розділ coredump)
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+
+# Оновлення з GitHub: нова прошивка підтверджується після запуску (ota_tick), інакше — відкат на попередню
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

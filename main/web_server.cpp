@@ -21,6 +21,7 @@
 #include "fortios.h"
 #include "health.h"
 #include "net.h"
+#include "ota.h"
 #include "psirt.h"
 #include "storage.h"
 #include "telegram.h"
@@ -1088,6 +1089,37 @@ static esp_err_t h_psirt_post(httpd_req_t *req)
 // ---------------------------------------------------------------------------
 static void restart_cb(void *) { esp_restart(); }
 
+// Оновлення з GitHub: POST — перевірити й встановити (пароль веб-інтерфейсу), GET — стан
+static esp_err_t h_ota_post(httpd_req_t *req)
+{
+    if (!require_auth(req)) {
+        return ESP_OK;
+    }
+    char body[cfg::kHttpMaxBody];
+    if (!read_body(req, body, sizeof(body))) {
+        return ESP_OK;
+    }
+    const bool ok = confirm_password(req, body);
+    memset(body, 0, sizeof(body));
+    if (!ok) {
+        return ESP_OK;
+    }
+    if (!ota_start()) {
+        return json_err(req, "409 Conflict", "Оновлення вже триває");
+    }
+    return json_ok(req);
+}
+
+static esp_err_t h_ota_get(httpd_req_t *req)
+{
+    if (!require_auth(req)) {
+        return ESP_OK;
+    }
+    char buf[512];
+    ota_json(buf, sizeof(buf));
+    return send_json(req, "200 OK", buf);
+}
+
 static esp_err_t h_restart(httpd_req_t *req)
 {
     if (!require_auth(req)) {
@@ -1332,6 +1364,8 @@ static esp_err_t start_server()
         {"/api/psirt", HTTP_POST, h_psirt_post},
         {"/api/psirt/test", HTTP_POST, h_psirt_test},
         {"/api/restart", HTTP_POST, h_restart},
+        {"/api/ota", HTTP_POST, h_ota_post},
+        {"/api/ota", HTTP_GET, h_ota_get},
         {"/api/wifi", HTTP_GET, h_wifi_get},
         {"/api/wifi", HTTP_POST, h_wifi_post},
         {"/api/wifi/scan", HTTP_GET, h_wifi_scan},

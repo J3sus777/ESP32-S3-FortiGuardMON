@@ -20,6 +20,7 @@
 #include "https.h"
 #include "led.h"
 #include "net.h"
+#include "ota.h"
 #include "psirt.h"
 #include "storage.h"
 #include "telegram.h"
@@ -83,6 +84,7 @@ extern "C" void app_main()
         vTaskDelay(pdMS_TO_TICKS(cfg::kMemCheckMs));
         health_mem_tick();
         report_tick();
+        ota_tick();
         if (ms % cfg::kHeapLogPeriodMs == 0) {
             log_heap();
         }

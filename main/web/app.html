@@ -124,6 +124,7 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 <div class="row"><span>Причина запуску</span><span id="reset"></span></div>
 <div class="row"><span>Прошивка</span><span id="fw"></span></div>
 <button class="btn sec" id="restart">Перезавантажити</button>
+<button class="btn sec" id="otabtn">Оновитись</button>
 <div class="msg" id="svm"></div>
 </div>
 </section>
@@ -853,6 +854,24 @@ $('pinrst').onclick=async()=>{
  if(pw===null)return;
  try{const j=await api('/api/pin/reset',{password:pw});msg('pinm',j.ok?'PIN-код скинуто':j.error,j.ok);loadPin();}catch(x){}};
 $('logout').onclick=async()=>{try{await api('/api/logout',{});}catch(x){}location.href='/';};
+// Оновлення з GitHub: перевірка й встановлення найновішої версії, далі — стан до перезапуску
+$('otabtn').onclick=async()=>{
+ const p=await askPw('Перевірити наявність нової версії на GitHub і встановити її? Після встановлення пристрій перезапуститься.','svm');
+ if(p===null)return;
+ const b=$('otabtn');b.disabled=true;
+ try{
+  const j=await api('/api/ota',{password:p});
+  if(!j.ok){msg('svm',j.error,false);b.disabled=false;return;}
+  for(;;){
+   await sleep(1000);
+   let o;try{o=await api('/api/ota');}catch(x){msg('svm','Пристрій перезапускається… оновіть сторінку за ~30 с',true);break;}
+   if(o.state===1){msg('svm',o.msg,true);continue;}
+   if(o.state===3){msg('svm',o.msg+' '+o.progress+'%',true);continue;}
+   if(o.state===4){msg('svm',o.msg+' Оновіть сторінку за ~30 с',true);break;}
+   msg('svm',o.msg,o.state===2);break;
+  }
+ }catch(x){}
+ b.disabled=false;};
 $('restart').onclick=async()=>{if(!await ask('Перезавантажити пристрій?'))return;
  try{await api('/api/restart',{});msg('svm','Перезавантаження… оновіть сторінку за ~20 с',true);}catch(x){}};
 
