@@ -20,13 +20,18 @@ if ($a -le $b) { throw "Нова версія $Version має бути біль�
 
 [IO.File]::WriteAllText((Join-Path (Get-Location) 'version.txt'), "$Version`n")
 
-# Збірка в середовищі ESP-IDF
-. C:\Espressif\tools\Microsoft.v6.1.1.PowerShell_profile.ps1 *> $null
-idf.py build
-if ($LASTEXITCODE -ne 0) { git checkout -- version.txt; throw "Збірка не вдалася" }
+# Збірка в середовищі ESP-IDF (reconfigure — версія з version.txt читається під час конфігурації)
 $bin = 'build\fortiguard.bin'
-$desc = & python -c "import sys;d=open(sys.argv[1],'rb').read(256);print(d[48:80].split(b'\0')[0].decode())" $bin
-if ($desc -ne $Version) { throw "У зібраній прошивці версія '$desc', очікувалась $Version" }
+try {
+    . C:\Espressif\tools\Microsoft.v6.1.1.PowerShell_profile.ps1 *> $null
+    idf.py reconfigure build
+    if ($LASTEXITCODE -ne 0) { throw "Збірка не вдалася" }
+    $desc = & python -c "import sys;d=open(sys.argv[1],'rb').read(256);print(d[48:80].split(b'\0')[0].decode())" $bin
+    if ($desc -ne $Version) { throw "У зібраній прошивці версія '$desc', очікувалась $Version" }
+} catch {
+    git checkout -- version.txt
+    throw
+}
 
 git add version.txt
 git commit -m "Release $tag"
