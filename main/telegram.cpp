@@ -1,0 +1,1517 @@
+#include "telegram.h"
+
+#include <atomic>
+#include <cinttypes>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <strings.h>
+
+#include "cJSON.h"
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+#include "fortios.h"
+#include "web_server.h"
+#include "auth.h"
+#include "health.h"
+#include "https.h"
+#include "net.h"
+#include "psirt.h"
+#include "storage.h"
+#include "time_sync.h"
+#include "util.h"
+
+static const char *TAG = "telegram";
+
+struct TgMsg {
+    char chat[cfg::kChatIdMaxLen + 1];   // "" — за targets
+    uint8_t targets;
+    uint8_t sent;                        // уже доставлено (біти kTgOwner/kTgGroup)
+    uint8_t kb;                          // TgKeyboard
+    char *text;                          // у PSRAM, звільняє задача
+};
+
+static SemaphoreHandle_t s_mtx;          // s_cfg
+static TelegramSettings s_cfg;
+static TelegramSettings s_tg;            // копія для задачі
+static std::atomic<bool> s_cfg_changed{true};
+
+static QueueHandle_t s_queue;
+static TaskHandle_t s_task;
+static esp_http_client_handle_t s_client;
+static char *s_rx;
+static size_t s_rx_len;
+static bool s_rx_trunc;
+static char *s_tx;
+static char s_url[200];
+static char s_bot_name[48];
+static bool s_commands_set = false;
+static int64_t s_offset = 0;
+static bool s_offset_synced = false;
+
+static std::atomic<bool> s_test_req{false};
+static std::atomic<int> s_test_result{0};
+static std::atomic<bool> s_check_req{false};
+static std::atomic<int> s_check_state{0};
+static char s_check_text[340];
+
+static int64_t mono_ms() { return esp_timer_get_time() / 1000; }
+
+static void *ps_alloc(size_t n)
+{
+    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : malloc(n);
+}
+
+// ---------------------------------------------------------------------------
+// Налаштування
+// ---------------------------------------------------------------------------
+void telegram_get_settings(TelegramSettings *out)
+{
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    *out = s_cfg;
+    xSemaphoreGive(s_mtx);
+}
+
+esp_err_t telegram_save_settings(const TelegramSettings &in)
+{
+    if (storage_set_str("tg_token", in.token) != ESP_OK || storage_set_str("tg_chat", in.chat_id) != ESP_OK ||
+        storage_set_str("tg_group", in.group_id) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    s_cfg = in;
+    xSemaphoreGive(s_mtx);
+    s_cfg_changed = true;
+    if (s_task) {
+        xTaskNotifyGive(s_task);
+    }
+    ESP_LOGI(TAG, "Налаштування Telegram оновлено");
+    return ESP_OK;
+}
+
+esp_err_t telegram_clear_settings()
+{
+    storage_erase("tg_token");
+    storage_erase("tg_chat");
+    storage_erase("tg_group");
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    memset(&s_cfg, 0, sizeof(s_cfg));
+    xSemaphoreGive(s_mtx);
+    s_cfg_changed = true;
+    if (s_task) {
+        xTaskNotifyGive(s_task);
+    }
+    ESP_LOGW(TAG, "Налаштування Telegram скинуто");
+    return ESP_OK;
+}
+
+bool telegram_configured()
+{
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    bool ok = s_cfg.token[0] && s_cfg.chat_id[0];
+    xSemaphoreGive(s_mtx);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// HTTP
+// ---------------------------------------------------------------------------
+static esp_err_t http_event(esp_http_client_event_t *evt)
+{
+    if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0) {
+        size_t room = cfg::kTgRxBufSize - 1 - s_rx_len;
+        size_t n = static_cast<size_t>(evt->data_len);
+        if (n > room) {
+            n = room;
+            s_rx_trunc = true;
+        }
+        memcpy(s_rx + s_rx_len, evt->data, n);
+        s_rx_len += n;
+        s_rx[s_rx_len] = '\0';
+    }
+    return ESP_OK;
+}
+
+static void close_client()
+{
+    if (s_client) {
+        esp_http_client_cleanup(s_client);
+        s_client = nullptr;
+    }
+}
+
+static bool ensure_client()
+{
+    if (s_client) {
+        return true;
+    }
+    esp_http_client_config_t c = {};
+    c.url = cfg::kTgHost;
+    c.timeout_ms = cfg::kTgHttpTimeoutMs;
+    c.crt_bundle_attach = esp_crt_bundle_attach;
+    c.event_handler = http_event;
+    c.buffer_size = 2048;
+    c.buffer_size_tx = 1024;
+    c.disable_auto_redirect = true;
+    c.keep_alive_enable = true;
+    s_client = esp_http_client_init(&c);
+    if (!s_client) {
+        ESP_LOGE(TAG, "esp_http_client_init не вдалося");
+        return false;
+    }
+    return true;
+}
+
+// HTTP-статус або -1 при мережевій помилці. Відповідь — у s_rx
+static int http_call(const char *method_and_query, const char *json_body)
+{
+    snprintf(s_url, sizeof(s_url), "%s/bot%s/%s", cfg::kTgHost, s_tg.token, method_and_query);
+    int status = -1;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        bool reused = s_client != nullptr;
+        if (!ensure_client()) {
+            break;
+        }
+        esp_http_client_set_url(s_client, s_url);
+        if (json_body) {
+            esp_http_client_set_method(s_client, HTTP_METHOD_POST);
+            esp_http_client_set_header(s_client, "Content-Type", "application/json");
+            esp_http_client_set_post_field(s_client, json_body, static_cast<int>(strlen(json_body)));
+        } else {
+            esp_http_client_set_method(s_client, HTTP_METHOD_GET);
+            esp_http_client_delete_header(s_client, "Content-Type");
+            esp_http_client_set_post_field(s_client, nullptr, 0);
+        }
+        s_rx_len = 0;
+        s_rx_trunc = false;
+        s_rx[0] = '\0';
+        // Без спільного TLS-м'ютекса: бот не повинен чекати, поки задача перевірки завантажує сторінки
+        // docs.fortinet.com і CSAF (на повільному Wi-Fi — хвилини). Буфери TLS — у PSRAM, два з'єднання вміщуються.
+        esp_err_t err = esp_http_client_perform(s_client);
+        if (err == ESP_OK) {
+            status = esp_http_client_get_status_code(s_client);
+            break;
+        }
+        ESP_LOGW(TAG, "Запит не вдався: %s", esp_err_to_name(err));
+        close_client();
+        if (!reused || !g_have_ip) {
+            break;   // повтор — лише якщо обірвалося повторно використане з'єднання
+        }
+    }
+    return status;
+}
+
+// ---------------------------------------------------------------------------
+// Продукти в боті: порядок показу (меню, довідка, кнопки) — як у веб-інтерфейсі.
+// Мітки кнопок містять індекс FwGroup ("f:N", "c:N"), тож кнопки під старими повідомленнями працюють і далі.
+// ---------------------------------------------------------------------------
+struct TgProd {
+    uint8_t grp;        // FwGroup (= PsProduct)
+    const char *slug;   // команда актуальних релізів; вразливості — "cve" + slug
+    const char *name;   // назва в меню, довідці й на кнопці
+    bool plat;          // релізи за платформами (FortiClient)
+};
+static const TgProd kTgProd[] = {
+    {kGrpFortiOS, "fortios", "FortiOS", false},
+    {kGrpFortiSwitch, "fortiswitchos", "FortiSwitchOS", false},
+    {kGrpFortiClient, "forticlient", "FortiClient", true},
+    {kGrpFortiAuth, "fortiauthenticator", "FortiAuthenticator", false},
+    {kGrpFortiNac, "fortinac", "FortiNAC-F", false},
+    {kGrpFortiWeb, "fortiweb", "FortiWeb", false},
+    {kGrpFortiMgr, "fortimanager", "FortiManager", false},
+    {kGrpFortiAnalyzer, "fortianalyzer", "FortiAnalyzer", false},
+    {kGrpFortiSiem, "fortisiem", "FortiSIEM", false},
+    {kGrpFortiPam, "fortipam", "FortiPAM", false},
+    {kGrpFortiSoar, "fortisoar", "FortiSOAR", false},
+};
+constexpr int kTgProdCount = sizeof(kTgProd) / sizeof(kTgProd[0]);
+static_assert(kTgProdCount == kGrpCount, "кожна група продуктів — у боті");
+static_assert(static_cast<int>(kGrpCount) == static_cast<int>(kPsCount), "групи релізів і продукти PSIRT — однаково");
+static_assert(int(kGrpFortiSoar) == int(kPsFortiSoar) && int(kGrpFortiMgr) == int(kPsFortiMgr) &&
+                  int(kGrpFortiNac) == int(kPsFortiNac),
+              "порядок груп релізів і продуктів PSIRT");
+
+// ---------------------------------------------------------------------------
+// Inline-кнопки під відповідями
+// ---------------------------------------------------------------------------
+enum TgKeyboard : uint8_t {
+    kKbNone = 0,
+    kKbFirmware,    // під /Firmware: кнопки продуктів → актуальні релізи ("f:N")
+    kKbCve,         // під /CVE: кнопки продуктів → останні вразливості ("c:N")
+    kKbReport,      // під /Report: звіт Critical/High і Medium/Low
+    kKbReportLow,   // під звітом Critical/High: лише Medium/Low
+    kKbSystem,      // під /System: адмін-кнопки (лише власник, діють kAdminSessionSec після PIN-коду)
+    kKbResetFw,     // підтвердження «Обнулити Firmware»
+    kKbResetCve,    // підтвердження «Обнулити CVE»
+};
+
+struct TgBtn {
+    const char *text;
+    const char *data;   // callback_data — див. parse_callback()
+};
+static const TgBtn kBtnReportHigh = {"Report (Critical/High)", "r:h"};
+static const TgBtn kBtnReportLow = {"Report (Medium/Low)", "r:l"};
+
+static void kb_button(cJSON *row, const char *text, const char *data)
+{
+    cJSON *b = cJSON_CreateObject();
+    if (!b) {
+        return;
+    }
+    cJSON_AddStringToObject(b, "text", text);
+    cJSON_AddStringToObject(b, "callback_data", data);
+    cJSON_AddItemToArray(row, b);
+}
+
+static cJSON *kb_row(cJSON *rows)
+{
+    cJSON *r = cJSON_CreateArray();
+    cJSON_AddItemToArray(rows, r);
+    return r;
+}
+
+static void add_keyboard(cJSON *root, int kb)
+{
+    cJSON *rm = cJSON_AddObjectToObject(root, "reply_markup");
+    cJSON *rows = rm ? cJSON_AddArrayToObject(rm, "inline_keyboard") : nullptr;
+    if (!rows) {
+        return;
+    }
+    switch (kb) {
+    case kKbFirmware:
+    case kKbCve: {
+        // Продукти — по 2 в ряд
+        const char prefix = kb == kKbFirmware ? 'f' : 'c';
+        cJSON *row = nullptr;
+        for (int i = 0; i < kTgProdCount; i++) {
+            if (i % 2 == 0) {
+                row = kb_row(rows);
+            }
+            char data[8];
+            snprintf(data, sizeof(data), "%c:%d", prefix, kTgProd[i].grp);
+            kb_button(row, kTgProd[i].name, data);
+        }
+        break;
+    }
+    case kKbReport:
+        kb_button(kb_row(rows), kBtnReportHigh.text, kBtnReportHigh.data);
+        kb_button(kb_row(rows), kBtnReportLow.text, kBtnReportLow.data);
+        break;
+    case kKbReportLow:
+        kb_button(kb_row(rows), kBtnReportLow.text, kBtnReportLow.data);
+        break;
+    case kKbSystem: {
+        cJSON *row = kb_row(rows);
+        kb_button(row, "🔄 Перевірити релізи", "a:f");
+        kb_button(row, "🔄 Перевірити CVE", "a:c");
+        row = kb_row(rows);
+        kb_button(row, "🗑 Обнулити Firmware", "a:rf");
+        kb_button(row, "🗑 Обнулити CVE", "a:rc");
+        // Вмикач — за поточним станом
+        if (web_server_enabled()) {
+            kb_button(kb_row(rows), "🔒 Вимкнути веб-інтерфейс", "a:w0");
+        } else {
+            kb_button(kb_row(rows), "🔓 Увімкнути веб-інтерфейс", "a:w1");
+        }
+        break;
+    }
+    case kKbResetFw:
+    case kKbResetCve: {
+        cJSON *row = kb_row(rows);
+        kb_button(row, "✅ Так, обнулити", kb == kKbResetFw ? "a:xf" : "a:xc");
+        kb_button(row, "✖️ Скасувати", "a:n");
+        break;
+    }
+    default:
+        break;
+    }
+}
+static int send_text(const char *chat_id, const char *text, int kb = kKbNone)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        return -1;
+    }
+    cJSON_AddStringToObject(root, "chat_id", chat_id);
+    cJSON_AddStringToObject(root, "text", text);
+    cJSON_AddStringToObject(root, "parse_mode", "HTML");
+    if (kb != kKbNone) {
+        add_keyboard(root, kb);
+    }
+    cJSON *lp = cJSON_AddObjectToObject(root, "link_preview_options");
+    if (lp) {
+        cJSON_AddTrueToObject(lp, "is_disabled");
+    }
+    bool ok = cJSON_PrintPreallocated(root, s_tx, cfg::kTgTxBufSize, false);
+    cJSON_Delete(root);
+    if (!ok) {
+        ESP_LOGE(TAG, "Повідомлення завелике для буфера");
+        return 400;
+    }
+    int status = http_call("sendMessage", s_tx);
+    if (status != 200) {
+        ESP_LOGW(TAG, "sendMessage(%s) -> HTTP %d %.200s", chat_id, status, s_rx);
+    }
+    return status;
+}
+
+static bool permanent_failure(int status) { return status == 400 || status == 403 || status == 404; }
+
+// ---------------------------------------------------------------------------
+// Черга
+// ---------------------------------------------------------------------------
+static bool enqueue(const char *chat, uint8_t targets, const char *html, uint8_t kb = kKbNone)
+{
+    if (!s_queue) {
+        return false;
+    }
+    TgMsg m = {};
+    util_copy(m.chat, sizeof(m.chat), chat ? chat : "");
+    m.targets = targets;
+    m.kb = kb;
+    size_t len = strnlen(html, cfg::kTgMsgSize);
+    m.text = static_cast<char *>(ps_alloc(len + 1));
+    if (!m.text) {
+        return false;
+    }
+    memcpy(m.text, html, len);
+    m.text[len] = '\0';
+    if (xQueueSend(s_queue, &m, 0) != pdTRUE) {
+        TgMsg old;
+        if (xQueueReceive(s_queue, &old, 0) == pdTRUE) {
+            ESP_LOGW(TAG, "Черга повна — найстаріше повідомлення відкинуто");
+            free(old.text);
+        }
+        if (xQueueSend(s_queue, &m, 0) != pdTRUE) {
+            free(m.text);
+            return false;
+        }
+    }
+    if (s_task) {
+        xTaskNotifyGive(s_task);
+    }
+    return true;
+}
+
+bool telegram_send(const char *html, uint8_t targets) { return enqueue(nullptr, targets, html); }
+bool telegram_send_chat(const char *chat_id, const char *html) { return enqueue(chat_id, 0, html); }
+bool telegram_send_kb(const char *chat_id, uint8_t targets, const char *html, uint8_t kb)
+{
+    return enqueue(chat_id, chat_id ? 0 : targets, html, kb == kTgKbReportLow ? kKbReportLow : kKbNone);
+}
+
+// true — повідомлення оброблено (доставлено або остаточно відхилено)
+static bool deliver(TgMsg &m)
+{
+    if (m.chat[0]) {
+        int st = send_text(m.chat, m.text, m.kb);
+        return st == 200 || permanent_failure(st);
+    }
+    bool done = true;
+    if ((m.targets & kTgOwner) && !(m.sent & kTgOwner) && s_tg.chat_id[0]) {
+        int st = send_text(s_tg.chat_id, m.text, m.kb);
+        if (st == 200 || permanent_failure(st)) {
+            m.sent |= kTgOwner;
+        } else {
+            done = false;
+        }
+    }
+    if ((m.targets & kTgGroup) && !(m.sent & kTgGroup) && s_tg.group_id[0]) {
+        int st = send_text(s_tg.group_id, m.text, m.kb);
+        if (st == 200 || permanent_failure(st)) {
+            m.sent |= kTgGroup;
+        } else {
+            done = false;
+        }
+    }
+    return done;
+}
+
+// ---------------------------------------------------------------------------
+// Команди
+// ---------------------------------------------------------------------------
+static void json_str_field(const char *key, char *out, size_t size)
+{
+    out[0] = '\0';
+    char pat[32];
+    snprintf(pat, sizeof(pat), "\"%s\":\"", key);
+    const char *p = strstr(s_rx, pat);
+    if (!p) {
+        return;
+    }
+    p += strlen(pat);
+    size_t n = 0;
+    while (*p && *p != '"' && n + 1 < size) {
+        out[n++] = *p++;
+    }
+    out[n] = '\0';
+}
+
+// ---------------------------------------------------------------------------
+// Таблиця команд: з неї будуються меню Telegram (setMyCommands), довідка /info і розбір команд.
+// Telegram дозволяє в меню лише малі літери, тож у меню — "cve", а в довідці — "/CVE"; регістр команди
+// при розборі не важливий (/CVE, /cve, /Cve@bot — те саме).
+// ---------------------------------------------------------------------------
+enum TgAct : uint8_t {
+    kActHelp,
+    kActSystem,      // стан пристрою + адмін-кнопки (власник, PIN-код)
+    kActFwStatus,    // стан перевірки релізів + кнопки продуктів
+    kActCveStatus,   // стан перевірки вразливостей + кнопки продуктів
+    kActRepStatus,   // налаштування звіту + кнопки звіту
+    kActReport,      // сформувати звіт Critical/High
+    kActReportLow,   // сформувати звіт Medium/Low
+    kActCheckFw,     // ручна перевірка релізів (власник)
+    kActCheckCve,    // ручна перевірка вразливостей (власник)
+    kActWebOff,      // PIN-код (власник)
+    kActWebOn,       // PIN-код (власник)
+    kActCancel,      // скасувати очікування PIN-коду (власник)
+    kActWebOffNow,   // кнопка під /System: вимкнути веб без повторного PIN-коду (сесія)
+    kActWebOnNow,    // кнопка під /System: увімкнути веб
+    kActResetFwAsk,  // кнопка «Обнулити Firmware» → підтвердження
+    kActResetCveAsk, // кнопка «Обнулити CVE» → підтвердження
+    kActResetFw,     // підтверджено: забути відомі релізи
+    kActResetCve,    // підтверджено: забути відомі вразливості
+    kActResetNo,     // обнулення скасовано
+    kActLatest,      // актуальні релізи продукту (arg — FwGroup)
+    kActRecent,      // останні вразливості продукту (arg — PsProduct)
+};
+
+enum TgMenu : uint8_t {
+    kMenuHidden = 0,   // працює, але в меню й довідці немає (старі назви)
+    kMenuOwner,        // меню й довідка лише власника
+    kMenuAll,          // меню й довідка власника і групи
+};
+
+struct TgCmd {
+    const char *cmd;     // як у меню Telegram (малими літерами)
+    const char *label;   // як у довідці
+    TgAct act;
+    uint8_t menu;        // TgMenu
+    const char *desc;    // опис у меню
+    const char *help;    // опис у довідці
+};
+
+static const TgCmd kCmds[] = {
+    // Спільні (меню групи — у цьому порядку)
+    {"cve", "CVE", kActCveStatus, kMenuAll, "Останні 5 вразливостей за кожним із продуктів",
+     "відображає останні 5 вразливостей за кожним із продуктів"},
+    {"firmware", "Firmware", kActFwStatus, kMenuAll, "Інформація про релізи", "відображає інформацію про релізи"},
+    {"report", "Report", kActRepStatus, kMenuAll, "Звіт вразливостей", "Звіт вразливостей"},
+    {"system", "System", kActSystem, kMenuOwner, "Загальний стан пристрою та керування",
+     "загальний стан пристрою та керування"},
+    {"info", "info", kActHelp, kMenuAll, "Довідка", "довідка"},
+    // Без меню (те саме — кнопками під /System); лише власник
+    {"checkfirmware", nullptr, kActCheckFw, kMenuHidden, nullptr, nullptr},
+    {"checkcve", nullptr, kActCheckCve, kMenuHidden, nullptr, nullptr},
+    {"weboff", nullptr, kActWebOff, kMenuHidden, nullptr, nullptr},
+    {"webon", nullptr, kActWebOn, kMenuHidden, nullptr, nullptr},
+    {"cancel", nullptr, kActCancel, kMenuHidden, nullptr, nullptr},
+    // Старі назви — для звички й старих повідомлень
+    {"help", nullptr, kActHelp, kMenuHidden, nullptr, nullptr},
+    {"start", nullptr, kActHelp, kMenuHidden, nullptr, nullptr},
+    {"status", nullptr, kActSystem, kMenuHidden, nullptr, nullptr},
+    {"firmwarestatus", nullptr, kActFwStatus, kMenuHidden, nullptr, nullptr},
+    {"cvestatus", nullptr, kActCveStatus, kMenuHidden, nullptr, nullptr},
+    {"reportstatus", nullptr, kActRepStatus, kMenuHidden, nullptr, nullptr},
+    {"reportlowcve", nullptr, kActReportLow, kMenuHidden, nullptr, nullptr},
+    {"reportall", nullptr, kActReportLow, kMenuHidden, nullptr, nullptr},
+};
+
+// Команду виконує лише власник (у своєму чаті або в групі)
+static bool act_owner_only(TgAct a)
+{
+    switch (a) {
+    case kActSystem:
+    case kActCheckFw:
+    case kActCheckCve:
+    case kActWebOff:
+    case kActWebOn:
+    case kActCancel:
+    case kActWebOffNow:
+    case kActWebOnNow:
+    case kActResetFwAsk:
+    case kActResetCveAsk:
+    case kActResetFw:
+    case kActResetCve:
+    case kActResetNo:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// "cve" → kActCveStatus, "cvefortios" → kActRecent/FortiOS, "fortios" → kActLatest/FortiOS. false — невідома
+static bool find_command(const char *cmd, TgAct *act, int *arg)
+{
+    *arg = -1;
+    for (const TgCmd &c : kCmds) {
+        if (!strcmp(cmd, c.cmd)) {
+            *act = c.act;
+            return true;
+        }
+    }
+    const bool cve = !strncmp(cmd, "cve", 3);
+    for (const TgProd &p : kTgProd) {
+        if (!strcmp(cve ? cmd + 3 : cmd, p.slug)) {
+            *act = cve ? kActRecent : kActLatest;
+            *arg = p.grp;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void menu_add(cJSON *arr, const char *cmd, const char *desc)
+{
+    cJSON *c = cJSON_CreateObject();
+    if (!c) {
+        return;
+    }
+    cJSON_AddStringToObject(c, "command", cmd);
+    cJSON_AddStringToObject(c, "description", desc);
+    cJSON_AddItemToArray(arr, c);
+}
+
+// Команда в меню й довідці цього чату (owner — чат власника)
+static bool cmd_listed(const TgCmd &c, bool owner) { return c.menu == kMenuAll || (owner && c.menu == kMenuOwner); }
+
+// scope_chat: nullptr — за замовчуванням (усі чати), інакше — конкретний чат.
+// Групі: /cve, /firmware, /report, /info; власнику — ще /system (перед /info).
+// Команди продуктів і старі назви в меню не потрапляють, але працюють.
+// user — лише для цього учасника чату scope_chat (scope chat_member)
+static bool set_commands_scope(const char *scope_chat, bool owner, const char *user = nullptr)
+{
+    cJSON *root = cJSON_CreateObject();
+    cJSON *arr = root ? cJSON_AddArrayToObject(root, "commands") : nullptr;
+    if (!arr) {
+        cJSON_Delete(root);
+        return false;
+    }
+    for (const TgCmd &c : kCmds) {
+        if (cmd_listed(c, owner)) {
+            menu_add(arr, c.cmd, c.desc);
+        }
+    }
+    if (scope_chat) {
+        cJSON *sc = cJSON_AddObjectToObject(root, "scope");
+        cJSON_AddStringToObject(sc, "type", user ? "chat_member" : "chat");
+        cJSON_AddNumberToObject(sc, "chat_id", strtod(scope_chat, nullptr));
+        if (user) {
+            cJSON_AddNumberToObject(sc, "user_id", strtod(user, nullptr));
+        }
+    }
+    bool ok = cJSON_PrintPreallocated(root, s_tx, cfg::kTgTxBufSize, false);
+    cJSON_Delete(root);
+    if (!ok) {
+        return false;
+    }
+    int st = http_call("setMyCommands", s_tx);
+    if (st != 200) {
+        ESP_LOGW(TAG, "setMyCommands(%s) -> HTTP %d %.200s", scope_chat ? scope_chat : "default", st, s_rx);
+    }
+    return st == 200;
+}
+
+static void set_commands()
+{
+    // Старі меню з ширших областей (задані раніше, зокрема через @BotFather) — прибрати, щоб не плутали
+    static const char *const kStale[] = {"all_private_chats", "all_group_chats", "all_chat_administrators"};
+    for (const char *t : kStale) {
+        char body[96];
+        snprintf(body, sizeof(body), "{\"scope\":{\"type\":\"%s\"}}", t);
+        http_call("deleteMyCommands", body);
+    }
+    bool ok = set_commands_scope(nullptr, false);                 // за замовчуванням — як у групі
+    ok = set_commands_scope(s_tg.chat_id, true) && ok;            // власник — усі
+    if (s_tg.group_id[0]) {
+        ok = set_commands_scope(s_tg.group_id, false) && ok;      // група
+        // Власник у групі бачить і /system. Не вдалося (власника немає в групі) — не страшно, команда й так працює
+        if (!set_commands_scope(s_tg.group_id, true, s_tg.chat_id)) {
+            ESP_LOGW(TAG, "Меню власника в групі не задано");
+        }
+    }
+    if (ok) {
+        s_commands_set = true;
+        ESP_LOGI(TAG, "Меню команд оновлено");
+    }
+}
+
+static void appendf(char *buf, size_t size, size_t *o, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
+static void appendf(char *buf, size_t size, size_t *o, const char *fmt, ...)
+{
+    if (*o >= size) {
+        return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + *o, size - *o, fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        *o += static_cast<size_t>(n) < size - *o ? static_cast<size_t>(n) : size - *o - 1;
+    }
+}
+
+// owner — чат власника (з /System і переліком команд без меню); у групі — лише спільні команди
+static void build_help(char *buf, size_t size, bool owner)
+{
+    size_t o = 0;
+    buf[0] = '\0';
+    appendf(buf, size, &o,
+            "🛡 <b>%s</b>\n"
+            "Стежу за новими релізами FortiOS (FortiGate), FortiSwitchOS (FortiSwitch), FortiClient (Windows, macOS, "
+            "Linux, EMS), FortiAuthenticator, FortiNAC-F, FortiWeb, FortiManager, FortiAnalyzer, FortiSIEM, FortiPAM, "
+            "FortiSOAR та їхніми вразливостями\n\n",
+            cfg::kDeviceName);
+    // Команди меню: "/CVE — …;" — крапка з комою після кожної, крім останньої
+    const TgCmd *last = nullptr;
+    for (const TgCmd &c : kCmds) {
+        if (cmd_listed(c, owner)) {
+            last = &c;
+        }
+    }
+    for (const TgCmd &c : kCmds) {
+        if (cmd_listed(c, owner)) {
+            appendf(buf, size, &o, "/%s — %s%s\n", c.label, c.help, &c == last ? "" : ";");
+        }
+    }
+    if (owner) {
+        appendf(buf, size, &o, "\n<b>Команди</b>\nАктуальні релізи (кнопки під /Firmware):");
+        for (int i = 0; i < kTgProdCount; i++) {
+            appendf(buf, size, &o, "%s /%s", i ? "," : "", kTgProd[i].slug);
+        }
+        appendf(buf, size, &o, "\nОстанні вразливості (кнопки під /CVE):");
+        for (int i = 0; i < kTgProdCount; i++) {
+            appendf(buf, size, &o, "%s /cve%s", i ? "," : "", kTgProd[i].slug);
+        }
+        appendf(buf, size, &o, "\nКерування (кнопки під /System): /checkfirmware, /checkcve, /weboff, /webon, /cancel\n");
+    }
+    if (o > 0 && buf[o - 1] == '\n') {
+        buf[o - 1] = '\0';
+    }
+}
+// ---------------------------------------------------------------------------
+// Команди з PIN-кодом (/system, /weboff, /webon): лише власник; бот просить PIN-код у відповідь (force_reply),
+// чекає kPinTtlSec; kPinMaxFails невірних поспіль — блокування kPinLockSec, команди мовчки ігноруються
+// ---------------------------------------------------------------------------
+enum PinKind : uint8_t { kPinNone = 0, kPinWebOff, kPinWebOn, kPinSystem };
+struct PinPending {
+    uint8_t kind;
+    char chat[cfg::kChatIdMaxLen + 1];
+    int64_t expires_us;
+};
+static PinPending s_pend;
+
+static const char *pin_what(uint8_t kind)
+{
+    return kind == kPinSystem ? "Стан пристрою і керування (/System)"
+           : kind == kPinWebOn ? "Увімкнення веб-інтерфейсу"
+                               : "Вимкнення веб-інтерфейсу";
+}
+static const char *pin_fail(uint8_t kind)
+{
+    return kind == kPinSystem ? "Стан пристрою не показано"
+           : kind == kPinWebOn ? "Веб-інтерфейс не увімкнено"
+                               : "Веб-інтерфейс не вимкнено";
+}
+
+// Лише цифри (1–15) — так виглядає відповідь з PIN-кодом
+static bool all_digits(const char *t)
+{
+    size_t n = 0;
+    for (; t[n]; n++) {
+        if (t[n] < '0' || t[n] > '9' || n >= 15) {
+            return false;
+        }
+    }
+    return n > 0;
+}
+
+// Запит PIN-коду: force_reply — щоб бот побачив відповідь і в групі з режимом приватності
+static void ask_pin(const char *chat, int64_t reply_to, uint8_t kind)
+{
+    s_pend.kind = kind;
+    util_copy(s_pend.chat, sizeof(s_pend.chat), chat);
+    s_pend.expires_us = esp_timer_get_time() + static_cast<int64_t>(cfg::kPinTtlSec) * 1000000;
+    char text[256];
+    snprintf(text, sizeof(text), "🔐 %s\n\nВведіть PIN-код у відповідь на це повідомлення (протягом %u хв). Скасувати — /cancel",
+             pin_what(kind), (unsigned)(cfg::kPinTtlSec / 60));
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        return;
+    }
+    cJSON_AddStringToObject(root, "chat_id", chat);
+    cJSON_AddStringToObject(root, "text", text);
+    cJSON *m = cJSON_AddObjectToObject(root, "reply_markup");
+    if (m) {
+        cJSON_AddTrueToObject(m, "force_reply");
+        cJSON_AddStringToObject(m, "input_field_placeholder", "PIN-код");
+        cJSON_AddTrueToObject(m, "selective");   // у групі — лише автору команди
+    }
+    if (reply_to > 0) {
+        cJSON *rp = cJSON_AddObjectToObject(root, "reply_parameters");
+        if (rp) {
+            cJSON_AddNumberToObject(rp, "message_id", static_cast<double>(reply_to));
+            cJSON_AddTrueToObject(rp, "allow_sending_without_reply");
+        }
+    }
+    bool ok = cJSON_PrintPreallocated(root, s_tx, cfg::kTgTxBufSize, false);
+    cJSON_Delete(root);
+    int st = ok ? http_call("sendMessage", s_tx) : 400;
+    ESP_LOGI(TAG, "Запит PIN-коду (%s) -> HTTP %d", pin_what(kind), st);
+}
+
+static void delete_message(const char *chat, int64_t msg_id)
+{
+    char body[96];
+    snprintf(body, sizeof(body), "{\"chat_id\":%s,\"message_id\":%lld}", chat, (long long)msg_id);
+    int st = http_call("deleteMessage", body);
+    ESP_LOGI(TAG, "Повідомлення з PIN-кодом видалено: HTTP %d", st);
+}
+
+static void web_apply(uint8_t kind, char *buf, size_t size)
+{
+    const bool on = kind == kPinWebOn;
+    const bool was = web_server_enabled();
+    if (!web_server_set_enabled(on)) {
+        snprintf(buf, size, "⚠️ %s, причина: не вдалося %s HTTP-сервер.", pin_fail(kind), on ? "запустити" : "зупинити");
+        return;
+    }
+    if (on) {
+        snprintf(buf, size, "%s", was ? "✅ Веб-інтерфейс уже увімкнено" : "✅ Веб-інтерфейс увімкнено");
+    } else {
+        snprintf(buf, size, "%s\nУвімкнути — /webon", was ? "🔒 Веб-інтерфейс вимкнено" : "🔒 Веб-інтерфейс уже вимкнено");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// /System: після правильного PIN-коду адмін-кнопки (a:…) діють kAdminSessionSec у тому ж чаті
+// ---------------------------------------------------------------------------
+struct AdminSession {
+    char chat[cfg::kChatIdMaxLen + 1];
+    int64_t until_us;
+};
+static AdminSession s_adm;
+
+static void admin_session_start(const char *chat)
+{
+    util_copy(s_adm.chat, sizeof(s_adm.chat), chat);
+    s_adm.until_us = esp_timer_get_time() + static_cast<int64_t>(cfg::kAdminSessionSec) * 1000000;
+}
+
+static bool admin_session_ok(const char *chat)
+{
+    return s_adm.chat[0] && !strcmp(s_adm.chat, chat) && esp_timer_get_time() < s_adm.until_us;
+}
+
+// Стан пристрою (без звіту вразливостей) і стан керування; кнопки — kKbSystem
+static void build_system(char *buf, size_t size)
+{
+    char up[48];
+    char now_s[24];
+    char rss[400];
+    util_fmt_duration(esp_timer_get_time() / 1000000, up, sizeof(up));
+    util_fmt_datetime(time_now(), now_s, sizeof(now_s));
+    health_rss_text(rss, sizeof(rss));
+    size_t o = 0;
+    buf[0] = '\0';
+    appendf(buf, size, &o,
+            "📊 <b>%s</b>\n"
+            "Wi-Fi: %d dBm\n"
+            "Час: %s\n"
+            "Працює: %s\n"
+            "Вільна пам'ять: %u КБ (PSRAM %u КБ)\n"
+            "Синхронізація з RSS: %s\n\n",
+            cfg::kDeviceName, net_get_rssi(), now_s, up,
+            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), rss);
+    if (web_server_enabled()) {
+        appendf(buf, size, &o, "Веб-інтерфейс: ✅ увімкнено\n");
+    } else {
+        appendf(buf, size, &o, "Веб-інтерфейс: 🔒 вимкнено\n");
+    }
+    appendf(buf, size, &o, "Пароль веб-інтерфейсу: %s\n", auth_has_password() ? "задано" : "⚠️ не задано — вхід без пароля");
+    char res[8];
+    if (fortios_check_result(res, sizeof(res)) == 1) {
+        appendf(buf, size, &o, "Ручна перевірка: 🔄 триває\n");
+    }
+    const int64_t ps = fortios_ps_next_sec();
+    if (ps >= 0) {
+        char d[48];
+        util_fmt_duration(ps, d, sizeof(d));
+        appendf(buf, size, &o, "Наступна перевірка вразливостей: через %s\n", d);
+    }
+    if (o > 0 && buf[o - 1] == '\n') {
+        buf[o - 1] = '\0';
+    }
+}
+
+// Відповідь власника з PIN-кодом на запит бота
+static void handle_pin(const char *chat, const char *pin, int64_t msg_id)
+{
+    delete_message(chat, msg_id);
+    char buf[512];
+    buf[0] = '\0';
+    const PinPending p = s_pend;
+    if (esp_timer_get_time() > p.expires_us) {
+        s_pend.kind = kPinNone;
+        snprintf(buf, sizeof(buf), "⌛ %s, причина: час на введення PIN-коду вийшов. Повторіть команду.", pin_fail(p.kind));
+        send_text(chat, buf);
+        return;
+    }
+    uint32_t lock_s = 0;
+    bool just_locked = false;
+    int left = 0;
+    AuthResult r = auth_check_pin(pin, &lock_s, &just_locked, &left);
+    if (r == AuthResult::Wrong) {
+        snprintf(buf, sizeof(buf), "❌ Невірний PIN-код. Залишилось спроб: %d. Скасувати — /cancel", left);
+        send_text(chat, buf);
+        return;
+    }
+    s_pend.kind = kPinNone;
+    if (r == AuthResult::Locked) {
+        if (just_locked) {
+            snprintf(buf, sizeof(buf),
+                     "🔒 <b>Захист адмін-команд</b>\n\n%d невірні PIN-коди поспіль (%s). Команди /system, /weboff та /webon "
+                     "заблоковано на %u хв — бот на них не відповідатиме.\n\n"
+                     "Якщо це були не ви — змініть PIN-код у веб-інтерфейсі (вкладка «Безпека»).",
+                     cfg::kPinMaxFails, pin_what(p.kind), (unsigned)(cfg::kPinLockSec / 60));
+            telegram_send(buf, kTgAll);
+        }
+        return;   // під час блокування — мовчки
+    }
+    if (p.kind == kPinSystem) {
+        char *big = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
+        if (!big) {
+            return;
+        }
+        admin_session_start(chat);
+        build_system(big, cfg::kTgMsgSize);
+        int st = send_text(chat, big, kKbSystem);
+        ESP_LOGI(TAG, "/system після PIN-коду -> HTTP %d", st);
+        free(big);
+        return;
+    }
+    web_apply(p.kind, buf, sizeof(buf));
+    send_text(chat, buf);
+}
+
+// ---------------------------------------------------------------------------
+// Виконання: команда і кнопка зводяться до дії (TgAct + arg), яку виконує run_action()
+// ---------------------------------------------------------------------------
+struct TgCtx {
+    const char *chat;     // звідки запит — туди й відповідь
+    int64_t msg_id;       // повідомлення з командою або з натиснутою кнопкою
+    bool sender_owner;    // відправник — власник (за from.id)
+};
+
+static void report_reply(const TgCtx &c, bool minor, char *buf, size_t size)
+{
+    if (report_request(c.chat, minor)) {
+        snprintf(buf, size, "⏳ Формую %s…", minor ? "перелік вразливостей Medium і Low" : "звіт вразливостей");
+    } else {
+        snprintf(buf, size, "⏳ Звіт уже формується — зачекайте");
+    }
+}
+
+// Текст відповіді — у buf (порожній — не відповідати); повертає клавіатуру під відповіддю
+static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size)
+{
+    buf[0] = '\0';
+    if (act_owner_only(act) && !c.sender_owner) {
+        if (act == kActCheckFw || act == kActCheckCve) {
+            snprintf(buf, size, "🔒 Ручна перевірка доступна лише власнику бота");
+        } else if (act == kActWebOff || act == kActWebOn || act == kActSystem) {
+            snprintf(buf, size, "🔒 Ця команда лише для власника");
+        }
+        return kKbNone;   // чужі /cancel — мовчки
+    }
+    switch (act) {
+    case kActHelp:
+        build_help(buf, size, !strcmp(c.chat, s_tg.chat_id));
+        return kKbNone;
+    case kActSystem:
+        // Стан і адмін-кнопки — лише після PIN-коду (див. handle_pin)
+        if (auth_pin_locked(nullptr)) {
+            // після kPinMaxFails невірних PIN-кодів — мовчки
+        } else if (!auth_has_pin()) {
+            snprintf(buf, size,
+                     "❌ %s, причина: PIN-код не задано.\n\nЗадайте його у веб-інтерфейсі: вкладка «Безпека» → «PIN-код для Telegram».",
+                     pin_fail(kPinSystem));
+        } else {
+            ask_pin(c.chat, c.msg_id, kPinSystem);
+        }
+        return kKbNone;
+    case kActFwStatus:
+        fortios_status_text(buf, size);
+        return kKbFirmware;
+    case kActCveStatus:
+        psirt_status_text(buf, size);
+        return kKbCve;
+    case kActRepStatus:
+        report_status_text(buf, size, false);
+        return kKbReport;
+    case kActReport:
+    case kActReportLow:
+        report_reply(c, act == kActReportLow, buf, size);
+        return kKbNone;
+    case kActLatest:
+        if (arg >= 0 && arg < kGrpCount) {
+            fortios_latest_text(arg, buf, size);
+        }
+        return kKbNone;
+    case kActRecent:
+        if (arg >= 0 && arg < kPsCount) {
+            psirt_recent_text(arg, buf, size);
+        }
+        return kKbNone;
+    case kActCheckFw:
+    case kActCheckCve: {
+        const int scope = act == kActCheckFw ? 1 : 2;
+        if (fortios_request_check(c.chat, scope)) {
+            snprintf(buf, size, "%s", scope == 1 ? "🔄 Перевіряю релізи…" : "🔄 Перевіряю вразливості…");
+        } else {
+            snprintf(buf, size, "⏳ Перевірка вже триває");
+        }
+        return kKbNone;
+    }
+    case kActWebOff:
+    case kActWebOn: {
+        // PIN-код — окремим повідомленням у відповідь на запит бота
+        const uint8_t kind = act == kActWebOn ? kPinWebOn : kPinWebOff;
+        if (auth_pin_locked(nullptr)) {
+            // після kPinMaxFails невірних PIN-кодів — мовчки
+        } else if (!auth_has_pin()) {
+            snprintf(buf, size,
+                     "❌ %s, причина: PIN-код не задано.\n\nЗадайте його у веб-інтерфейсі: вкладка «Безпека» → «PIN-код для Telegram».",
+                     pin_fail(kind));
+        } else {
+            ask_pin(c.chat, c.msg_id, kind);
+        }
+        return kKbNone;
+    }
+    case kActCancel:
+        if (s_pend.kind != kPinNone) {
+            snprintf(buf, size, "%s, причина: скасовано власником.", pin_fail(s_pend.kind));
+            s_pend.kind = kPinNone;
+        } else {
+            snprintf(buf, size, "Немає команди, що чекає PIN-код");
+        }
+        return kKbNone;
+    case kActWebOffNow:
+    case kActWebOnNow:
+        web_apply(act == kActWebOnNow ? kPinWebOn : kPinWebOff, buf, size);
+        return kKbNone;
+    case kActResetFwAsk:
+        snprintf(buf, size,
+                 "⚠️ <b>Обнулити Firmware?</b>\nПлата забуде відомі релізи. Наступна перевірка запам'ятає поточні без "
+                 "окремих сповіщень і надішле список актуальних версій.");
+        return kKbResetFw;
+    case kActResetCveAsk:
+        snprintf(buf, size,
+                 "⚠️ <b>Обнулити CVE?</b>\nПлата забуде відомі вразливості. Наступна перевірка запам'ятає поточні без "
+                 "окремих сповіщень.");
+        return kKbResetCve;
+    case kActResetFw:
+        fortios_reset_history();
+        snprintf(buf, size, "🗑 Історію релізів обнулено. Застосується під час наступної перевірки релізів.");
+        return kKbNone;
+    case kActResetCve:
+        psirt_reset_history();
+        snprintf(buf, size, "🗑 Історію вразливостей обнулено. Застосується під час наступної перевірки вразливостей.");
+        return kKbNone;
+    case kActResetNo:
+        snprintf(buf, size, "Обнулення скасовано");
+        return kKbNone;
+    }
+    return kKbNone;
+}
+
+// Виконати дію і надіслати відповідь; what — для журналу ("/cve", "кнопка f:0")
+static void respond(TgAct act, int arg, const TgCtx &c, const char *what)
+{
+    char *buf = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
+    if (!buf) {
+        return;
+    }
+    int kb = run_action(act, arg, c, buf, cfg::kTgMsgSize);
+    if (buf[0]) {
+        int st = send_text(c.chat, buf, kb);
+        ESP_LOGI(TAG, "Відповідь на %s: %u байтів -> HTTP %d", what, (unsigned)strlen(buf), st);
+    }
+    free(buf);
+}
+
+static void handle_command(const char *chat, const char *text, int64_t msg_id, bool sender_owner)
+{
+    // "/CVE@BotName args" -> "cve"; команди для іншого бота ігноруємо
+    char cmd[32] = {};
+    size_t i = 0;
+    const char *p = text + 1;
+    while (*p && *p != ' ' && *p != '@' && i + 1 < sizeof(cmd)) {
+        char ch = *p++;
+        cmd[i++] = (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+    }
+    if (*p == '@') {
+        const char *name = p + 1;
+        size_t nl = strcspn(name, " ");
+        if (s_bot_name[0] && (nl != strlen(s_bot_name) || strncasecmp(name, s_bot_name, nl) != 0)) {
+            return;
+        }
+    }
+    ESP_LOGI(TAG, "Команда /%s з чату %s", cmd, chat);
+    const TgCtx c = {chat, msg_id, sender_owner};
+    TgAct act;
+    int arg;
+    if (!find_command(cmd, &act, &arg)) {
+        send_text(chat, "Невідома команда. /info — список команд");
+        return;
+    }
+    char what[40];
+    snprintf(what, sizeof(what), "/%s", cmd);
+    respond(act, arg, c, what);
+}
+
+// Мітка кнопки → дія:
+//   "f:N" / "c:N" — актуальні релізи / останні вразливості групи N (кнопки під /Firmware і /CVE);
+//   "r:h" / "r:l" — звіт Critical/High / Medium/Low (під /Report і під самим звітом);
+//   "a:…" — адмін-кнопки під /System: f / c — перевірка релізів / CVE, w0 / w1 — вимкнути / увімкнути веб,
+//           rf / rc — обнулити Firmware / CVE (з підтвердженням xf / xc, скасування n);
+//   "s:f" / "s:c" / "s:r" — колишні кнопки під /status (лишаються робочими під старими повідомленнями)
+static bool parse_callback(const char *data, TgAct *act, int *arg)
+{
+    *arg = -1;
+    if (strlen(data) < 3 || data[1] != ':') {
+        return false;
+    }
+    const char *v = data + 2;
+    switch (data[0]) {
+    case 'f':
+    case 'c': {
+        char *end = nullptr;
+        long n = strtol(v, &end, 10);
+        if (end == v || *end || n < 0 || n >= kGrpCount) {
+            return false;
+        }
+        *act = data[0] == 'f' ? kActLatest : kActRecent;
+        *arg = static_cast<int>(n);
+        return true;
+    }
+    case 'r':
+        if (!strcmp(v, "h") || !strcmp(v, "l")) {
+            *act = v[0] == 'l' ? kActReportLow : kActReport;
+            return true;
+        }
+        return false;
+    case 'a': {
+        // Адмін-кнопки під /System (лише власник, у сесії після PIN-коду)
+        static const struct {
+            const char *v;
+            TgAct act;
+        } kAdm[] = {{"f", kActCheckFw},     {"c", kActCheckCve},     {"w0", kActWebOffNow}, {"w1", kActWebOnNow},
+                    {"rf", kActResetFwAsk}, {"rc", kActResetCveAsk}, {"xf", kActResetFw},   {"xc", kActResetCve},
+                    {"n", kActResetNo}};
+        for (const auto &a : kAdm) {
+            if (!strcmp(v, a.v)) {
+                *act = a.act;
+                return true;
+            }
+        }
+        return false;
+    }
+    case 's':
+        if (!strcmp(v, "f")) {
+            *act = kActFwStatus;
+        } else if (!strcmp(v, "c")) {
+            *act = kActCveStatus;
+        } else if (!strcmp(v, "r")) {
+            *act = kActRepStatus;
+        } else {
+            return false;
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Відповідь на натискання: прибирає «годинник» на кнопці; alert — спливаюче вікно лише тому, хто натиснув
+static void answer_callback(const char *id, const char *alert = nullptr)
+{
+    char body[320];
+    if (alert) {
+        snprintf(body, sizeof(body), "{\"callback_query_id\":\"%.100s\",\"text\":\"%s\",\"show_alert\":true}", id, alert);
+    } else {
+        snprintf(body, sizeof(body), "{\"callback_query_id\":\"%.100s\"}", id);
+    }
+    http_call("answerCallbackQuery", body);
+}
+
+// Прибрати кнопки з повідомлення (підтвердження обнулення — після відповіді)
+static void remove_keyboard(const char *chat, int64_t msg_id)
+{
+    char body[128];
+    snprintf(body, sizeof(body), "{\"chat_id\":%s,\"message_id\":%lld,\"reply_markup\":{\"inline_keyboard\":[]}}", chat,
+             (long long)msg_id);
+    http_call("editMessageReplyMarkup", body);
+}
+
+static void handle_callback(const char *chat, const char *id, const char *data, bool sender_owner, int64_t msg_id)
+{
+    TgAct act;
+    int arg;
+    if (!parse_callback(data, &act, &arg)) {
+        answer_callback(id);
+        ESP_LOGW(TAG, "Невідома кнопка %.20s", data);
+        return;
+    }
+    if (act_owner_only(act) && !sender_owner) {
+        // Чужі натискання адмін-кнопок у групі — без повідомлення в чат
+        answer_callback(id, "🔒 Лише для власника бота");
+        ESP_LOGW(TAG, "Кнопку %.20s натиснув не власник", data);
+        return;
+    }
+    if (data[0] == 'a' && !admin_session_ok(chat)) {
+        char alert[160];
+        snprintf(alert, sizeof(alert), "⌛ Кнопки діють %u хв після PIN-коду. Викличте /system знову.",
+                 (unsigned)(cfg::kAdminSessionSec / 60));
+        answer_callback(id, alert);
+        return;
+    }
+    answer_callback(id);
+    if (act == kActResetFw || act == kActResetCve || act == kActResetNo) {
+        remove_keyboard(chat, msg_id);   // щоб не підтвердити двічі
+    }
+    const TgCtx c = {chat, msg_id, sender_owner};
+    char what[40];
+    snprintf(what, sizeof(what), "кнопку %.20s", data);
+    respond(act, arg, c, what);
+}
+static void process_updates()
+{
+    cJSON *root = cJSON_Parse(s_rx);
+    if (!root) {
+        ESP_LOGW(TAG, "Відповідь getUpdates не розібрано (обрізана: %d)", s_rx_trunc);
+        // Пропускаємо пачку, щоб не застрягти на ній
+        const char *p = s_rx;
+        while ((p = strstr(p, "\"update_id\":")) != nullptr) {
+            p += 12;
+            int64_t id = strtoll(p, nullptr, 10);
+            if (id >= s_offset) {
+                s_offset = id + 1;
+            }
+        }
+        return;
+    }
+    cJSON *res = cJSON_GetObjectItem(root, "result");
+    cJSON *u;
+    cJSON_ArrayForEach(u, res)
+    {
+        cJSON *uid = cJSON_GetObjectItem(u, "update_id");
+        if (cJSON_IsNumber(uid)) {
+            int64_t id = static_cast<int64_t>(uid->valuedouble);
+            if (id >= s_offset) {
+                s_offset = id + 1;
+            }
+        }
+        cJSON *cb = cJSON_GetObjectItem(u, "callback_query");
+        if (cb) {
+            cJSON *cbid = cJSON_GetObjectItem(cb, "id");
+            cJSON *cbdata = cJSON_GetObjectItem(cb, "data");
+            cJSON *ccid = cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(cb, "message"), "chat"), "id");
+            if (!cJSON_IsString(cbid) || !cJSON_IsString(cbdata) || !cJSON_IsNumber(ccid)) {
+                continue;
+            }
+            char cchat[cfg::kChatIdMaxLen + 1];
+            snprintf(cchat, sizeof(cchat), "%lld", (long long)ccid->valuedouble);
+            if (strcmp(cchat, s_tg.chat_id) && !(s_tg.group_id[0] && !strcmp(cchat, s_tg.group_id))) {
+                ESP_LOGW(TAG, "Кнопку з чужого чату %s проігноровано", cchat);
+                continue;
+            }
+            cJSON *cfid = cJSON_GetObjectItem(cJSON_GetObjectItem(cb, "from"), "id");
+            char cfrom[cfg::kChatIdMaxLen + 1] = "";
+            if (cJSON_IsNumber(cfid)) {
+                snprintf(cfrom, sizeof(cfrom), "%lld", (long long)cfid->valuedouble);
+            }
+            cJSON *cmid = cJSON_GetObjectItem(cJSON_GetObjectItem(cb, "message"), "message_id");
+            handle_callback(cchat, cbid->valuestring, cbdata->valuestring,
+                            s_tg.chat_id[0] && !strcmp(cfrom, s_tg.chat_id),
+                            cJSON_IsNumber(cmid) ? static_cast<int64_t>(cmid->valuedouble) : 0);
+            continue;
+        }
+        cJSON *msg = cJSON_GetObjectItem(u, "message");
+        cJSON *txt = cJSON_GetObjectItem(msg, "text");
+        cJSON *chat = cJSON_GetObjectItem(msg, "chat");
+        cJSON *cid = cJSON_GetObjectItem(chat, "id");
+        if (!cJSON_IsString(txt) || !cJSON_IsNumber(cid)) {
+            continue;
+        }
+        char chat_s[cfg::kChatIdMaxLen + 1];
+        snprintf(chat_s, sizeof(chat_s), "%lld", (long long)cid->valuedouble);
+        bool allowed = !strcmp(chat_s, s_tg.chat_id) || (s_tg.group_id[0] && !strcmp(chat_s, s_tg.group_id));
+        if (!allowed) {
+            if (txt->valuestring[0] == '/') {
+                ESP_LOGW(TAG, "Команду з чужого чату %s проігноровано", chat_s);
+            }
+            continue;
+        }
+        // Власник — за id відправника (from.id = Chat ID власника), а не за чатом: так він керує і з групи
+        cJSON *fid = cJSON_GetObjectItem(cJSON_GetObjectItem(msg, "from"), "id");
+        char from_s[cfg::kChatIdMaxLen + 1] = "";
+        if (cJSON_IsNumber(fid)) {
+            snprintf(from_s, sizeof(from_s), "%lld", (long long)fid->valuedouble);
+        }
+        const bool sender_owner = s_tg.chat_id[0] && !strcmp(from_s, s_tg.chat_id);
+        cJSON *mid = cJSON_GetObjectItem(msg, "message_id");
+        const int64_t msg_id = cJSON_IsNumber(mid) ? static_cast<int64_t>(mid->valuedouble) : 0;
+        if (txt->valuestring[0] != '/') {
+            // Відповідь з PIN-кодом: лише власник, лише цифри, у тому чаті, де чекаємо
+            if (s_pend.kind != kPinNone && sender_owner && all_digits(txt->valuestring) && !strcmp(s_pend.chat, chat_s)) {
+                handle_pin(chat_s, txt->valuestring, msg_id);
+            }
+            continue;
+        }
+        handle_command(chat_s, txt->valuestring, msg_id, sender_owner);
+    }
+    cJSON_Delete(root);
+}
+
+static void poll_commands()
+{
+    if (!s_offset_synced) {
+        // Після запуску — пропускаємо старі команди
+        if (!s_bot_name[0] && http_call("getMe", nullptr) == 200) {
+            json_str_field("username", s_bot_name, sizeof(s_bot_name));
+            ESP_LOGI(TAG, "Бот @%s", s_bot_name);
+        }
+        if (!s_commands_set) {
+            set_commands();
+        }
+        int st = http_call("getUpdates?offset=-1&limit=1&timeout=0", nullptr);
+        if (st != 200) {
+            ESP_LOGW(TAG, "getUpdates -> HTTP %d", st);
+            return;
+        }
+        const char *p = strstr(s_rx, "\"update_id\":");
+        s_offset = p ? strtoll(p + 12, nullptr, 10) + 1 : 0;
+        s_offset_synced = true;
+        return;
+    }
+    char q[160];
+    snprintf(q, sizeof(q),
+             "getUpdates?offset=%" PRId64 "&timeout=0&limit=%d&allowed_updates=%%5B%%22message%%22%%2C%%22callback_query%%22%%5D", s_offset,
+             cfg::kTgUpdatesLimit);
+    int st = http_call(q, nullptr);
+    if (st == 200) {
+        process_updates();
+    } else {
+        ESP_LOGW(TAG, "getUpdates -> HTTP %d", st);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Тест і перевірка зв'язку
+// ---------------------------------------------------------------------------
+static void do_test()
+{
+    char text[512];
+    char now_s[24];
+    util_fmt_datetime(time_now(), now_s, sizeof(now_s));
+    snprintf(text, sizeof(text),
+             "✅ <b>Тестове повідомлення</b>\n%s на зв'язку (%s).\nСповіщення про нові релізи FortiOS надходитимуть сюди.",
+             cfg::kDeviceName, now_s);
+    bool ok = send_text(s_tg.chat_id, text) == 200;
+    if (s_tg.group_id[0]) {
+        ok = (send_text(s_tg.group_id, text) == 200) && ok;
+    }
+    s_test_result = static_cast<int>(ok ? TgResult::Ok : TgResult::Fail);
+}
+
+static void check_done(bool ok, const char *text)
+{
+    util_copy(s_check_text, sizeof(s_check_text), text);
+    s_check_state = static_cast<int>(ok ? TgResult::Ok : TgResult::Fail);
+    ESP_LOGI(TAG, "Перевірка зв'язку: %s", text);
+}
+
+static void check_chat(const char *chat_id, bool group, char *out, size_t size)
+{
+    char q[64];
+    snprintf(q, sizeof(q), "getChat?chat_id=%s", chat_id);
+    int st = http_call(q, nullptr);
+    if (st == 200) {
+        snprintf(out, size, "ok");
+    } else if (st < 0) {
+        snprintf(out, size, "немає з'єднання");
+    } else if (group) {
+        snprintf(out, size, "бота немає в групі або неправильний Group ID (HTTP %d)", st);
+    } else {
+        snprintf(out, size, "не натиснуто Start у боті або неправильний Chat ID (HTTP %d)", st);
+    }
+}
+
+static void do_check()
+{
+    int st = http_call("getMe", nullptr);
+    if (st < 0) {
+        check_done(false, "немає з'єднання з api.telegram.org");
+        return;
+    }
+    if (st == 401 || st == 404) {
+        check_done(false, "неправильний токен бота (HTTP 401)");
+        return;
+    }
+    if (st != 200) {
+        char t[64];
+        snprintf(t, sizeof(t), "Telegram відповів HTTP %d", st);
+        check_done(false, t);
+        return;
+    }
+    json_str_field("username", s_bot_name, sizeof(s_bot_name));
+    char owner[96];
+    char group[96] = "";
+    check_chat(s_tg.chat_id, false, owner, sizeof(owner));
+    if (s_tg.group_id[0]) {
+        check_chat(s_tg.group_id, true, group, sizeof(group));
+    }
+    bool ok = !strcmp(owner, "ok") && (!group[0] || !strcmp(group, "ok"));
+    char t[sizeof(s_check_text)];
+    snprintf(t, sizeof(t), "бот @%s; власник: %s%s%s", s_bot_name[0] ? s_bot_name : "?", owner,
+             group[0] ? "; група: " : "", group);
+    check_done(ok, t);
+}
+
+void telegram_request_test()
+{
+    s_test_result = static_cast<int>(TgResult::Pending);
+    s_test_req = true;
+    if (s_task) {
+        xTaskNotifyGive(s_task);
+    }
+}
+
+TgResult telegram_test_result() { return static_cast<TgResult>(s_test_result.load()); }
+
+void telegram_request_check()
+{
+    s_check_state = static_cast<int>(TgResult::Pending);
+    s_check_req = true;
+    if (s_task) {
+        xTaskNotifyGive(s_task);
+    }
+}
+
+TgResult telegram_check_result(char *text, size_t size)
+{
+    TgResult r = static_cast<TgResult>(s_check_state.load());
+    util_copy(text, size, (r == TgResult::Ok || r == TgResult::Fail) ? s_check_text : "");
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+// Задача
+// ---------------------------------------------------------------------------
+static void telegram_task(void *)
+{
+    TgMsg cur = {};
+    bool has_cur = false;
+    int64_t next_send_ms = 0;
+    int64_t next_poll_ms = 0;
+    bool idle_logged = false;
+    bool busy = false;
+
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, busy ? 0 : pdMS_TO_TICKS(1000));
+        busy = false;
+
+        if (s_cfg_changed.exchange(false)) {
+            telegram_get_settings(&s_tg);
+            s_offset_synced = false;
+            s_commands_set = false;
+            s_bot_name[0] = '\0';
+            idle_logged = false;
+            close_client();
+        }
+        if (!s_tg.token[0] || !s_tg.chat_id[0]) {
+            if (!idle_logged) {
+                ESP_LOGW(TAG, "Токен або Chat ID не задано — Telegram простоює. Налаштуйте у веб-інтерфейсі");
+                idle_logged = true;
+            }
+            if (s_test_req.exchange(false)) {
+                s_test_result = static_cast<int>(TgResult::Fail);
+            }
+            if (s_check_req.exchange(false)) {
+                check_done(false, "токен або Chat ID не задано");
+            }
+            continue;
+        }
+        if (!g_have_ip) {
+            if (s_check_req.exchange(false)) {
+                check_done(false, "немає підключення до Wi-Fi");
+            }
+            continue;
+        }
+        if (!time_is_synced()) {   // без точного часу сертифікат не перевірити
+            if (s_check_req.exchange(false)) {
+                check_done(false, "час ще не синхронізовано (NTP)");
+            }
+            continue;
+        }
+
+        int64_t now = mono_ms();
+        if (!has_cur && xQueueReceive(s_queue, &cur, 0) == pdTRUE) {
+            has_cur = true;
+        }
+        if (has_cur && now >= next_send_ms) {
+            if (deliver(cur)) {
+                free(cur.text);
+                has_cur = false;
+                busy = true;
+                continue;
+            }
+            next_send_ms = now + cfg::kTgRetryMs;
+            ESP_LOGW(TAG, "Надсилання не вдалося, повтор через %u с", (unsigned)(cfg::kTgRetryMs / 1000));
+        }
+
+        if (s_test_req.exchange(false)) {
+            do_test();
+        }
+        if (s_check_req.exchange(false)) {
+            do_check();
+        }
+        if (now >= next_poll_ms) {
+            poll_commands();
+            next_poll_ms = mono_ms() + cfg::kTgPollMs;
+        }
+    }
+}
+
+void telegram_init()
+{
+    s_mtx = xSemaphoreCreateMutex();
+    configASSERT(s_mtx);
+    s_queue = xQueueCreate(cfg::kTgQueueLen, sizeof(TgMsg));
+    configASSERT(s_queue);
+    s_rx = static_cast<char *>(ps_alloc(cfg::kTgRxBufSize));
+    s_tx = static_cast<char *>(ps_alloc(cfg::kTgTxBufSize));
+    configASSERT(s_rx && s_tx);
+    s_rx[0] = '\0';
+    storage_get_str("tg_token", s_cfg.token, sizeof(s_cfg.token));
+    storage_get_str("tg_chat", s_cfg.chat_id, sizeof(s_cfg.chat_id));
+    storage_get_str("tg_group", s_cfg.group_id, sizeof(s_cfg.group_id));
+    ESP_LOGI(TAG, "Telegram %s", s_cfg.token[0] && s_cfg.chat_id[0] ? "налаштовано" : "не налаштовано");
+}
+
+void telegram_start()
+{
+    xTaskCreate(telegram_task, "telegram", cfg::kTgTaskStack, nullptr, cfg::kTgTaskPrio, &s_task);
+}

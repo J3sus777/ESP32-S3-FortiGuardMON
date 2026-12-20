@@ -1,0 +1,930 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta name="theme-color" content="#1b2330">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FortiGuard Monitor</title>
+<style>
+:root{color-scheme:dark}
+body{font-family:system-ui,-apple-system,sans-serif;background:#0f141a;margin:0;color:#e6e9ee}
+a{color:#5ea8ff}
+.header{background:#1b2330;color:#fff;padding:22px 20px 0;text-align:center;border-bottom:4px solid #e2382b}
+.header h2{margin:0;font-size:22px}
+nav{display:flex;justify-content:center;gap:4px;margin-top:16px;flex-wrap:wrap}
+nav button{background:transparent;color:#fff;border:none;padding:10px 14px;font-size:14px;font-weight:600;cursor:pointer;border-radius:8px 8px 0 0;opacity:.75}
+nav button.on{background:#0f141a;color:#5ea8ff;opacity:1}
+.content{padding:20px;max-width:560px;margin:0 auto;box-sizing:border-box}
+.content.wide{max-width:1100px}
+.content.wide2{max-width:1500px}
+.content.wide3{max-width:2400px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+.grid2>*{min-width:0}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:stretch}
+.grid3>*{min-width:0}.grid3>.card{margin-bottom:0}
+.grid3 .msg{white-space:pre-line}.grid3 .msg:empty{display:none}
+@media (max-width:900px){.grid3{grid-template-columns:minmax(0,1fr)}}
+.grid2.eq{align-items:stretch;gap:16px;margin-bottom:16px}
+.grid2.eq>.card{margin-bottom:0;display:flex;flex-direction:column}
+.grid2.eq>.card .tgt{margin-top:auto}
+@media (max-width:760px){.grid2{grid-template-columns:minmax(0,1fr);gap:0}.grid2.eq{gap:16px}}
+/* Вкладка «Релізи»: кожен продукт — колонка з двох карток (релізи, вразливості). Колонки — скільки вміститься;
+   subgrid вирівнює висоту карток релізів (і вразливостей) в одному ряду */
+.prods{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(380px,100%),1fr));gap:16px;margin-bottom:16px}
+.prod{display:grid;grid-row:span 2;grid-template-rows:subgrid;gap:16px;min-width:0}
+.prod>.card{margin-bottom:0;display:flex;flex-direction:column;min-width:0}
+.prod>.card .tgt{margin-top:auto}
+.plats{display:flex;flex-wrap:wrap;gap:0 18px;margin:-6px 0 6px 24px}
+.plats .chk{margin-bottom:10px}
+.rel .lnk{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.rel .lnk a{font-size:13px}
+.card{background:#1a212b;border:1px solid #252e3a;border-radius:12px;padding:18px;margin-bottom:16px}
+.card h3{margin:0 0 12px;font-size:16px;color:#5ea8ff}
+.big{font-size:22px;font-weight:700;margin-bottom:4px}
+.ok{color:#66bb6a}.bad{color:#ef5350}.muted{color:#9aa4b2;font-size:13px;line-height:1.5}
+.row{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #252e3a;font-size:14px}
+.row span:first-child{color:#b4bcc8;flex-shrink:0}
+.row:last-child{border-bottom:none}.row span:last-child{font-weight:600;text-align:right;word-break:break-word;padding-left:10px}
+label{font-size:13px;font-weight:600;color:#b4bcc8;display:block;margin-bottom:6px}
+input,select{width:100%;padding:12px 15px;margin-bottom:14px;box-sizing:border-box;border:1px solid #2f3a47;border-radius:8px;font-size:15px;outline:none;background:#11171f;color:#e6e9ee}
+input[type=checkbox]{width:auto;margin:0 8px 0 0;vertical-align:middle}
+.chk{display:flex;align-items:center;font-size:14px;color:#cfd6df;margin-bottom:14px;font-weight:400}
+input::placeholder{color:#6b7684}
+input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 0 3px rgba(94,168,255,.18)}
+.btn{width:100%;background:#1f6fd1;color:#fff;border:none;border-radius:8px;padding:14px;font-size:15px;font-weight:bold;cursor:pointer;margin-top:6px}
+.btn:hover{background:#2a7fe6}.btn.sec{background:#243142;color:#cfe3ff}.btn.sec:hover{background:#2c3b50}.btn:disabled{opacity:.6;cursor:default}
+.msg{margin-top:10px;font-size:14px;min-height:18px;line-height:1.45}
+.warnbox{background:#2a2412;color:#f1e6c2;border-left:4px solid #FFD700;padding:10px 12px;font-size:13px;line-height:1.5;border-radius:6px;margin-bottom:16px}
+.hidden{display:none}
+.rel.old{opacity:.5}
+.rel{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid #252e3a;gap:10px}
+.rel:last-child{border-bottom:none}
+.rel .v{font-size:17px;font-weight:700}.rel .d{color:#9aa4b2;font-size:12px;margin-top:2px}
+.rel a{white-space:nowrap;font-size:14px;font-weight:600}
+.nethead{display:flex;justify-content:space-between;align-items:center;margin:14px 0 6px}
+.nethead label{margin:0}
+.mini{background:#243142;color:#cfe3ff;border:none;border-radius:6px;padding:7px 12px;font-size:13px;font-weight:600;cursor:pointer}
+.mini:hover{background:#2c3b50}.mini:disabled{opacity:.5;cursor:default}
+.nets{border:1px solid #2f3a47;border-radius:8px;margin-bottom:6px;max-height:300px;overflow-y:auto;background:#11171f}
+.net{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid #252e3a;cursor:pointer;font-size:15px}
+.net:last-child{border-bottom:none}.net:hover{background:#141b24}
+.net.sel{background:#1b2a40;box-shadow:inset 3px 0 0 #5ea8ff}
+.net .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.net .tag{color:#66bb6a;font-size:12px;margin-left:6px}
+.net .sig{color:#9aa4b2;font-size:13px;white-space:nowrap;padding-left:10px;display:flex;align-items:center;gap:6px}
+.nets .empty{padding:14px;color:#9aa4b2;font-size:14px;text-align:center}
+.bars{display:inline-flex;align-items:flex-end;gap:2px;height:14px}
+.bars i{display:block;width:3px;background:#3a4656;border-radius:1px}
+.bars i.on{background:#5ea8ff}
+.scaninfo{font-size:12px;color:#6b7684;margin-bottom:12px;min-height:15px}
+.dlg{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;z-index:10;padding:20px}
+.dlg.hidden{display:none}
+.dlgbox{background:#1a212b;border:1px solid #2f3a47;border-radius:12px;padding:20px;max-width:420px;width:100%;box-sizing:border-box;white-space:pre-line;font-size:15px;line-height:1.5}
+.dlgbtns{display:flex;gap:10px;margin-top:18px}.dlgbtns .btn{margin-top:0}
+.foot{text-align:center;color:#5d6773;font-size:12px;padding:0 20px 24px}
+</style>
+</head>
+<body>
+<div class="header">
+<h2>🛡 FortiGuard Monitor</h2>
+<nav>
+<button data-t="st" class="on">Стан</button>
+<button data-t="fos">Релізи</button>
+<button data-t="adv">Звіт</button>
+<button data-t="tg">Налаштування синхронізації</button>
+<button data-t="wf">Wi-Fi</button>
+<button data-t="sec">Безпека</button>
+</nav>
+</div>
+<div class="content">
+
+<section id="st">
+<div class="warnbox hidden" id="nopw">🔓 <b>Пароль веб-інтерфейсу не задано.</b> Будь-хто у вашій Wi-Fi мережі може відкрити цю сторінку і змінити налаштування Telegram. <a href="#" id="nopwlink">Задати пароль</a></div>
+<div class="warnbox hidden" id="tgwarn0">✉️ <b>Telegram не налаштовано</b> — сповіщення про релізи нікуди не надсилаються. <a href="#" id="tglink">Налаштувати</a></div>
+<div class="warnbox hidden" id="apbox"></div>
+<div class="card">
+<div class="big" id="hbig">…</div>
+<div class="muted" id="hsub"></div>
+<div id="hsrc" style="margin-top:10px"></div>
+</div>
+<div class="card">
+<h3>Пристрій</h3>
+<div class="row"><span>Wi-Fi</span><span id="wifi"></span></div>
+<div class="row"><span>IP</span><span id="ip"></span></div>
+<div class="row"><span>MAC</span><span id="mac"></span></div>
+<div class="row"><span>Поточний час</span><span id="time"></span></div>
+<div class="row"><span>NTP сервер</span><span id="ntp"></span></div>
+<div class="row"><span>Синхронізація з Telegram</span><span id="tgst"></span></div>
+<div class="row"><span>Синхронізація з RSS</span><span id="rssst"></span></div>
+<div class="row"><span>Звіт вразливостей</span><span id="drep">—</span></div>
+<div class="row hidden" id="drepl"><span>Останній звіт</span><span id="dreplast"></span></div>
+<div class="row hidden" id="drepn"><span>Наступний плановий звіт</span><span id="drepnext"></span></div>
+<div class="row"><span>Пам'ять</span><span id="mem"></span></div>
+<div class="row"><span>Працює</span><span id="uptime"></span></div>
+<div class="row"><span>Причина запуску</span><span id="reset"></span></div>
+<div class="row"><span>Прошивка</span><span id="fw"></span></div>
+<button class="btn sec" id="restart">Перезавантажити</button>
+<div class="msg" id="svm"></div>
+</div>
+</section>
+
+<section id="fos" class="hidden">
+<div class="prods">
+<div class="prod">
+<div class="card">
+<h3>Актуальні релізи FortiOS</h3>
+<div id="rels"><div class="muted">Стрічку ще не завантажено…</div></div>
+<div class="warnbox hidden" id="pend" style="margin:12px 0 0"></div>
+<p style="margin:12px 0 0">🧭 <a id="fup" href="https://docs.fortinet.com/upgrade-tool/" target="_blank" rel="noopener">Посилання на Update path</a></p>
+<p style="margin:6px 0 0">🔗 <a href="https://docs.fortinet.com/compatibility-tool/fortimanager/fortigate?" target="_blank" rel="noopener">Посилання на перевірку сумісності з FortiManager та FortiAnalyzer</a></p>
+<p style="margin:6px 0 0">🔗 <a id="fflc0" href="https://docs.fortinet.com/document/fortiswitch/8.0.1/fortilink-compatibility" target="_blank" rel="noopener">Посилання на FortiLink Compatibility</a></p>
+<button class="btn sec tgt" data-k="rel" data-p="0" data-m="m_rel0">Телеграм тест</button>
+<div class="msg" id="m_rel0"></div>
+</div>
+<div class="card">
+<h3>🚨 Вразливості FortiOS</h3>
+<div id="vulns"><div class="muted">Стрічку PSIRT ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="ps" data-p="0" data-m="m_ps0">Телеграм тест</button>
+<div class="msg" id="m_ps0"></div>
+</div>
+</div>
+<div class="prod">
+<div class="card">
+<h3>Актуальні релізи FortiSwitchOS</h3>
+<div id="swrels"><div class="muted">Стрічку ще не завантажено…</div></div>
+<p style="margin:12px 0 0">🔗 <a id="fflc" href="https://docs.fortinet.com/document/fortiswitch/8.0.1/fortilink-compatibility" target="_blank" rel="noopener">Посилання на FortiLink Compatibility</a></p>
+<button class="btn sec tgt" data-k="rel" data-p="1" data-m="m_rel1">Телеграм тест</button>
+<div class="msg" id="m_rel1"></div>
+</div>
+<div class="card">
+<h3>🚨 Вразливості FortiSwitchOS</h3>
+<div id="vulns_sw"><div class="muted">Стрічку PSIRT ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="ps" data-p="1" data-m="m_ps1">Телеграм тест</button>
+<div class="msg" id="m_ps1"></div>
+</div>
+</div>
+<div class="prod">
+<div class="card">
+<h3>Актуальні релізи FortiClient</h3>
+<div id="fcrels"><div class="muted">Стрічку ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="rel" data-p="2" data-m="m_rel2">Телеграм тест</button>
+<div class="msg" id="m_rel2"></div>
+</div>
+<div class="card">
+<h3>🚨 Вразливості FortiClient</h3>
+<div id="vulns_fc"><div class="muted">Стрічку PSIRT ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="ps" data-p="2" data-m="m_ps2">Телеграм тест</button>
+<div class="msg" id="m_ps2"></div>
+</div>
+</div>
+<div class="prod">
+<div class="card">
+<h3>Актуальні релізи FortiAuthenticator</h3>
+<div id="farels"><div class="muted">Стрічку ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="rel" data-p="3" data-m="m_rel3">Телеграм тест</button>
+<div class="msg" id="m_rel3"></div>
+</div>
+<div class="card">
+<h3>🚨 Вразливості FortiAuthenticator</h3>
+<div id="vulns_fa"><div class="muted">Стрічку PSIRT ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="ps" data-p="3" data-m="m_ps3">Телеграм тест</button>
+<div class="msg" id="m_ps3"></div>
+</div>
+</div>
+<div class="prod">
+<div class="card">
+<h3>Актуальні релізи FortiNAC-F</h3>
+<div id="ncrels"><div class="muted">Стрічку ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="rel" data-p="5" data-m="m_rel5">Телеграм тест</button>
+<div class="msg" id="m_rel5"></div>
+</div>
+<div class="card">
+<h3>🚨 Вразливості FortiNAC-F</h3>
+<div id="vulns_nc"><div class="muted">Стрічку PSIRT ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="ps" data-p="5" data-m="m_ps5">Телеграм тест</button>
+<div class="msg" id="m_ps5"></div>
+</div>
+</div>
+<div class="prod">
+<div class="card">
+<h3>Актуальні релізи FortiWeb</h3>
+<div id="wbrels"><div class="muted">Стрічку ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="rel" data-p="6" data-m="m_rel6">Телеграм тест</button>
+<div class="msg" id="m_rel6"></div>
+</div>
+<div class="card">
+<h3>🚨 Вразливості FortiWeb</h3>
+<div id="vulns_wb"><div class="muted">Стрічку PSIRT ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="ps" data-p="6" data-m="m_ps6">Телеграм тест</button>
+<div class="msg" id="m_ps6"></div>
+</div>
+</div>
+<div class="prod">
+<div class="card">
+<h3>Актуальні релізи FortiManager</h3>
+<div id="fmrels"><div class="muted">Стрічку ще не завантажено…</div></div>
+<p style="margin:12px 0 0">🔗 <a href="https://docs.fortinet.com/compatibility-tool/fortimanager/fortigate?" target="_blank" rel="noopener">Посилання на перевірку сумісності FortiManager з FortiGate</a></p>
+<button class="btn sec tgt" data-k="rel" data-p="4" data-m="m_rel4">Телеграм тест</button>
+<div class="msg" id="m_rel4"></div>
+</div>
+<div class="card">
+<h3>🚨 Вразливості FortiManager</h3>
+<div id="vulns_fm"><div class="muted">Стрічку PSIRT ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="ps" data-p="4" data-m="m_ps4">Телеграм тест</button>
+<div class="msg" id="m_ps4"></div>
+</div>
+</div>
+<div class="prod">
+<div class="card">
+<h3>Актуальні релізи FortiAnalyzer</h3>
+<div id="azrels"><div class="muted">Стрічку ще не завантажено…</div></div>
+<p style="margin:12px 0 0">🔗 <a href="https://docs.fortinet.com/compatibility-tool/fortianalyzer/fortigate?" target="_blank" rel="noopener">Посилання на перевірку сумісності FortiAnalyzer з FortiGate</a></p>
+<button class="btn sec tgt" data-k="rel" data-p="7" data-m="m_rel7">Телеграм тест</button>
+<div class="msg" id="m_rel7"></div>
+</div>
+<div class="card">
+<h3>🚨 Вразливості FortiAnalyzer</h3>
+<div id="vulns_az"><div class="muted">Стрічку PSIRT ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="ps" data-p="7" data-m="m_ps7">Телеграм тест</button>
+<div class="msg" id="m_ps7"></div>
+</div>
+</div>
+<div class="prod">
+<div class="card">
+<h3>Актуальні релізи FortiSIEM</h3>
+<div id="smrels"><div class="muted">Стрічку ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="rel" data-p="8" data-m="m_rel8">Телеграм тест</button>
+<div class="msg" id="m_rel8"></div>
+</div>
+<div class="card">
+<h3>🚨 Вразливості FortiSIEM</h3>
+<div id="vulns_sm"><div class="muted">Стрічку PSIRT ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="ps" data-p="8" data-m="m_ps8">Телеграм тест</button>
+<div class="msg" id="m_ps8"></div>
+</div>
+</div>
+<div class="prod">
+<div class="card">
+<h3>Актуальні релізи FortiPAM</h3>
+<div id="pmrels"><div class="muted">Стрічку ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="rel" data-p="9" data-m="m_rel9">Телеграм тест</button>
+<div class="msg" id="m_rel9"></div>
+</div>
+<div class="card">
+<h3>🚨 Вразливості FortiPAM</h3>
+<div id="vulns_pm"><div class="muted">Стрічку PSIRT ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="ps" data-p="9" data-m="m_ps9">Телеграм тест</button>
+<div class="msg" id="m_ps9"></div>
+</div>
+</div>
+<div class="prod">
+<div class="card">
+<h3>Актуальні релізи FortiSOAR</h3>
+<div id="sorels"><div class="muted">Стрічку ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="rel" data-p="10" data-m="m_rel10">Телеграм тест</button>
+<div class="msg" id="m_rel10"></div>
+</div>
+<div class="card">
+<h3>🚨 Вразливості FortiSOAR</h3>
+<div id="vulns_so"><div class="muted">Стрічку PSIRT ще не завантажено…</div></div>
+<button class="btn sec tgt" data-k="ps" data-p="10" data-m="m_ps10">Телеграм тест</button>
+<div class="msg" id="m_ps10"></div>
+</div>
+</div>
+</div>
+</section>
+
+<section id="adv" class="hidden">
+<div class="card">
+<h3>Звіт вразливостей</h3>
+<div class="row"><span>Останній звіт</span><span id="rlast">—</span></div>
+<div class="row"><span>Наступний плановий звіт</span><span id="rnext">—</span></div>
+<form id="ff" style="margin-top:14px">
+<label>Як часто надсилати звіт</label>
+<select id="rfreq">
+<option value="0">Не надсилати</option>
+<option value="1">Раз на день</option>
+<option value="2">Раз на тиждень</option>
+<option value="3">Раз на місяць</option>
+</select>
+<div id="rwdw" class="hidden"><label>День тижня</label>
+<select id="rwday"><option value="1">Понеділок</option><option value="2">Вівторок</option><option value="3">Середа</option><option value="4">Четвер</option><option value="5">П'ятниця</option><option value="6">Субота</option><option value="7">Неділя</option></select></div>
+<div id="rmdw" class="hidden"><label>Число (якщо в місяці менше днів — останній день)</label>
+<input type="number" id="rmday" min="1" max="31" step="1" inputmode="numeric"></div>
+<div id="rtw" class="hidden"><label>Час (за Києвом)</label>
+<input type="time" id="rtime" step="60"></div>
+<p class="muted" style="margin:0 0 10px">Версії прошивки вашого обладнання — через кому, до 3 на продукт; порожньо — продукт у звіт не входить.</p>
+<label>FortiOS</label>
+<input type="text" id="rv0" maxlength="39" autocomplete="off" placeholder="наприклад: 7.4.8, 7.2.11">
+<label>FortiSwitchOS</label>
+<input type="text" id="rv1" maxlength="39" autocomplete="off" placeholder="наприклад: 7.4.5">
+<label>FortiClient</label>
+<input type="text" id="rv2" maxlength="39" autocomplete="off" placeholder="наприклад: 7.4.3">
+<label>FortiAuthenticator</label>
+<input type="text" id="rv3" maxlength="39" autocomplete="off" placeholder="наприклад: 6.6.6">
+<label>FortiNAC-F</label>
+<input type="text" id="rv5" maxlength="39" autocomplete="off" placeholder="наприклад: 7.4.4">
+<label>FortiWeb</label>
+<input type="text" id="rv6" maxlength="39" autocomplete="off" placeholder="наприклад: 7.6.3">
+<label>FortiManager</label>
+<input type="text" id="rv4" maxlength="39" autocomplete="off" placeholder="наприклад: 7.4.7">
+<label>FortiAnalyzer</label>
+<input type="text" id="rv7" maxlength="39" autocomplete="off" placeholder="наприклад: 7.4.7">
+<label>FortiSIEM</label>
+<input type="text" id="rv8" maxlength="39" autocomplete="off" placeholder="наприклад: 7.5.1">
+<label>FortiPAM</label>
+<input type="text" id="rv9" maxlength="39" autocomplete="off" placeholder="наприклад: 1.9.0">
+<label>FortiSOAR</label>
+<input type="text" id="rv10" maxlength="39" autocomplete="off" placeholder="наприклад: 7.6.8">
+<label>Платформи FortiClient (для звіту, релізів і вразливостей)</label>
+<div class="plats">
+<label class="chk"><input type="checkbox" id="fcp0">Windows</label>
+<label class="chk"><input type="checkbox" id="fcp1">macOS</label>
+<label class="chk"><input type="checkbox" id="fcp2">Linux</label>
+<label class="chk"><input type="checkbox" id="fcp3">EMS</label>
+</div>
+<input type="submit" class="btn" value="ЗБЕРЕГТИ">
+</form>
+<button class="btn sec" id="rsend">Надіслати звіт</button>
+<button class="btn sec" id="rsend2">Надіслати Medium/Low CVE</button>
+<div class="msg" id="ffm"></div>
+</div>
+</section>
+
+<section id="tg" class="hidden">
+<div class="grid3">
+<div class="card">
+<h3>Налаштування Telegram</h3>
+<div class="warnbox hidden" id="tgwarn">Токен або Chat ID не задано — сповіщення в Telegram не надсилаються.</div>
+<form id="tgf">
+<label>Токен бота</label>
+<input type="password" name="token" id="token" autocomplete="off" placeholder="порожньо — не змінювати">
+<label>Власник (Chat ID)</label>
+<input type="text" name="chat_id" id="chat_id" inputmode="numeric" required>
+<label>Груповий чат (Group ID, необов'язково)</label>
+<input type="text" name="group_id" id="group_id" inputmode="numeric" placeholder="-100…">
+<input type="submit" class="btn" value="ЗБЕРЕГТИ">
+</form>
+<button class="btn sec" id="tgchk">Перевірити зв'язок зараз</button>
+<button class="btn sec" id="test">Надіслати тестове повідомлення</button>
+<button class="btn sec" id="tgrst">Скидання синхронізації</button>
+<div class="msg" id="tgm"></div>
+</div>
+<div class="card">
+<h3>Синхронізація з support.fortinet.com</h3>
+<div class="row"><span>Остання перевірка</span><span id="flast">—</span></div>
+<div class="row"><span>Остання успішна</span><span id="fok">—</span></div>
+<div class="row"><span>Наступна</span><span id="fnext">—</span></div>
+<div class="row"><span>Відомих релізів</span><span id="fknown">—</span></div>
+<form id="sf">
+<label class="chk"><input type="checkbox" id="ffos">Сповіщати про нові релізи FortiOS</label>
+<label class="chk"><input type="checkbox" id="ffips">Сповіщати також про FIPS-CC збірки FortiOS</label>
+<label class="chk"><input type="checkbox" id="ffsw">Сповіщати про нові релізи FortiSwitchOS</label>
+<label class="chk"><input type="checkbox" id="ffct">Сповіщати про нові релізи FortiClient (вибрані платформи)</label>
+<label class="chk"><input type="checkbox" id="ffac">Сповіщати про нові релізи FortiAuthenticator</label>
+<label class="chk"><input type="checkbox" id="fnac">Сповіщати про нові релізи FortiNAC-F</label>
+<label class="chk"><input type="checkbox" id="ffwb">Сповіщати про нові релізи FortiWeb</label>
+<label class="chk"><input type="checkbox" id="ffmg">Сповіщати про нові релізи FortiManager</label>
+<label class="chk"><input type="checkbox" id="ffaz">Сповіщати про нові релізи FortiAnalyzer</label>
+<label class="chk"><input type="checkbox" id="fsiem">Сповіщати про нові релізи FortiSIEM</label>
+<label class="chk"><input type="checkbox" id="fpam">Сповіщати про нові релізи FortiPAM</label>
+<label class="chk"><input type="checkbox" id="fsoar">Сповіщати про нові релізи FortiSOAR</label>
+<label>Перевіряти релізи кожні Х хвилин</label>
+<input type="number" name="interval" id="fint" min="15" max="1440" step="1" inputmode="numeric" required>
+<label>Приховувати гілку, якщо в ній немає нових релізів понад Х місяців (0 — не приховувати).</label>
+<input type="number" name="stale" id="fstale" min="0" max="60" step="1" inputmode="numeric" required>
+<input type="submit" class="btn" value="ЗБЕРЕГТИ">
+</form>
+<button class="btn sec" id="sync_fw">Перевірка синхронізації</button>
+<button class="btn sec" id="tg_fw">Надіслати тестове повідомлення</button>
+<button class="btn sec" id="fchk">Провести аналіз</button>
+<button class="btn sec" id="rst_fw">Забути релізи</button>
+<div class="msg" id="sfm"></div>
+<div class="msg" id="sync_fwm"></div>
+<div class="msg" id="tg_fwm"></div>
+<div class="msg" id="fm"></div>
+<div class="msg" id="rst_fwm"></div>
+</div>
+<div class="card">
+<h3>Синхронізація з FortiGuard PSIRT</h3>
+<div class="row"><span>Остання перевірка PSIRT</span><span id="plast">—</span></div>
+<div class="row"><span>Остання успішна перевірка PSIRT</span><span id="plok">—</span></div>
+<div class="row"><span>Наступна перевірка PSIRT</span><span id="pnext">—</span></div>
+<div class="row"><span>Відомих вразливостей</span><span id="pknown">—</span></div>
+<form id="pf">
+<label class="chk"><input type="checkbox" id="pon">Сповіщати про нові вразливості FortiOS</label>
+<label class="chk"><input type="checkbox" id="psw">Сповіщати про нові вразливості FortiSwitchOS</label>
+<label class="chk"><input type="checkbox" id="pfc">Сповіщати про нові вразливості FortiClient (вибрані платформи)</label>
+<label class="chk"><input type="checkbox" id="pfa">Сповіщати про нові вразливості FortiAuthenticator</label>
+<label class="chk"><input type="checkbox" id="pnc">Сповіщати про нові вразливості FortiNAC-F</label>
+<label class="chk"><input type="checkbox" id="pwb">Сповіщати про нові вразливості FortiWeb</label>
+<label class="chk"><input type="checkbox" id="pfm">Сповіщати про нові вразливості FortiManager (без FortiManager Cloud)</label>
+<label class="chk"><input type="checkbox" id="paz">Сповіщати про нові вразливості FortiAnalyzer (без FortiAnalyzer Cloud і BigData)</label>
+<label class="chk"><input type="checkbox" id="psm">Сповіщати про нові вразливості FortiSIEM</label>
+<label class="chk"><input type="checkbox" id="ppm">Сповіщати про нові вразливості FortiPAM</label>
+<label class="chk"><input type="checkbox" id="pso">Сповіщати про нові вразливості FortiSOAR (on-premise, без PaaS)</label>
+<label>Перевіряти вразливості кожні Х хвилин</label>
+<input type="number" id="pint" min="15" max="1440" step="1" inputmode="numeric" required>
+<label>Мінімальний CVSS для сповіщення (0 — усі)</label>
+<input type="number" id="pmin" min="0" max="10" step="0.1" inputmode="decimal" required>
+<input type="submit" class="btn" value="ЗБЕРЕГТИ">
+</form>
+<button class="btn sec" id="sync_ps">Перевірка синхронізації</button>
+<button class="btn sec" id="tg_ps">Надіслати тестове повідомлення</button>
+<button class="btn sec" id="pchk">Провести аналіз</button>
+<button class="btn sec" id="rst_ps">Забути вразливості</button>
+<div class="msg" id="pm"></div>
+<div class="msg" id="sync_psm"></div>
+<div class="msg" id="tg_psm"></div>
+<div class="msg" id="pchkm"></div>
+<div class="msg" id="rst_psm"></div>
+</div>
+</div>
+</section>
+
+<section id="wf" class="hidden">
+<div class="card">
+<h3>Мережа Wi-Fi</h3>
+<div class="row"><span>Збережена мережа</span><span id="wssid">—</span></div>
+<div class="row"><span>Стан</span><span id="wstate">—</span></div>
+<div class="nethead"><label>Доступні мережі</label><button type="button" class="mini" id="scan">🔄 Оновити</button></div>
+<div class="nets" id="nets"><div class="empty">Натисніть «Оновити», щоб знайти мережі</div></div>
+<div class="scaninfo" id="scaninfo"></div>
+<form id="wff">
+<label>Назва мережі (SSID)</label>
+<input type="text" name="ssid" id="ssid" maxlength="32" autocomplete="off" required placeholder="виберіть у списку або введіть (прихована мережа)">
+<label>Пароль Wi-Fi</label>
+<input type="password" name="pass" id="wpass" maxlength="63" autocomplete="off" placeholder="порожньо — відкрита мережа">
+<input type="submit" class="btn" value="ЗБЕРЕГТИ І ПІДКЛЮЧИТИСЯ">
+</form>
+<div class="msg" id="wfm"></div>
+</div>
+<div class="card">
+<h3>Точка доступу для налаштування</h3>
+<div class="row"><span>Стан</span><span id="apst">—</span></div>
+<div class="row"><span>Мережа</span><span id="apssid">—</span></div>
+<div class="row"><span>Пароль</span><span><span id="appass">••••••••</span> <a href="#" id="apshow">показати</a></span></div>
+<button class="btn sec" id="apbtn">Увімкнути</button>
+<form id="apf">
+<label style="margin-top:14px">Новий пароль точки доступу</label>
+<input type="password" name="ap_pass" minlength="8" maxlength="63" autocomplete="new-password" required>
+<input type="submit" class="btn sec" value="ЗМІНИТИ ПАРОЛЬ ТОЧКИ ДОСТУПУ">
+</form>
+<div class="msg" id="apm"></div>
+</div>
+</section>
+
+<section id="sec" class="hidden">
+<div class="card">
+<h3 id="pwh">Зміна пароля</h3>
+<form id="pwf">
+<div id="curwrap">
+<label>Поточний пароль</label>
+<input type="password" name="current" id="cur" autocomplete="current-password" required>
+</div>
+<label>Новий пароль</label>
+<input type="password" name="new" minlength="8" maxlength="64" autocomplete="new-password" required>
+<label>Повторіть новий пароль</label>
+<input type="password" name="repeat" minlength="8" maxlength="64" autocomplete="new-password" required>
+<input type="submit" class="btn" id="pwbtn" value="ЗМІНИТИ ПАРОЛЬ">
+</form>
+<button class="btn sec" id="pwrst">Скинути пароль</button>
+<div class="msg" id="pwm"></div>
+<p class="muted" id="pwrsth">Для скидання введіть поточний пароль у поле «Поточний пароль». Забули пароль —
+утримуйте кнопку BOOT на платі 10 с (повне скидання налаштувань).</p>
+</div>
+<div class="card">
+<h3>PIN-код для Telegram</h3>
+<div class="row"><span>PIN-код</span><span id="pinst">—</span></div>
+<form id="pinf" style="margin-top:14px">
+<label>Новий PIN-код (4–8 цифр)</label>
+<input type="password" id="pin1" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="new-password" required>
+<label>Повторіть PIN-код</label>
+<input type="password" id="pin2" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="new-password" required>
+<input type="submit" class="btn" value="ЗБЕРЕГТИ PIN-КОД">
+</form>
+<button class="btn sec" id="pinrst">Скинути PIN-код</button>
+<div class="msg" id="pinm"></div>
+</div>
+<div class="card" id="logoutc"><button class="btn sec" id="logout">Вийти</button></div>
+</section>
+
+</div>
+<div class="dlg hidden" id="dlg" role="dialog" aria-modal="true"><div class="dlgbox">
+<div id="dlgt"></div>
+<input type="password" id="dlgpw" class="hidden" autocomplete="current-password" placeholder="Пароль веб-інтерфейсу" style="margin-top:12px">
+<div class="dlgbtns"><button type="button" class="btn sec" id="dlgno">Скасувати</button><button type="button" class="btn" id="dlgok">OK</button></div>
+</div></div>
+<script>
+const $=id=>document.getElementById(id);
+const set=(id,t)=>{const e=$(id);if(e)e.textContent=t;};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function msg(id,t,ok){const e=$(id);e.textContent=t;e.className='msg '+(ok?'ok':'bad');}
+// Власне вікно підтвердження: браузер captive portal на телефонах не показує confirm()
+function ask(t,pw){return new Promise(res=>{
+ set('dlgt',t);const p=$('dlgpw');p.value='';p.classList.toggle('hidden',!pw);$('dlg').classList.remove('hidden');
+ const done=v=>{$('dlg').classList.add('hidden');$('dlgok').onclick=$('dlgno').onclick=p.onkeydown=null;
+  const s=p.value;p.value='';res(pw?(v?s:null):v);};
+ $('dlgok').onclick=()=>done(true);$('dlgno').onclick=()=>done(false);
+ p.onkeydown=e=>{if(e.key==='Enter')done(true);};(pw?p:$('dlgok')).focus();});}
+// Небезпечні дії — лише з паролем веб-інтерфейсу; null — скасовано або пароль не задано
+async function askPw(t,m){
+ if(!hasPw){msg(m,'Спершу задайте пароль веб-інтерфейсу (вкладка «Безпека»)',false);return null;}
+ const p=await ask(t+'\n\nВведіть пароль веб-інтерфейсу для підтвердження:',true);
+ if(p===null)return null;
+ if(!p){msg(m,'Введіть пароль веб-інтерфейсу',false);return null;}
+ return p;}
+async function api(url,data){
+ const o=data?{method:'POST',headers:{'X-FG':'1'},body:new URLSearchParams(data)}:{};
+ const r=await fetch(url,o);
+ if(r.status===401){location.reload();throw new Error('auth');}
+ return r.json();
+}
+function tab(t){document.querySelector('nav button[data-t="'+t+'"]').click();}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
+ document.querySelector('.content').classList.toggle('wide',b.dataset.t==='fos');
+ document.querySelector('.content').classList.toggle('wide2',b.dataset.t==='tg');
+ document.querySelector('.content').classList.toggle('wide3',b.dataset.t==='fos');
+ document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));
+ document.querySelectorAll('section').forEach(s=>s.classList.toggle('hidden',s.id!==b.dataset.t));
+ if(b.dataset.t==='tg')loadTg();
+ if(b.dataset.t==='sec')loadPin();
+ if(b.dataset.t==='fos'||b.dataset.t==='adv'||b.dataset.t==='tg')loadFos(true);
+ if(b.dataset.t==='wf'){loadWifi();if(!scanned)scan();}
+});
+$('nopwlink').onclick=e=>{e.preventDefault();tab('sec');};
+$('tglink').onclick=e=>{e.preventDefault();tab('tg');};
+const tgRes=['','надсилається…','тестове повідомлення доставлено ✅','не вдалося надіслати ❌ — перевірте зв\'язок кнопкою вище'];
+let lastTest=0,hasPw=true;
+function kb(b){return Math.floor(b/1024)+' КБ';}
+function dur(s){if(s<0)return '—';if(s<60)return s+' с';const m=Math.round(s/60);if(m<60)return m+' хв';return Math.floor(m/60)+' год '+(m%60)+' хв';}
+
+// ---------- Стан ----------
+function applyPw(p){
+ hasPw=p;$('nopw').classList.toggle('hidden',p);
+ $('curwrap').classList.toggle('hidden',!p);$('cur').required=p;
+ set('pwh',p?'Зміна пароля':'Задати пароль');$('pwbtn').value=p?'ЗМІНИТИ ПАРОЛЬ':'ЗАДАТИ ПАРОЛЬ';
+ $('logoutc').classList.toggle('hidden',!p);$('pwrst').classList.toggle('hidden',!p);$('pwrsth').classList.toggle('hidden',!p);
+}
+async function refresh(){
+ try{
+  const s=await api('/api/status');
+  set('wifi',s.wifi?(s.ssid+', '+s.rssi+' dBm'):(s.ssid?'немає з\'єднання з «'+s.ssid+'»':'мережу не задано'));
+  set('ip',s.ip||'—');set('mac',s.mac||'—');set('time',s.synced?s.time:'ще не синхронізовано');
+  const ab=$('apbox');ab.classList.toggle('hidden',!s.ap&&!!s.ssid);ab.innerHTML='';
+  const t=document.createElement('span');
+  t.textContent=s.ap?('📡 Увімкнена точка доступу для налаштування'+(s.ap_left?' — вимкнеться приблизно через '+Math.ceil(s.ap_left/60)+' хв':' — вимкнеться, щойно всі від\'єднаються')+'. '):'📶 Мережу Wi-Fi не задано. ';
+  ab.appendChild(t);
+  if(!s.ssid){const a=document.createElement('a');a.href='#';a.textContent='Налаштувати Wi-Fi';a.onclick=e=>{e.preventDefault();tab('wf');};ab.appendChild(a);}
+  {const e=$('tgst');e.textContent=s.tg?'В нормі':'Спостерігаються проблеми з налаштуванням: токен бота або Chat ID не задано';e.className=s.tg?'':'bad';}
+  $('tgwarn0').classList.toggle('hidden',s.tg);$('tgwarn').classList.toggle('hidden',s.tg);
+  set('ntp',s.ntp||'—');
+  set('uptime',s.uptime);set('reset',s.reset);set('fw',s.fw+' (ESP-IDF '+s.idf+')');
+  if(s.pw!==hasPw)applyPw(s.pw);
+  if(s.tg_test!==lastTest){lastTest=s.tg_test;if(s.tg_test>0)msg('tgm',tgRes[s.tg_test],s.tg_test===2);}
+  health(s.health);
+  loadFos(false);
+  if(!$('wf').classList.contains('hidden'))loadWifi();
+ }catch(e){}
+}
+
+// ---------- Стан джерел даних ----------
+function health(h){
+ if(!h)return;
+ const st=(id,ok,txt,tip)=>{const e=$(id);e.textContent=ok?'В нормі':'Спостерігаються проблеми з '+txt;e.className=ok?'':'bad';e.title=tip||'';};
+ const bad=h.src.filter(x=>!x.ok);
+ st('rssst',!bad.length,'отриманням даних: '+bad.map(x=>x.n+(x.err?' ('+x.err+')':'')).join('; '),h.src.map(x=>x.url).join('\n'));
+ const m=h.mem;
+ st('mem',m.ok,m.why,'внутрішня: вільно '+kb(m.free)+' з '+kb(m.total)+', мінімум '+kb(m.min)+', найбільший блок '+kb(m.blk)+'\nPSRAM: вільно '+kb(m.ps)+' з '+kb(m.ps_total));
+ const big=$('hbig'),any=h.src.some(x=>x.tried||x.last_ok||x.since);
+ if(!any&&m.ok){big.textContent='⏳ Очікування першої перевірки';big.className='big';
+  set('hsub','Перевірка почнеться після підключення до мережі та синхронізації часу');}
+ else if(h.ok){big.textContent='✅ Проблем не виявлено';big.className='big ok';set('hsub','Дані з Fortinet надходять, пам\'ять у нормі');}
+ else{big.textContent='⚠️ Спостерігаються проблеми';big.className='big bad';
+  set('hsub',[bad.length?'Плата не може отримати дані з одного або кількох джерел (якщо збій триває тиждень — надійде сповіщення в Telegram).':'',
+   m.ok?'':'Проблеми з '+m.why+' (якщо триває 5 хв — надійде сповіщення в Telegram).'].filter(x=>x).join(' '));}
+ const box=$('hsrc');box.innerHTML='';
+ h.src.forEach(x=>{const r=document.createElement('div');r.className='row';
+  const a=document.createElement('span');a.textContent=x.n;a.style.flexShrink='0';
+  const b=document.createElement('span');
+  if(x.ok){b.className='ok';b.textContent=x.last_ok?('✅ отримано '+x.last_ok):'—';}
+  else{b.className='bad';b.textContent='❌ збій з '+x.since+(x.err?' · '+x.err:'')+(x.last_ok?' · востаннє отримано '+x.last_ok:'');}
+  b.title=x.url;r.append(a,b);box.appendChild(r);});
+}
+
+// ---------- FortiOS ----------
+let fosFormLoaded=false;
+function relRow(r,name){
+ const d=document.createElement('div');d.className='rel';
+ const l=document.createElement('div');
+ const v=document.createElement('div');v.className='v';v.textContent=(name||'FortiOS')+' '+r.v;
+ const s=document.createElement('div');s.className='d';
+ s.textContent=[r.b,r.d,r.rd?'Release Notes від '+r.rd:'',r.st?'':r.eol].filter(x=>x).join(' · ')||'—';
+ if(r.st){d.classList.add('old');s.textContent+=' · ⚠️ застаріла: '+r.why;}
+ l.append(v,s);
+ const a=document.createElement('a');a.href=r.rn;a.target='_blank';a.rel='noopener';a.textContent='Release Notes ↗';
+ d.append(l,a);return d;
+}
+// FortiClient: рядок на версію, платформи зі збірками і посиланнями на Release Notes
+function fctRows(list){
+ const vc=(a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);for(let i=0;i<3;i++)if(x[i]!==y[i])return y[i]-x[i];return 0;};
+ const vers=[...new Set(list.map(r=>r.v))].sort(vc);
+ return vers.map(v=>{const rs=list.filter(r=>r.v===v);
+  const d=document.createElement('div');d.className='rel';
+  const l=document.createElement('div');
+  const t=document.createElement('div');t.className='v';t.textContent='FortiClient '+v;
+  const s=document.createElement('div');s.className='d';
+  const dates=[...new Set(rs.map(r=>r.d).filter(x=>x))];
+  s.textContent=rs.map(r=>r.p+(r.b?' '+r.b:'')).join(' · ')+(dates.length?' · '+dates[0]:'');
+  if(rs.every(r=>r.st)){d.classList.add('old');s.textContent+=' · ⚠️ застаріла: '+rs[0].why;}
+  l.append(t,s);
+  const k=document.createElement('div');k.className='lnk';
+  rs.forEach(r=>{const a=document.createElement('a');a.href=r.rn;a.target='_blank';a.rel='noopener';a.textContent=r.p+' RN ↗';k.appendChild(a);});
+  d.append(l,k);return d;});
+}
+async function loadFos(form){
+ loadPsirt(form);loadReport(form);
+ try{const f=await api('/api/fortios');
+  const rels=$('rels');rels.innerHTML='';
+  if(f.latest.length)f.latest.forEach(r=>rels.appendChild(relRow(r)));
+  else{const m=document.createElement('div');m.className='muted';m.textContent=f.err?('Помилка: '+f.err):'Стрічку ще не завантажено…';rels.appendChild(m);}
+  if(f.flc){$('fflc').href=f.flc;$('fflc0').href=f.flc;}
+  const sw=$('swrels');sw.innerHTML='';
+  if(!f.fsw){const m=document.createElement('div');m.className='warnbox';m.style.margin='0 0 10px';m.textContent='Сповіщення про FortiSwitchOS вимкнено';sw.appendChild(m);}
+  if(f.fsw_latest.length)f.fsw_latest.forEach(r=>sw.appendChild(relRow(r,'FortiSwitchOS')));
+  else{const m=document.createElement('div');m.className='muted';m.textContent=f.err?('Помилка: '+f.err):'Даних про FortiSwitchOS ще немає';sw.appendChild(m);}
+  const fc=$('fcrels');fc.innerHTML='';
+  if(!f.fct){const m=document.createElement('div');m.className='warnbox';m.style.margin='0 0 10px';m.textContent='Сповіщення про FortiClient вимкнено';fc.appendChild(m);}
+  if(f.fct_latest.length)fctRows(f.fct_latest).forEach(r=>fc.appendChild(r));
+  else{const m=document.createElement('div');m.className='muted';m.textContent=f.err?('Помилка: '+f.err):'Даних про FortiClient ще немає';fc.appendChild(m);}
+  const fa=$('farels');fa.innerHTML='';
+  if(!f.fac){const m=document.createElement('div');m.className='warnbox';m.style.margin='0 0 10px';m.textContent='Сповіщення про FortiAuthenticator вимкнено';fa.appendChild(m);}
+  if(f.fac_latest.length)f.fac_latest.forEach(r=>fa.appendChild(relRow(r,'FortiAuthenticator')));
+  else{const m=document.createElement('div');m.className='muted';m.textContent=f.err?('Помилка: '+f.err):'Даних про FortiAuthenticator ще немає';fa.appendChild(m);}
+  const nc=$('ncrels');nc.innerHTML='';
+  if(!f.nac){const m=document.createElement('div');m.className='warnbox';m.style.margin='0 0 10px';m.textContent='Сповіщення про FortiNAC-F вимкнено';nc.appendChild(m);}
+  if(f.nac_latest.length)f.nac_latest.forEach(r=>nc.appendChild(relRow(r,'FortiNAC-F')));
+  else{const m=document.createElement('div');m.className='muted';m.textContent=f.err?('Помилка: '+f.err):'Даних про FortiNAC-F ще немає';nc.appendChild(m);}
+  const sm=$('smrels');sm.innerHTML='';
+  if(!f.siem){const m=document.createElement('div');m.className='warnbox';m.style.margin='0 0 10px';m.textContent='Сповіщення про FortiSIEM вимкнено';sm.appendChild(m);}
+  if(f.siem_latest.length)f.siem_latest.forEach(r=>sm.appendChild(relRow(r,'FortiSIEM')));
+  else{const m=document.createElement('div');m.className='muted';m.textContent=f.err?('Помилка: '+f.err):'Даних про FortiSIEM ще немає';sm.appendChild(m);}
+  const pm=$('pmrels');pm.innerHTML='';
+  if(!f.pam){const m=document.createElement('div');m.className='warnbox';m.style.margin='0 0 10px';m.textContent='Сповіщення про FortiPAM вимкнено';pm.appendChild(m);}
+  if(f.pam_latest.length)f.pam_latest.forEach(r=>pm.appendChild(relRow(r,'FortiPAM')));
+  else{const m=document.createElement('div');m.className='muted';m.textContent=f.err?('Помилка: '+f.err):'Даних про FortiPAM ще немає';pm.appendChild(m);}
+  const so=$('sorels');so.innerHTML='';
+  if(!f.soar){const m=document.createElement('div');m.className='warnbox';m.style.margin='0 0 10px';m.textContent='Сповіщення про FortiSOAR вимкнено';so.appendChild(m);}
+  if(f.soar_latest.length)f.soar_latest.forEach(r=>so.appendChild(relRow(r,'FortiSOAR')));
+  else{const m=document.createElement('div');m.className='muted';m.textContent=f.err?('Помилка: '+f.err):'Даних про FortiSOAR ще немає';so.appendChild(m);}
+  const az=$('azrels');az.innerHTML='';
+  if(!f.faz){const m=document.createElement('div');m.className='warnbox';m.style.margin='0 0 10px';m.textContent='Сповіщення про FortiAnalyzer вимкнено';az.appendChild(m);}
+  if(f.faz_latest.length)f.faz_latest.forEach(r=>az.appendChild(relRow(r,'FortiAnalyzer')));
+  else{const m=document.createElement('div');m.className='muted';m.textContent=f.err?('Помилка: '+f.err):'Даних про FortiAnalyzer ще немає';az.appendChild(m);}
+  const wb=$('wbrels');wb.innerHTML='';
+  if(!f.fwb){const m=document.createElement('div');m.className='warnbox';m.style.margin='0 0 10px';m.textContent='Сповіщення про FortiWeb вимкнено';wb.appendChild(m);}
+  if(f.fwb_latest.length)f.fwb_latest.forEach(r=>wb.appendChild(relRow(r,'FortiWeb')));
+  else{const m=document.createElement('div');m.className='muted';m.textContent=f.err?('Помилка: '+f.err):'Даних про FortiWeb ще немає';wb.appendChild(m);}
+  const fm=$('fmrels');fm.innerHTML='';
+  if(!f.fmg){const m=document.createElement('div');m.className='warnbox';m.style.margin='0 0 10px';m.textContent='Сповіщення про FortiManager вимкнено';fm.appendChild(m);}
+  if(f.fmg_latest.length)f.fmg_latest.forEach(r=>fm.appendChild(relRow(r,'FortiManager')));
+  else{const m=document.createElement('div');m.className='muted';m.textContent=f.err?('Помилка: '+f.err):'Даних про FortiManager ще немає';fm.appendChild(m);}
+  $('pend').classList.toggle('hidden',!f.pending.length);
+  set('pend','⏳ Очікують публікації Release Notes: '+f.pending.join(', ')+' — повідомлю в Telegram, щойно з\'являться');
+  set('flast',f.last_check+(f.err?' ❌ '+f.err:''));set('fok',f.last_ok);
+  set('fnext',f.checking?'перевіряю…':(f.next_in>=0?'через '+dur(f.next_in):'—'));
+  set('pnext',f.ps_next_in>=0?'через '+dur(f.ps_next_in):'—');
+  set('fknown',f.seeded?String(f.known):'ще не запам\'ятовано');
+  if(form||!fosFormLoaded){fosFormLoaded=true;$('fint').value=f.interval;$('ffos').checked=f.fos;$('fstale').value=f.stale_months;$('fint').min=f.interval_min;$('fint').max=f.interval_max;
+   $('ffips').checked=f.fips;$('ffsw').checked=f.fsw;
+   $('ffct').checked=f.fct;for(let i=0;i<4;i++)$('fcp'+i).checked=!!(f.fct_plat&(1<<i));
+   $('ffac').checked=f.fac;$('ffmg').checked=f.fmg;$('fnac').checked=f.nac;$('ffwb').checked=f.fwb;
+   $('ffaz').checked=f.faz;$('fsiem').checked=f.siem;$('fpam').checked=f.pam;$('fsoar').checked=f.soar;}
+ }catch(e){}
+}
+// «Надіслати тестове повідомлення»: стан синхронізації — у Telegram
+['fw','ps'].forEach(k=>{$('tg_'+k).onclick=async()=>{
+ try{const j=await api('/api/sync/tg/'+k,{});msg('tg_'+k+'m',j.ok?'Надсилаю… перевірте Telegram':j.error,j.ok);}catch(x){}};});
+// «Провести аналіз»: scope 1 — релізи (support.fortinet.com), 2 — вразливості (FortiGuard PSIRT)
+[['fchk','fm',1,'Аналізую релізи…'],['pchk','pchkm',2,'Аналізую вразливості…']].forEach(([id,M,sc,wait])=>{const b=$(id);
+ b.onclick=async()=>{
+ try{const j=await api('/api/fortios/check',{scope:String(sc)});if(!j.ok){msg(M,j.error,false);return;}
+  b.disabled=true;msg(M,wait,true);
+  for(let i=0;i<90;i++){await new Promise(r=>setTimeout(r,2000));const c=await api('/api/fortios/check');
+   if(c.state>=2){msg(M,c.text,c.state===2);loadFos(false);b.disabled=false;return;}}
+  msg(M,'Аналіз триває довше 3 хв — подивіться результат пізніше',false);b.disabled=false;
+ }catch(x){b.disabled=false;}};});
+document.querySelectorAll('.tgt').forEach(b=>b.onclick=async()=>{
+ const rel=b.dataset.k==='rel',p=+b.dataset.p,name=['FortiOS','FortiSwitchOS','FortiClient','FortiAuthenticator','FortiManager','FortiNAC-F','FortiWeb','FortiAnalyzer','FortiSIEM','FortiPAM','FortiSOAR'][p];
+ if(!await ask((rel?'Надіслати найновіший реліз ':'Надіслати найновішу вразливість ')+name+' у Telegram (власнику і в групу)?\nЦе перевірка формату сповіщення.'))return;
+ try{const j=await api(rel?'/api/fortios/resend':'/api/psirt/test',{prod:String(p)});
+  msg(b.dataset.m,j.ok?'Надсилаю… перевірте Telegram':j.error,j.ok);}catch(x){}});
+async function saveFos(M){
+ const iv=+$('fint').value;
+ if(!(iv>=+$('fint').min&&iv<=+$('fint').max)){msg(M,'Періодичність — від '+$('fint').min+' до '+$('fint').max+' хв',false);return;}
+ const stl=+$('fstale').value;
+ if(!(Number.isInteger(stl)&&stl>=0&&stl<=60)){msg(M,'Застарілість — від 0 до 60 місяців',false);return;}
+ let plat=0;for(let i=0;i<4;i++)if($('fcp'+i).checked)plat|=1<<i;
+ if($('ffct').checked&&!plat){msg(M,'Виберіть хоча б одну платформу FortiClient',false);return;}
+ try{const j=await api('/api/fortios',{interval:String(iv),stale:String(stl),fos:$('ffos').checked?'1':'0',fips:$('ffips').checked?'1':'0',fsw:$('ffsw').checked?'1':'0',
+  fct:$('ffct').checked?'1':'0',fct_plat:String(plat),fac:$('ffac').checked?'1':'0',
+  fmg:$('ffmg').checked?'1':'0',nac:$('fnac').checked?'1':'0',
+  fwb:$('ffwb').checked?'1':'0',faz:$('ffaz').checked?'1':'0',
+  siem:$('fsiem').checked?'1':'0',pam:$('fpam').checked?'1':'0',soar:$('fsoar').checked?'1':'0'});
+  msg(M,j.ok?'Збережено ✅':j.error,j.ok);if(j.ok)loadFos(true);}catch(x){}};
+$('ff').onsubmit=async e=>{e.preventDefault();
+ const vre=/^\s*\d+\.\d+\.\d+([\s,;]+\d+\.\d+\.\d+){0,2}[\s,;]*$/,d={freq:$('rfreq').value,time:$('rtime').value||'09:00',wday:$('rwday').value,mday:$('rmday').value||'1'};
+ const md=+d.mday;if(!(Number.isInteger(md)&&md>=1&&md<=31)){msg('ffm','Число місяця — від 1 до 31',false);return;}
+ for(let p=0;p<11;p++){const v=$('rv'+p).value.trim();if(v&&!vre.test(v)){msg('ffm',$('rv'+p).previousElementSibling.textContent+': версії у форматі 7.4.8 через кому (до 3)',false);return;}d['v'+p]=v;}
+ try{const j=await api('/api/report',d);if(!j.ok){msg('ffm',j.error,false);return;}loadReport(true);await saveFos('ffm');}catch(x){}};
+// ---------- Звіт вразливостей ----------
+let repFormLoaded=false;
+function repShow(){const f=+$('rfreq').value;$('rtw').classList.toggle('hidden',!f);$('rwdw').classList.toggle('hidden',f!==2);$('rmdw').classList.toggle('hidden',f!==3);}
+$('rfreq').onchange=repShow;
+async function loadReport(form){
+ try{const r=await api('/api/report');set('rlast',r.last);set('rnext',r.freq?r.next:'вимкнено');
+  if(form||!repFormLoaded){repFormLoaded=true;$('rfreq').value=String(r.freq);r.ver.forEach((v,p)=>$('rv'+p).value=v);
+   $('rtime').value=String(r.hour).padStart(2,'0')+':'+String(r.minute).padStart(2,'0');$('rwday').value=String(r.wday);$('rmday').value=r.mday;repShow();}
+  $('rsend').disabled=$('rsend2').disabled=r.busy;
+  // «Пристрій» на вкладці «Стан»: налаштовано — задано періодичність і хоча б одну версію
+  const on=!!r.freq&&r.ver.some(v=>v);
+  set('drep',on?(r.busy?'Налаштовано · формується…':'Налаштовано'):'Не налаштовано');
+  $('drepl').classList.toggle('hidden',!on);$('drepn').classList.toggle('hidden',!on);
+  if(on){set('dreplast',r.last);set('drepnext',r.next);}}catch(e){}
+}
+[['rsend','0','Формую звіт… перевірте Telegram за хвилину'],['rsend2','1','Формую перелік Medium і Low… перевірте Telegram за хвилину']].forEach(([id,m,t])=>{
+ $(id).onclick=async()=>{try{const j=await api('/api/report/send',{minor:m});msg('ffm',j.ok?t:j.error,j.ok);loadReport(false);}catch(x){}};});
+$('sf').onsubmit=e=>{e.preventDefault();saveFos('sfm');};
+// «Перевірка синхронізації»
+['fw','ps'].forEach(k=>{const b=$('sync_'+k),M='sync_'+k+'m',u='/api/sync/test/'+k;
+ b.onclick=async()=>{
+  try{const j=await api(u,{});if(!j.ok){msg(M,j.error,false);return;}
+   b.disabled=true;msg(M,'Завантажую стрічки…',true);
+   for(let i=0;i<60;i++){await new Promise(r=>setTimeout(r,2000));
+    const c=await api(u);if(c.state>=2){msg(M,c.text,c.state===2);b.disabled=false;refresh();return;}}
+   msg(M,'Перевірка триває довше 2 хв — спробуйте пізніше',false);b.disabled=false;
+  }catch(x){b.disabled=false;}};});
+// «Забути релізи» / «Забути вразливості»: 1 — релізи, 2 — вразливості
+[['rst_fw',1,'Забути відомі релізи?\nНаступна перевірка запам\'ятає поточні релізи без окремих сповіщень і надішле одне повідомлення зі списком актуальних версій кожного продукту.'],
+ ['rst_ps',2,'Забути відомі вразливості?\nНаступна перевірка запам\'ятає поточні оголошення FortiGuard PSIRT без сповіщень.']].forEach(([id,sc,q])=>{
+ $(id).onclick=async()=>{const pw=await askPw(q,id+'m');if(pw===null)return;
+  try{const j=await api('/api/fortios/reset',{scope:String(sc),password:pw});msg(id+'m',j.ok?'Історію скинуто. Натисніть «Провести аналіз»':j.error,j.ok);}catch(x){}};});
+
+// ---------- Вразливості (PSIRT) ----------
+let psFormLoaded=false;
+function vulnRow(r){
+ const d=document.createElement('div');d.className='rel';
+ const l=document.createElement('div');
+ const v=document.createElement('div');v.className='v';
+ const sev=r.cvss>=90?'🔴':r.cvss>=70?'🟠':r.cvss>=40?'🟡':r.cvss>=0?'🟢':(['⚪','🟢','🟡','🟠','🔴'][r.sev||0]);
+ v.textContent=sev+' '+r.id+(r.cvss>=0?' · CVSS '+(r.cvss/10).toFixed(1):(r.sev?' · '+['','Low','Medium','High','Critical'][r.sev]:''))+(r.ex?' · 🔥 експлуатується':'');
+ const s=document.createElement('div');s.className='d';s.textContent=r.t+(r.cve?' · '+r.cve:'')+' · '+r.d;
+ l.append(v,s);
+ const a=document.createElement('a');a.href=r.url;a.target='_blank';a.rel='noopener';a.textContent='Стаття ↗';
+ d.append(l,a);return d;
+}
+async function loadPsirt(form){
+ try{const p=await api('/api/psirt');
+  [['vulns',p.recent,p.enabled,'FortiOS'],['vulns_sw',p.recent_sw,p.fsw,'FortiSwitchOS'],['vulns_fc',p.recent_fc,p.fct,'FortiClient'],['vulns_fa',p.recent_fa,p.fac,'FortiAuthenticator'],['vulns_fm',p.recent_fm,p.fmg,'FortiManager'],['vulns_nc',p.recent_nc,p.nac,'FortiNAC-F'],['vulns_wb',p.recent_wb,p.fwb,'FortiWeb'],['vulns_az',p.recent_az,p.faz,'FortiAnalyzer'],['vulns_sm',p.recent_sm,p.siem,'FortiSIEM'],['vulns_pm',p.recent_pm,p.pam,'FortiPAM'],['vulns_so',p.recent_so,p.soar,'FortiSOAR']].forEach(([id,list,on,name])=>{
+   const box=$(id);box.innerHTML='';
+   if(list.length)list.forEach(r=>box.appendChild(vulnRow(r)));
+   else{const m=document.createElement('div');m.className='muted';
+    m.textContent=!on?'Сповіщення про вразливості '+name+' вимкнено':p.err?('Помилка: '+p.err):(p.seeded?'Серед останніх оголошень PSIRT немає '+name:'Стрічку PSIRT ще не завантажено…');box.appendChild(m);}});
+  set('plast',p.last_check+(p.err?' ❌ '+p.err:''));set('plok',p.last_ok||'—');set('pknown',p.seeded?String(p.known):'ще не запам\'ятовано');set('purl',p.feed);
+  if(form||!psFormLoaded){psFormLoaded=true;$('pon').checked=p.enabled;$('psw').checked=p.fsw;$('pfc').checked=p.fct;$('pfa').checked=p.fac;$('pfm').checked=p.fmg;$('pnc').checked=p.nac;$('pwb').checked=p.fwb;$('paz').checked=p.faz;$('psm').checked=p.siem;$('ppm').checked=p.pam;$('pso').checked=p.soar;$('pint').value=p.interval;$('pmin').value=(p.min_cvss/10).toFixed(1);}
+ }catch(e){}
+}
+$('pf').onsubmit=async e=>{e.preventDefault();
+ const m=+$('pmin').value;
+ if(!(m>=0&&m<=10)){msg('pm','Мінімальний CVSS — від 0 до 10',false);return;}
+ const pi=+$('pint').value;
+ if(!(pi>=15&&pi<=1440)){msg('pm','Періодичність — від 15 до 1440 хв',false);return;}
+ try{const j=await api('/api/psirt',{enabled:$('pon').checked?'1':'0',fsw:$('psw').checked?'1':'0',fct:$('pfc').checked?'1':'0',fac:$('pfa').checked?'1':'0',fmg:$('pfm').checked?'1':'0',nac:$('pnc').checked?'1':'0',fwb:$('pwb').checked?'1':'0',faz:$('paz').checked?'1':'0',siem:$('psm').checked?'1':'0',pam:$('ppm').checked?'1':'0',soar:$('pso').checked?'1':'0',interval:String(pi),min_cvss:String(Math.round(m*10))});
+  msg('pm',j.ok?'Збережено ✅':j.error,j.ok);if(j.ok)loadPsirt(true);}catch(x){}};
+
+// ---------- Telegram ----------
+async function loadTg(){
+ try{const t=await api('/api/telegram');
+  $('token').placeholder=t.token_hint?('…'+t.token_hint+' (порожньо — не змінювати)'):'вставте токен від @BotFather';
+  $('chat_id').value=t.chat_id;$('group_id').value=t.group_id;}catch(e){}
+}
+$('tgf').onsubmit=async e=>{e.preventDefault();
+ try{const j=await api('/api/telegram',new FormData(e.target));
+  if(j.ok){$('token').value='';msg('tgm','Збережено ✅ Натисніть «Перевірити зв\'язок зараз»',true);loadTg();refresh();}else msg('tgm',j.error,false);}catch(x){}
+};
+$('tgchk').onclick=async()=>{try{const j=await api('/api/telegram/check',{});
+ if(!j.ok){msg('tgm',j.error,false);return;}
+ msg('tgm','Перевіряю зв\'язок…',true);
+ for(let i=0;i<20;i++){await sleep(1000);
+  const c=await api('/api/telegram/check');
+  if(c.state>=2){msg('tgm',(c.state===2?'Зв\'язок з Telegram є ✅ ':'Немає зв\'язку з Telegram ❌ ')+c.text,c.state===2);return;}}
+ msg('tgm','Telegram не відповів за 20 с — перевірте журнал плати',false);}catch(x){}};
+$('test').onclick=async()=>{try{const j=await api('/api/telegram/test',{});
+ msg('tgm',j.ok?tgRes[1]:j.error,j.ok);}catch(x){}};
+$('tgrst').onclick=async()=>{
+ const pw=await askPw('Скинути налаштування Telegram?\nТокен бота, Chat ID власника і Group ID буде стерто — сповіщення й команди не працюватимуть, доки не введете їх знову.','tgm');
+ if(pw===null)return;
+ try{const j=await api('/api/telegram/reset',{password:pw});msg('tgm',j.ok?'Налаштування Telegram скинуто':j.error,j.ok);if(j.ok)loadTg();}catch(x){}};
+
+// ---------- Безпека ----------
+$('pwf').onsubmit=async e=>{e.preventDefault();const fd=new FormData(e.target);
+ if(fd.get('new')!==fd.get('repeat')){msg('pwm','Паролі не збігаються',false);return;}
+ const first=!hasPw;if(first)fd.delete('current');
+ msg('pwm','Зберігаю…',true);
+ try{const j=await api(first?'/api/setup':'/api/password',fd);
+  if(j.ok){e.target.reset();msg('pwm',first?'Пароль задано ✅':'Пароль змінено ✅',true);if(first)applyPw(true);}
+  else msg('pwm',j.error,false);}catch(x){}
+};
+$('pwrst').onclick=async()=>{const c=$('cur').value;
+ if(!c){msg('pwm','Введіть поточний пароль у поле «Поточний пароль»',false);$('cur').focus();return;}
+ if(!await ask('Скинути пароль веб-інтерфейсу?\nСторінку зможе відкрити будь-хто у вашій Wi-Fi мережі, доки не задасте новий пароль.'))return;
+ try{const j=await api('/api/password/reset',{current:c});
+  if(j.ok){$('pwf').reset();applyPw(false);msg('pwm','Пароль скинуто. Задайте новий, щоб захистити сторінку',true);}
+  else msg('pwm',j.error,false);}catch(x){}};
+// ---------- PIN-код для Telegram ----------
+async function loadPin(){try{const j=await api('/api/pin');set('pinst',j.set?'задано':'не задано');$('pinrst').disabled=!j.set;}catch(e){}}
+$('pinf').onsubmit=async e=>{e.preventDefault();
+ const a=$('pin1').value,b=$('pin2').value;
+ if(!/^[0-9]{4,8}$/.test(a)){msg('pinm','PIN-код — від 4 до 8 цифр',false);return;}
+ if(a!==b){msg('pinm','PIN-коди не збігаються',false);return;}
+ try{const j=await api('/api/pin',{pin:a});$('pinf').reset();msg('pinm',j.ok?'PIN-код збережено ✅':j.error,j.ok);loadPin();}catch(x){}};
+$('pinrst').onclick=async()=>{
+ const pw=await askPw('Скинути PIN-код?\nКоманди /weboff і /webon у Telegram не працюватимуть, доки не задасте новий.','pinm');
+ if(pw===null)return;
+ try{const j=await api('/api/pin/reset',{password:pw});msg('pinm',j.ok?'PIN-код скинуто':j.error,j.ok);loadPin();}catch(x){}};
+$('logout').onclick=async()=>{try{await api('/api/logout',{});}catch(x){}location.href='/';};
+$('restart').onclick=async()=>{if(!await ask('Перезавантажити пристрій?'))return;
+ try{await api('/api/restart',{});msg('svm','Перезавантаження… оновіть сторінку за ~20 с',true);}catch(x){}};
+
+// ---------- Wi-Fi ----------
+let apPass='',apOn=false,apShown=false,savedSsid='',scanned=false,scanning=false,netList=[];
+async function loadWifi(){
+ try{const w=await api('/api/wifi');
+  if((w.ssid||'')!==savedSsid){savedSsid=w.ssid||'';if(netList.length)renderNets();}
+  set('wssid',w.ssid||'не задано');
+  set('wstate',w.connected?'підключено ✅':(w.ssid?'немає з\'єднання':'—'));
+  if(!$('ssid').value&&w.ssid)$('ssid').value=w.ssid;
+  apOn=w.ap;apPass=w.ap_pass;set('apmin',w.ap_min);
+  set('apst',w.ap?('увімкнена'+(w.ap_left?', ще ~'+Math.ceil(w.ap_left/60)+' хв':'')+', клієнтів: '+w.ap_clients):'вимкнена');
+  set('apssid',w.ap_ssid);set('appass',apShown?apPass:'••••••••');
+  $('apbtn').textContent=w.ap?'Вимкнути точку доступу':'Увімкнути на '+w.ap_min+' хв';
+ }catch(e){}
+}
+$('apshow').onclick=e=>{e.preventDefault();apShown=!apShown;set('appass',apShown?apPass:'••••••••');
+ $('apshow').textContent=apShown?'сховати':'показати';};
+function netEmpty(t){const d=$('nets');d.innerHTML='';const e=document.createElement('div');e.className='empty';e.textContent=t;d.appendChild(e);}
+function renderNets(){
+ const d=$('nets');d.innerHTML='';
+ if(!netList.length){netEmpty('Мереж не знайдено. Натисніть «Оновити»');return;}
+ const cur=$('ssid').value;
+ netList.forEach(n=>{
+  const r=document.createElement('div');r.className='net'+(n.s===cur?' sel':'');r.title=n.r+' dBm';
+  const nm=document.createElement('span');nm.className='nm';nm.textContent=n.s;
+  if(n.s===savedSsid){const t=document.createElement('span');t.className='tag';t.textContent='збережена';nm.appendChild(t);}
+  const sg=document.createElement('span');sg.className='sig';
+  const q=n.r>=-55?4:n.r>=-67?3:n.r>=-75?2:1;
+  const b=document.createElement('span');b.className='bars';
+  for(let i=1;i<=4;i++){const x=document.createElement('i');x.style.height=(2+i*3)+'px';if(i<=q)x.className='on';b.appendChild(x);}
+  sg.append(n.l?'🔒':'відкрита',b);r.append(nm,sg);
+  r.onclick=()=>{$('ssid').value=n.s;$('wpass').value='';
+   $('wpass').placeholder=n.l?'пароль від «'+n.s+'»':'відкрита мережа — пароль не потрібен';
+   renderNets();if(n.l)$('wpass').focus();};
+  d.appendChild(r);});
+}
+async function scan(){
+ if(scanning)return;scanning=true;scanned=true;
+ const btn=$('scan');btn.disabled=true;btn.textContent='⏳ Пошук…';
+ if(!netList.length)netEmpty('Пошук мереж… (до 5 с)');
+ set('scaninfo','Пошук мереж… (до 5 с)');
+ try{const r=await fetch('/api/wifi/scan');
+  if(r.status===401){location.reload();return;}
+  const j=await r.json();
+  if(!Array.isArray(j)){set('scaninfo',j.error||'Помилка пошуку');if(!netList.length)netEmpty('Не вдалося знайти мережі. Натисніть «Оновити»');return;}
+  netList=j.sort((a,b)=>b.r-a.r);renderNets();
+  set('scaninfo','Знайдено мереж: '+j.length+' · оновлено о '+new Date().toLocaleTimeString('uk-UA'));
+ }catch(x){set('scaninfo','Помилка пошуку — спробуйте ще раз');if(!netList.length)netEmpty('Не вдалося знайти мережі. Натисніть «Оновити»');}
+ finally{scanning=false;btn.disabled=false;btn.textContent='🔄 Оновити';}
+}
+$('scan').onclick=scan;
+$('ssid').oninput=()=>{if(netList.length)renderNets();};
+$('wff').onsubmit=async e=>{e.preventDefault();const fd=new FormData(e.target);
+ if(!await ask('Підключитися до «'+fd.get('ssid')+'»?\nПристрій перезавантажиться, точка доступу вимкнеться.'))return;
+ msg('wfm','Зберігаю…',true);
+ try{const j=await api('/api/wifi',fd);
+  if(j.ok){$('wpass').value='';msg('wfm','✅ Збережено. Пристрій перезавантажується і підключається до «'+fd.get('ssid')+
+   '». Поверніться у свою мережу і відкрийте http://fortiguard.local. Якщо пароль неправильний, точка доступу знову ввімкнеться приблизно через 3 хв.',true);}
+  else msg('wfm',j.error||'Помилка',false);}
+ catch(x){if(x.message!=='auth')msg('wfm','Немає відповіді від пристрою — перевірте підключення і спробуйте ще раз',false);}};
+$('apbtn').onclick=async()=>{
+ if(apOn&&!await ask('Вимкнути точку доступу? Якщо ви зараз під\'єднані через неї, сторінка перестане відкриватися.'))return;
+ try{const j=await api('/api/wifi/ap',{action:apOn?'off':'on'});
+  msg('apm',j.ok?(apOn?'Точку доступу вимкнено':'Точку доступу увімкнено'):j.error,j.ok);setTimeout(loadWifi,1500);}catch(x){}};
+$('apf').onsubmit=async e=>{e.preventDefault();
+ try{const j=await api('/api/wifi/ap',new FormData(e.target));
+  if(j.ok){e.target.reset();msg('apm','Пароль змінено ✅ Діятиме з наступного ввімкнення точки доступу',true);loadWifi();}
+  else msg('apm',j.error,false);}catch(x){}};
+
+refresh();setInterval(()=>{if(document.visibilityState==='visible')refresh();},5000);
+</script>
+</body>
+</html>

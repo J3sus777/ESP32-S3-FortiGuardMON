@@ -1,0 +1,195 @@
+// FortiGuard Monitor — усі константи проєкту
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include "driver/gpio.h"
+
+// Особисті дані (пароль точки доступу за замовчуванням) — у main/secrets.h, який не потрапляє в git.
+// Створіть його з шаблону: скопіюйте main/secrets.h.example у main/secrets.h і впишіть свої значення.
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+#error "Немає main/secrets.h: скопіюйте main/secrets.h.example у main/secrets.h і задайте пароль точки доступу"
+#endif
+
+namespace cfg {
+
+// ---------------- Пристрій ----------------
+constexpr const char *kDeviceName = "FortiGuard Monitor";
+constexpr const char *kMdnsHost = "fortiguard";        // http://fortiguard.local
+constexpr const char *kNvsNamespace = "fg";
+
+// ---------------- Кнопка BOOT і світлодіод ----------------
+constexpr gpio_num_t kBootButtonPin = GPIO_NUM_0;      // ESP32-S3 DevKitC: BOOT = GPIO0
+constexpr uint32_t kFactoryHoldMs = 10000;             // утримання >= 10 с — повне скидання налаштувань
+// Вбудований RGB-світлодіод WS2812: DevKitC-1 v1.0 — GPIO48, v1.1 — GPIO38
+constexpr int kRgbLedPin = 48;
+constexpr uint8_t kLedBrightness = 40;                 // 0–255 (зелений — скидання, синій — точка доступу)
+constexpr uint32_t kLedBlinkMs = 500;                  // період мерехтіння (увімк./вимк.)
+constexpr uint32_t kLedResetBlinkMs = 100;             // швидке мерехтіння під час повного скидання
+constexpr uint32_t kResetBlinkShowMs = 2000;           // скільки показувати його перед перезапуском
+
+// ---------------- FortiOS ----------------
+// Стрічка Fortinet «Firmware Updates» (усі продукти, ~100 останніх записів, ~50 КБ)
+constexpr const char *kFwFeedUrl = "https://support.fortinet.com/rss/firmware.xml";
+// Release Notes: kRnUrlPrefix + версія + kRnUrlSuffix
+constexpr const char *kRnUrlPrefix = "https://docs.fortinet.com/document/fortigate/";
+constexpr const char *kRnUrlSuffix = "/fortios-release-notes";
+constexpr const char *kRnFswUrlPrefix = "https://docs.fortinet.com/document/fortiswitch/";
+constexpr const char *kRnFswUrlSuffix = "/fortiswitchos-release-notes";
+constexpr const char *kRnFswUrlSuffixOld = "/release-notes";   // FortiSwitchOS 7.2 і старші
+// Версії FortiSwitchOS гілки X.Y: kFswDocsUrl + "X.Y" (для гілок, яких для FortiSwitch немає у стрічці)
+constexpr const char *kFswDocsUrl = "https://docs.fortinet.com/product/fortiswitch/";
+// Change log у Release Notes FortiSwitchOS: rn_url + цей шлях; перший рядок таблиці — дата першої публікації
+constexpr const char *kFswChangeLogPath = "/831496/change-log";
+constexpr int kRnDatePerCheck = 8;   // скільки дат Release Notes (Change log / PDF) шукати за одну перевірку
+// Product Lifecycle Fortinet (кінець розробки й підтримки кожної гілки прошивки) — раз на добу
+constexpr const char *kLifecycleUrl = "https://support.fortinet.com/rss/Software.xml";
+constexpr uint32_t kEolEveryMs = 24UL * 3600 * 1000;
+// Джерело даних (прошивки, PSIRT, Product Lifecycle) недоступне стільки — сповіщення власнику і в групу
+constexpr int64_t kHealthAlertSec = 7LL * 24 * 3600;
+// Пам'ять: проблема, якщо вільно менше порогу; сповіщення — якщо проблема тримається kMemAlertSec
+constexpr size_t kMemMinFreeInternal = 40 * 1024;    // внутрішня (DMA, TLS, задачі)
+constexpr size_t kMemMinBlockInternal = 16 * 1024;   // найбільший вільний блок (менше — TLS-з'єднання не відкрити)
+constexpr size_t kMemMinFreePsram = 1024 * 1024;
+constexpr uint32_t kMemCheckMs = 10 * 1000;
+constexpr int64_t kMemAlertSec = 5 * 60;
+constexpr uint32_t kSyncTestStack = 8192;            // задача «Перевірка синхронізації» (TLS)
+// Загальний звіт вразливостей за версіями обладнання (fortiguard.fortinet.com/psirt?product=…&version=…)
+constexpr int kRepHour = 9;                          // о котрій (місцевий час) надсилати плановий звіт
+constexpr size_t kRepVerLen = 40;                    // версії одного продукту через кому
+constexpr int kRepMaxVersions = 3;                   // версій одного продукту
+constexpr int kRepMaxItems = 200;                    // оголошень на одну версію
+constexpr int kRepMaxPages = 14;                     // сторінок списку (по 15 оголошень)
+constexpr uint32_t kRepRetryMs = 30UL * 60 * 1000;   // повтор планового звіту після збою
+constexpr uint32_t kRepStack = 8192;
+// Застаріла гілка (решта продуктів): немає нових релізів понад стільки місяців; 0 — не перевіряти
+constexpr uint32_t kStaleMonthsDefault = 12;
+constexpr uint32_t kStaleMonthsMax = 60;
+constexpr const char *kUpgradeToolUrl = "https://docs.fortinet.com/upgrade-tool/";   // Upgrade Path Tool
+// Compatibility Tool: сумісність FortiOS з FortiManager / FortiAnalyzer
+constexpr const char *kCompatToolUrl = "https://docs.fortinet.com/compatibility-tool/fortimanager/fortigate?";
+// FortiLink Compatibility: адреса за замовчуванням; актуальна береться зі сторінки продукту (kFswDocsUrl)
+constexpr const char *kFortiLinkCompatUrl = "https://docs.fortinet.com/document/fortiswitch/8.0.1/fortilink-compatibility";
+constexpr const char *kFwDownloadUrl = "https://support.fortinet.com/EndUser/FirmwareImages.aspx";
+constexpr uint32_t kFosIntervalDefaultMin = 1440;      // перевірка релізів за замовчуванням — раз на добу
+constexpr uint32_t kPsirtIntervalDefaultMin = 60;      // перевірка вразливостей — окремо, щогодини
+constexpr uint32_t kFosIntervalMinMin = 15;
+constexpr uint32_t kFosIntervalMaxMin = 1440;
+constexpr uint32_t kFosRetryMin = 5;                   // повтор після помилки
+constexpr uint32_t kFosFirstDelayMs = 5000;            // перша перевірка після NTP
+constexpr size_t kFosFeedMaxBytes = 512 * 1024;        // захист від нескінченної відповіді
+constexpr size_t kFosMaxItems = 160;                   // записів FortiOS у стрічці (зазвичай 10–20)
+constexpr size_t kFosKnownMax = 256;                   // історія вже відомих релізів (хеші)
+constexpr size_t kFosMaxBranches = 16;
+constexpr size_t kFosBranchesMaxLen = 64;              // "7.4, 7.6, 8.0"
+// FortiClient: Release Notes — kRnFctUrlPrefix + версія + "/windows-release-notes" тощо; гілки — docs.fortinet.com
+constexpr const char *kRnFctUrlPrefix = "https://docs.fortinet.com/document/forticlient/";
+constexpr const char *kRnFacUrlPrefix = "https://docs.fortinet.com/document/fortiauthenticator/";   // + версія + /release-notes
+constexpr const char *kRnFmgUrlPrefix = "https://docs.fortinet.com/document/fortimanager/";   // + версія + /release-notes
+// FortiNAC-F: Release Notes — kRnNacUrlPrefix + версія + "/release-notes"; гілки й версії — kNacDocsUrl (+ "X.Y")
+constexpr const char *kRnNacUrlPrefix = "https://docs.fortinet.com/document/fortinac-f/";
+constexpr const char *kNacDocsUrl = "https://docs.fortinet.com/product/fortinac-f/";
+constexpr const char *kRnFwbUrlPrefix = "https://docs.fortinet.com/document/fortiweb/";   // + версія + /release-notes
+constexpr const char *kRnFazUrlPrefix = "https://docs.fortinet.com/document/fortianalyzer/";   // + версія + /release-notes
+constexpr const char *kFazCompatUrl = "https://docs.fortinet.com/compatibility-tool/fortianalyzer/fortigate?";
+// FortiSIEM: у стрічці лише найновіша гілка — kSiemDocsBranches найновіших гілок з kSiemDocsUrl (+ "X.Y")
+constexpr const char *kRnSiemUrlPrefix = "https://docs.fortinet.com/document/fortisiem/";   // + версія + /release-notes
+constexpr const char *kSiemDocsUrl = "https://docs.fortinet.com/product/fortisiem/";
+constexpr int kSiemDocsBranches = 3;
+constexpr const char *kRnPamUrlPrefix = "https://docs.fortinet.com/document/fortipam/";   // + версія + /release-notes
+constexpr const char *kRnSoarUrlPrefix = "https://docs.fortinet.com/document/fortisoar/";   // + версія + /release-notes
+constexpr const char *kFctDocsUrl = "https://docs.fortinet.com/product/forticlient/";
+constexpr int kFctDocsBranches = 3;                    // фільтр порожній — стільки найновіших гілок
+constexpr uint32_t kFctDocsEveryMs = 12UL * 3600 * 1000;   // docs.fortinet.com для FortiClient — раз на 12 год
+constexpr int kFosMaxNotifyPerCheck = 5;               // більше нових за раз — одним зведеним повідомленням
+constexpr size_t kRnTitleScanBytes = 32 * 1024;        // скільки читати зі сторінки Release Notes до <title>
+constexpr size_t kRnPendingMax = 8;                    // релізи, чиї Release Notes ще не опубліковано
+constexpr int64_t kRnPendingMaxSec = 14LL * 24 * 3600; // скільки чекати на Release Notes
+constexpr int kHttpTimeoutMs = 15000;
+constexpr const char *kUserAgent = "FortiGuard-Monitor/1.0 (ESP32-S3; +esp-idf)";
+constexpr uint32_t kFosTaskStack = 12288;
+constexpr int kFosTaskPrio = 3;
+
+// ---------------- PSIRT (вразливості) ----------------
+constexpr const char *kPsirtFeedUrl = "https://filestore.fortinet.com/fortiguard/rss/ir.xml";
+constexpr size_t kPsirtMaxItems = 80;                  // записів у стрічці (зазвичай 50)
+constexpr size_t kPsirtKnownMax = 400;                 // відомі оголошення (хеші FG-IR)
+constexpr size_t kPsirtCsafMaxBytes = 256 * 1024;      // CSAF одного оголошення (зазвичай 2–50 КБ)
+constexpr size_t kPsirtRecentMax = 5;                  // останні оголошення FortiOS для /psirt і веб-інтерфейсу
+constexpr size_t kPsirtSeedScan = 40;                  // перший запуск: скільки CSAF переглянути для «останніх»
+constexpr int kPsirtMaxNotifyPerCheck = 5;             // більше за раз — одним зведеним повідомленням
+constexpr const char *kPsirtListUrl = "https://fortiguard.fortinet.com/psirt?product=";   // список оголошень продукту
+constexpr uint32_t kPsirtListEveryMs = 12UL * 3600 * 1000;   // доповнення «останніх» зі списку — не частіше
+constexpr int kPsirtCsafRetries = 3;                   // CSAF не завантажується — після стількох перевірок вирішуємо за текстом
+
+// ---------------- Telegram ----------------
+constexpr const char *kTgHost = "https://api.telegram.org";
+constexpr uint32_t kTgPollMs = 5000;                   // опитування команд
+constexpr uint32_t kTgRetryMs = 30000;                 // повтор невдалого надсилання
+constexpr int kTgHttpTimeoutMs = 10000;
+constexpr size_t kTgRxBufSize = 8192;
+constexpr size_t kTgTxBufSize = 12288;
+// Байтів HTML (кирилиця — 2 байти, теги й адреси посилань Telegram не рахує); ліміт Telegram — 4096 видимих символів
+constexpr size_t kTgMsgSize = 7168;
+constexpr size_t kTgQueueLen = 16;
+constexpr int kTgUpdatesLimit = 5;
+constexpr uint32_t kTgTaskStack = 8192;
+constexpr int kTgTaskPrio = 4;
+constexpr size_t kTokenMaxLen = 64;
+constexpr size_t kChatIdMaxLen = 24;
+
+// ---------------- Веб-інтерфейс ----------------
+constexpr uint16_t kHttpPort = 80;
+constexpr uint16_t kHttpMaxSockets = 4;
+constexpr uint32_t kHttpStack = 8192;
+constexpr size_t kHttpMaxBody = 768;
+constexpr size_t kHttpChunk = 1460;
+constexpr size_t kPwMinLen = 8;
+constexpr size_t kPwMaxLen = 64;
+constexpr uint32_t kPbkdf2Iterations = 10000;          // PBKDF2-HMAC-SHA256
+constexpr int kMaxLoginFails = 5;
+constexpr uint32_t kLoginLockSec = 5 * 60;
+// PIN-код для /weboff і /webon у Telegram (зберігається лише як PBKDF2-хеш)
+constexpr size_t kPinMinLen = 4;
+constexpr size_t kPinMaxLen = 8;                       // лише цифри
+constexpr int kPinMaxFails = 3;                        // невірних спроб поспіль — блокування
+constexpr uint32_t kPinLockSec = 30 * 60;              // команди з PIN-кодом мовчки ігноруються
+constexpr uint32_t kPinTtlSec = 120;                   // скільки бот чекає на PIN-код у відповідь
+constexpr uint32_t kAdminSessionSec = 10 * 60;         // /system: скільки діють адмін-кнопки після PIN-коду
+constexpr uint32_t kLoginAlertRepeatSec = 15 * 60;
+constexpr uint32_t kSessionTtlSec = 24 * 3600;
+constexpr size_t kMaxSessions = 4;
+constexpr const char *kSessionCookie = "fg_sid";
+constexpr const char *kCsrfHeader = "X-FG";
+
+// ---------------- Wi-Fi ----------------
+constexpr size_t kSsidMaxLen = 32;
+constexpr size_t kWifiPassMaxLen = 64;
+constexpr size_t kWifiPassMinLen = 8;
+constexpr uint32_t kWifiRetryMs = 15000;
+constexpr uint32_t kWifiRetryApMs = 30000;
+constexpr uint32_t kWifiFallbackMs = 3 * 60 * 1000;    // не підключилися після запуску — точка доступу
+constexpr int kScanMaxNetworks = 15;
+constexpr size_t kScanJsonSize = 2048;
+
+// ---------------- Точка доступу для налаштування ----------------
+constexpr const char *kApSsidPrefix = "FortiGuard";    // FortiGuard-XXXX (останні цифри MAC)
+// Пароль за замовчуванням — kApPassword у main/secrets.h (8–63 символи); змінений у веб-інтерфейсі має пріоритет
+static_assert(sizeof(FG_AP_PASSWORD) - 1 >= 8 && sizeof(FG_AP_PASSWORD) - 1 <= 63,
+              "WPA2: пароль точки доступу — 8–63 символи (FG_AP_PASSWORD у main/secrets.h)");
+constexpr const char *kApPassword = FG_AP_PASSWORD;
+constexpr uint32_t kApTimeoutMs = 5 * 60 * 1000;       // вимкнути через 5 хв, якщо ніхто не під'єднаний
+constexpr uint32_t kApMaxMs = 30 * 60 * 1000;          // і в будь-якому разі через 30 хв
+constexpr int kApMaxClients = 2;
+
+// ---------------- Час ----------------
+constexpr const char *kTimezone = "EET-2EEST,M3.5.0/3,M10.5.0/4";   // Київ
+constexpr int kMinValidYear = 2025;
+
+// ---------------- Пам'ять ----------------
+constexpr uint32_t kHeapLogPeriodMs = 10 * 60 * 1000;
+
+} // namespace cfg

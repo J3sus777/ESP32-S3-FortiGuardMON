@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta name="theme-color" content="#1b2330">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FortiGuard Monitor — вхід</title>
+<style>
+:root{color-scheme:dark}
+body{font-family:system-ui,-apple-system,sans-serif;background:#0f141a;color:#e6e9ee;margin:0;display:flex;flex-direction:column;min-height:100vh}
+.header{background:#1b2330;color:#fff;padding:30px 20px;text-align:center;border-bottom:4px solid #e2382b}
+.header h2{margin:0;font-size:24px}.header p{margin:8px 0 0;font-size:14px;opacity:.9}
+.content{padding:30px 20px;width:100%;max-width:400px;margin:0 auto;box-sizing:border-box;flex:1}
+label{font-size:13px;font-weight:600;color:#b4bcc8;display:block;margin-bottom:6px}
+input{width:100%;padding:12px 15px;margin-bottom:18px;box-sizing:border-box;border:1px solid #2f3a47;border-radius:8px;font-size:15px;outline:none;background:#11171f;color:#e6e9ee}
+input:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 0 3px rgba(94,168,255,.18)}
+.btn{width:100%;background:#1f6fd1;color:#fff;border:none;border-radius:8px;padding:15px;font-size:16px;font-weight:bold;cursor:pointer;margin-top:10px}
+.btn:hover{background:#2a7fe6}
+.msg{margin-top:14px;font-size:14px;min-height:20px}.err{color:#ef5350}
+</style>
+</head>
+<body>
+<div class="header"><h2>🛡 FortiGuard Monitor</h2><p>Вхід у веб-інтерфейс</p></div>
+<div class="content">
+<form id="f">
+<label>Пароль</label>
+<input type="password" name="password" maxlength="64" autocomplete="current-password" required autofocus>
+<input type="submit" class="btn" value="УВІЙТИ">
+<div class="msg" id="m"></div>
+</form>
+</div>
+<script>
+document.getElementById('f').onsubmit=async e=>{
+ e.preventDefault();const m=document.getElementById('m');m.className='msg';m.textContent='Перевіряю…';
+ try{const r=await fetch('/api/login',{method:'POST',headers:{'X-FG':'1'},body:new URLSearchParams(new FormData(e.target))});const j=await r.json();
+  if(j.ok){location.href='/';}else{m.className='msg err';m.textContent=j.error||'Помилка';}}
+ catch(x){m.className='msg err';m.textContent='Немає зв\'язку з пристроєм';}
+};
+</script>
+</body>
+</html>
