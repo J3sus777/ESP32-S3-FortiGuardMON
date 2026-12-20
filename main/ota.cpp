@@ -21,6 +21,7 @@
 #include "config.h"
 #include "https.h"
 #include "net.h"
+#include "storage.h"
 #include "telegram.h"
 #include "util.h"
 
@@ -30,7 +31,11 @@ static std::atomic<int> s_state{kOtaIdle};
 static std::atomic<int> s_progress{0};
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static char s_msg[200];
-static char s_latest[24];
+static char s_latest[24];                 // тег останнього релізу ("" — ще не перевіряли)
+static bool s_latest_newer = false;       // він новіший за встановлену прошивку
+static char s_reply[cfg::kChatIdMaxLen + 1];   // куди надіслати результат у Telegram ("" — нікуди)
+static bool s_install = false;
+static bool s_auto = false;               // автоматична перевірка (сповіщення про нову версію)
 
 static void set_status(int state, const char *msg)
 {
@@ -41,11 +46,30 @@ static void set_status(int state, const char *msg)
     ESP_LOGI(TAG, "%s", msg);
 }
 
-static void set_latest(const char *v)
+static void set_latest(const char *v, bool newer)
 {
     taskENTER_CRITICAL(&s_mux);
     util_copy(s_latest, sizeof(s_latest), v);
+    s_latest_newer = newer;
     taskEXIT_CRITICAL(&s_mux);
+}
+
+// Результат у Telegram — у чат, звідки запит (з веб-інтерфейсу й автоматично — нікуди / власнику)
+static void reply(const char *html)
+{
+    if (s_reply[0]) {
+        telegram_send_chat(s_reply, html);
+    }
+}
+
+static void fail(const char *why)
+{
+    char m[200];
+    snprintf(m, sizeof(m), "%s: %s", s_install ? "Оновлення не вдалося" : "Не вдалося перевірити оновлення", why);
+    set_status(kOtaError, m);
+    char tg[220];
+    snprintf(tg, sizeof(tg), "❌ %s", m);
+    reply(tg);
 }
 
 // "v1.2.3" / "1.2.3" → 1, 2, 3. false — не схоже на версію (наприклад, хеш коміту)
@@ -111,15 +135,16 @@ static bool body_cb(const char *data, size_t len, void *ctx)
 }
 
 // Останній реліз на GitHub: tag і адреса файлу прошивки. false — помилку вже записано в стан
-static bool fetch_latest(char *tag, size_t tag_size, char *url, size_t url_size)
+static bool fetch_latest(char *tag, size_t tag_size, char *url, size_t url_size, char *notes, size_t notes_size)
 {
     Body b = {static_cast<char *>(heap_caps_malloc(cfg::kOtaJsonMax, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)), 0,
               cfg::kOtaJsonMax, false};
     if (!b.buf) {
-        set_status(kOtaError, "Мало пам'яті");
+        fail("мало пам'яті");
         return false;
     }
     b.buf[0] = '\0';
+    notes[0] = '\0';
     char api[160];
     snprintf(api, sizeof(api), "https://api.github.com/repos/%s/releases/latest", cfg::kOtaRepo);
     char err[64] = "";
@@ -127,12 +152,12 @@ static bool fetch_latest(char *tag, size_t tag_size, char *url, size_t url_size)
     bool ok = false;
     char m[200];
     if (st == 404) {
-        set_status(kOtaError, "На GitHub ще немає випусків прошивки");
+        fail("на GitHub ще немає випусків прошивки");
     } else if (st != 200) {
-        snprintf(m, sizeof(m), "GitHub недоступний: %s", err[0] ? err : "немає відповіді");
-        set_status(kOtaError, m);
+        snprintf(m, sizeof(m), "GitHub недоступний (%s)", err[0] ? err : "немає відповіді");
+        fail(m);
     } else if (b.overflow) {
-        set_status(kOtaError, "Завелика відповідь GitHub");
+        fail("завелика відповідь GitHub");
     } else {
         cJSON *root = cJSON_Parse(b.buf);
         cJSON *t = cJSON_GetObjectItem(root, "tag_name");
@@ -148,8 +173,12 @@ static bool fetch_latest(char *tag, size_t tag_size, char *url, size_t url_size)
                 break;
             }
         }
+        cJSON *body = cJSON_GetObjectItem(root, "body");
+        if (cJSON_IsString(body)) {
+            util_copy(notes, notes_size, body->valuestring);
+        }
         if (!cJSON_IsString(t)) {
-            set_status(kOtaError, "Не вдалося розібрати відповідь GitHub");
+            fail("не вдалося розібрати відповідь GitHub");
         } else {
             util_copy(tag, tag_size, t->valuestring);
             ok = true;
@@ -180,8 +209,8 @@ static bool download(const char *url)
     esp_https_ota_handle_t h = nullptr;
     esp_err_t e = esp_https_ota_begin(&oc, &h);
     if (e != ESP_OK) {
-        snprintf(m, sizeof(m), "Не вдалося почати завантаження: %s", esp_err_to_name(e));
-        set_status(kOtaError, m);
+        snprintf(m, sizeof(m), "не вдалося почати завантаження (%s)", esp_err_to_name(e));
+        fail(m);
         return false;
     }
     // Чи це прошивка саме цього проєкту
@@ -189,7 +218,7 @@ static bool download(const char *url)
     if (esp_https_ota_get_img_desc(h, &d) != ESP_OK ||
         strncmp(d.project_name, esp_app_get_description()->project_name, sizeof(d.project_name)) != 0) {
         esp_https_ota_abort(h);
-        set_status(kOtaError, "Файл на GitHub — не прошивка FortiGuard Monitor");
+        fail("файл на GitHub — не прошивка FortiGuard Monitor");
         return false;
     }
     for (;;) {
@@ -205,19 +234,41 @@ static bool download(const char *url)
     }
     if (e != ESP_OK || !esp_https_ota_is_complete_data_received(h)) {
         esp_https_ota_abort(h);
-        snprintf(m, sizeof(m), "Завантаження обірвалося: %s", esp_err_to_name(e));
-        set_status(kOtaError, m);
+        snprintf(m, sizeof(m), "завантаження обірвалося (%s)", esp_err_to_name(e));
+        fail(m);
         return false;
     }
     e = esp_https_ota_finish(h);
     if (e != ESP_OK) {
-        snprintf(m, sizeof(m), "%s", e == ESP_ERR_OTA_VALIDATE_FAILED ? "Прошивка пошкоджена — не встановлено"
-                                                                        : "Не вдалося записати прошивку");
-        set_status(kOtaError, m);
+        fail(e == ESP_ERR_OTA_VALIDATE_FAILED ? "прошивка пошкоджена — не встановлено" : "не вдалося записати прошивку");
         return false;
     }
     s_progress = 100;
     return true;
+}
+
+// Нова версія: сповіщення власнику один раз на тег (автоматична перевірка)
+static void notify_new(const char *tag, const char *cur, const char *notes)
+{
+    char seen[24] = "";
+    storage_get_str("ota_ntf", seen, sizeof(seen));
+    if (!strcmp(seen, tag)) {
+        return;
+    }
+    char esc[400] = "";
+    if (notes[0]) {
+        char cut[300];
+        util_copy(cut, sizeof(cut), notes);
+        util_html_escape(esc, sizeof(esc), cut);
+    }
+    char tg[700];
+    snprintf(tg, sizeof(tg),
+             "🆕 <b>Вийшла нова версія прошивки %s</b>\nВстановлено: %s%s%s\n\nОновити — /system → «Оновитись» "
+             "або вкладка «Стан» у веб-інтерфейсі",
+             tag, cur, esc[0] ? "\n\n" : "", esc);
+    if (telegram_send(tg, kTgOwner)) {
+        storage_set_str("ota_ntf", tag);
+    }
 }
 
 static void ota_task(void *)
@@ -225,54 +276,97 @@ static void ota_task(void *)
     const char *cur = esp_app_get_description()->version;
     char tag[24] = "";
     char *url = static_cast<char *>(heap_caps_malloc(cfg::kOtaUrlMax, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    char *notes = static_cast<char *>(heap_caps_malloc(cfg::kOtaNotesMax, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     char m[200];
-    if (!url) {
-        set_status(kOtaError, "Мало пам'яті");
+    if (!url || !notes) {
+        fail("мало пам'яті");
     } else if (!g_have_ip) {
-        set_status(kOtaError, "Немає підключення до мережі");
-    } else if (fetch_latest(tag, sizeof(tag), url, cfg::kOtaUrlMax)) {
-        set_latest(tag);
-        if (!is_newer(tag, cur)) {
+        fail("немає підключення до мережі");
+    } else if (fetch_latest(tag, sizeof(tag), url, cfg::kOtaUrlMax, notes, cfg::kOtaNotesMax)) {
+        const bool newer = is_newer(tag, cur);
+        set_latest(tag, newer);
+        char tg[300];
+        if (!newer) {
             snprintf(m, sizeof(m), "Встановлено найновішу версію (%s)", cur);
             set_status(kOtaLatest, m);
+            snprintf(tg, sizeof(tg), "✅ %s", m);
+            reply(tg);
+        } else if (s_auto) {
+            snprintf(m, sizeof(m), "Доступна нова версія %s (встановлено %s)", tag, cur);
+            set_status(kOtaAvailable, m);
+            notify_new(tag, cur, notes);
+        } else if (!s_install) {
+            snprintf(m, sizeof(m), "Доступна нова версія %s (встановлено %s)", tag, cur);
+            set_status(kOtaAvailable, m);
+            snprintf(tg, sizeof(tg), "🆕 %s", m);
+            reply(tg);
         } else if (!url[0]) {
-            snprintf(m, sizeof(m), "У випуску %s немає файлу %s", tag, cfg::kOtaAsset);
-            set_status(kOtaError, m);
+            snprintf(m, sizeof(m), "у випуску %s немає файлу %s", tag, cfg::kOtaAsset);
+            fail(m);
         } else {
             snprintf(m, sizeof(m), "Завантажую %s…", tag);
             s_progress = 0;
             set_status(kOtaDownloading, m);
+            snprintf(tg, sizeof(tg), "⬇️ Завантажую прошивку %s…", tag);
+            reply(tg);
             tls_lock();   // одне TLS-з'єднання за раз (задача перевірки чекає)
             const bool ok = download(url);
             tls_unlock();
             if (ok) {
                 snprintf(m, sizeof(m), "Встановлено %s. Перезапуск…", tag);
                 set_status(kOtaDone, m);
-                char tg[160];
                 snprintf(tg, sizeof(tg), "⬆️ <b>Прошивку оновлено</b>: %s → %s. Перезапуск…", cur, tag);
-                telegram_send(tg, kTgOwner);
+                if (s_reply[0]) {
+                    telegram_send_chat(s_reply, tg);
+                } else {
+                    telegram_send(tg, kTgOwner);
+                }
                 vTaskDelay(pdMS_TO_TICKS(cfg::kOtaRestartDelayMs));   // веб-інтерфейс і Telegram встигають
                 esp_restart();
             }
         }
     }
     free(url);
+    free(notes);
     vTaskDelete(nullptr);
 }
 
-bool ota_start()
+static bool start(bool install, bool automatic, const char *reply_chat)
 {
     const int st = s_state;
     if (st == kOtaChecking || st == kOtaDownloading || st == kOtaDone) {
         return false;
     }
+    s_install = install;
+    s_auto = automatic;
+    util_copy(s_reply, sizeof(s_reply), reply_chat ? reply_chat : "");
     s_progress = 0;
     set_status(kOtaChecking, "Перевіряю наявність оновлення…");
     if (xTaskCreate(ota_task, "ota", cfg::kOtaStack, nullptr, 3, nullptr) != pdPASS) {
-        set_status(kOtaError, "Не вдалося запустити оновлення: мало пам'яті");
+        set_status(kOtaError, "Не вдалося запустити: мало пам'яті");
         return false;
     }
     return true;
+}
+
+bool ota_start(bool install, const char *reply_chat) { return start(install, false, reply_chat); }
+
+void ota_version_text(char *buf, size_t size)
+{
+    char latest[sizeof(s_latest)];
+    bool newer;
+    taskENTER_CRITICAL(&s_mux);
+    memcpy(latest, s_latest, sizeof(latest));
+    newer = s_latest_newer;
+    taskEXIT_CRITICAL(&s_mux);
+    const char *cur = esp_app_get_description()->version;
+    if (newer) {
+        snprintf(buf, size, "%s (доступна %s)", cur, latest);
+    } else if (latest[0]) {
+        snprintf(buf, size, "%s (найновіша)", cur);
+    } else {
+        snprintf(buf, size, "%s", cur);
+    }
 }
 
 void ota_json(char *buf, size_t size)
@@ -293,8 +387,20 @@ void ota_json(char *buf, size_t size)
              (int)s_progress, cur, lat);
 }
 
+// Автоматична перевірка нової версії: перша — через kOtaFirstCheckSec після запуску, далі — раз на kOtaCheckEverySec
+static void auto_check_tick()
+{
+    static int64_t s_next = cfg::kOtaFirstCheckSec;
+    const int64_t up = esp_timer_get_time() / 1000000;
+    if (!g_have_ip || up < s_next) {
+        return;
+    }
+    s_next = up + (start(false, true, nullptr) ? cfg::kOtaCheckEverySec : 60);
+}
+
 void ota_tick()
 {
+    auto_check_tick();
     static bool s_done = false;
     if (s_done) {
         return;

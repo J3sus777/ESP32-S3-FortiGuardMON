@@ -461,7 +461,6 @@ FortiOS 7.4.14 і новіші
 
 ```powershell
 cd <папка проєкту>
-copy main\secrets.h.example main\secrets.h   # один раз; впишіть свій пароль точки доступу
 idf.py set-target esp32s3        # один раз
 idf.py build
 idf.py -p COMx flash monitor     # erase-flash перед flash — повне скидання (зітре Wi-Fi, Telegram, пароль)
@@ -479,7 +478,7 @@ idf.py -p COMx flash monitor     # erase-flash перед flash — повне �
 вона аварійно перезапуститься, завантажувач поверне попередню (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`).
 Репозиторій має бути публічним (плата завантажує без токена).
 
-Випуск нової версії (на ПК, з налаштованим `gh` і `main/secrets.h`):
+Випуск нової версії (на ПК, з налаштованим `gh`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\release.ps1 1.1.0 "Що змінилось"
@@ -490,8 +489,8 @@ Release з `build\fortiguard.bin`.
 
 ## Перше налаштування
 
-1. Після прошивки плата вмикає точку доступу (світлодіод мерехтить синім, 5 хв) **`FortiGuard-XXXX`** з паролем із
-   `main/secrets.h` (`FG_AP_PASSWORD`; у веб-інтерфейсі його можна змінити — вкладка Wi-Fi).
+1. Після прошивки плата вмикає точку доступу (світлодіод мерехтить синім, 5 хв) **`FortiGuard-XXXX`**, пароль за замовчуванням **`admin123`**
+   (`FG_AP_PASSWORD` у `main/config.h`; у веб-інтерфейсі його можна змінити — вкладка Wi-Fi).
 2. Під'єднайтеся до неї з телефону/ноутбука → відкрийте `http://192.168.4.1` (часто відкривається сам).
 3. Вкладка **Wi-Fi** → виберіть мережу, введіть пароль → «Зберегти і підключитися». Плата перезапуститься.
 4. Відкрийте `http://fortiguard.local` (або IP з журналу / роутера).

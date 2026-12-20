@@ -1104,8 +1104,20 @@ static esp_err_t h_ota_post(httpd_req_t *req)
     if (!ok) {
         return ESP_OK;
     }
-    if (!ota_start()) {
-        return json_err(req, "409 Conflict", "Оновлення вже триває");
+    if (!ota_start(true)) {
+        return json_err(req, "409 Conflict", "Оновлення вже перевіряється або встановлюється");
+    }
+    return json_ok(req);
+}
+
+// Лише перевірити наявність нової версії (без пароля: нічого не змінює)
+static esp_err_t h_ota_check(httpd_req_t *req)
+{
+    if (!require_auth(req)) {
+        return ESP_OK;
+    }
+    if (!ota_start(false)) {
+        return json_err(req, "409 Conflict", "Оновлення вже перевіряється або встановлюється");
     }
     return json_ok(req);
 }
@@ -1366,6 +1378,7 @@ static esp_err_t start_server()
         {"/api/restart", HTTP_POST, h_restart},
         {"/api/ota", HTTP_POST, h_ota_post},
         {"/api/ota", HTTP_GET, h_ota_get},
+        {"/api/ota/check", HTTP_POST, h_ota_check},
         {"/api/wifi", HTTP_GET, h_wifi_get},
         {"/api/wifi", HTTP_POST, h_wifi_post},
         {"/api/wifi/scan", HTTP_GET, h_wifi_scan},

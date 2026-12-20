@@ -257,6 +257,59 @@ void health_rss_text(char *buf, size_t size)
     }
 }
 
+void health_summary_text(char *buf, size_t size)
+{
+    char why[sizeof(s_mem_why)];
+    mem_check(why, sizeof(why));
+    Guard g;
+    bool src_ok = true;
+    bool any = false;
+    for (int i = 0; i < kSrcCount; i++) {
+        src_ok = src_ok && s_st[i].fail_since == 0;
+        any = any || s_tried[i] || s_st[i].last_ok || s_st[i].fail_since;
+    }
+    buf[0] = '\0';
+    if (!any && !why[0]) {
+        util_append(buf, size, "⏳ <b>Очікування першої перевірки</b>\nПеревірка почнеться після підключення до мережі та "
+                               "синхронізації часу\n");
+    } else if (src_ok && !why[0]) {
+        util_append(buf, size, "✅ <b>Проблем не виявлено</b>\nДані з Fortinet надходять, пам'ять у нормі\n");
+    } else {
+        util_append(buf, size, "⚠️ <b>Спостерігаються проблеми</b>\n");
+        if (!src_ok) {
+            util_append(buf, size, "Плата не може отримати дані з одного або кількох джерел.\n");
+        }
+        if (why[0]) {
+            char we[sizeof(why) * 2];
+            util_html_escape(we, sizeof(we), why);
+            util_append(buf, size, "Проблеми з %s.\n", we);
+        }
+    }
+    for (int i = 0; i < kSrcCount; i++) {
+        const SrcState &s = s_st[i];
+        char last[24] = "";
+        if (s.last_ok) {
+            util_fmt_datetime(s.last_ok, last, sizeof(last));
+        }
+        if (s.fail_since == 0) {
+            util_append(buf, size, "%s\n%s%s\n", kSrc[i].name, last[0] ? "✅ отримано " : "—", last);
+        } else {
+            char since[24];
+            char e[200] = "";
+            util_fmt_datetime(s.fail_since, since, sizeof(since));
+            if (s_err[i][0]) {
+                util_html_escape(e, sizeof(e), s_err[i]);
+            }
+            util_append(buf, size, "%s\n❌ збій з %s%s%s%s%s\n", kSrc[i].name, since, e[0] ? " · " : "", e,
+                        last[0] ? " · востаннє отримано " : "", last);
+        }
+    }
+    const size_t n = strlen(buf);
+    if (n && buf[n - 1] == '\n') {
+        buf[n - 1] = '\0';
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Перевірка синхронізації (кнопка у веб-інтерфейсі)
 // ---------------------------------------------------------------------------

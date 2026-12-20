@@ -10,7 +10,6 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Версія має бути у вигляді X.Y.Z (наприклад 1.2.0)" }
 $tag = "v$Version"
-if (-not (Test-Path 'main\secrets.h')) { throw "Немає main\secrets.h (шаблон — main\secrets.h.example)" }
 if (git tag --list $tag) { throw "Тег $tag уже існує" }
 $dirty = git status --porcelain
 if ($dirty) { throw "Є незакомічені зміни — спершу закомітьте їх:`n$dirty" }

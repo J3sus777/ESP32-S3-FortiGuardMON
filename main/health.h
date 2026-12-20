@@ -19,6 +19,8 @@ void health_mem_tick();                               // перевірка па
 void health_json(char *buf, size_t size);
 // «В нормі» або «Спостерігаються проблеми з отриманням даних: …» (HTML-безпечний текст) — для /status
 void health_rss_text(char *buf, size_t size);
+// Підсумок як на вкладці «Стан» (HTML Telegram): «✅ Проблем не виявлено», пояснення і стан кожного джерела — для /system
+void health_summary_text(char *buf, size_t size);
 
 // «Перевірка синхронізації» у веб-інтерфейсі: завантажити стрічки групи у фоні й повідомити результат.
 // grp: 0 — support.fortinet.com (прошивки + Product Lifecycle), 1 — FortiGuard PSIRT

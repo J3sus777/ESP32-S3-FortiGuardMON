@@ -25,6 +25,7 @@
 #include "health.h"
 #include "https.h"
 #include "net.h"
+#include "ota.h"
 #include "psirt.h"
 #include "storage.h"
 #include "time_sync.h"
@@ -253,6 +254,7 @@ enum TgKeyboard : uint8_t {
     kKbSystem,      // під /System: адмін-кнопки (лише власник, діють kAdminSessionSec після PIN-коду)
     kKbResetFw,     // підтвердження «Обнулити Firmware»
     kKbResetCve,    // підтвердження «Обнулити CVE»
+    kKbOtaConfirm,  // підтвердження «Оновитись»
 };
 
 struct TgBtn {
@@ -315,6 +317,9 @@ static void add_keyboard(cJSON *root, int kb)
         kb_button(row, "🔄 Перевірити релізи", "a:f");
         kb_button(row, "🔄 Перевірити CVE", "a:c");
         row = kb_row(rows);
+        kb_button(row, "🔎 Перевірити оновлення", "a:oc");
+        kb_button(row, "⬆️ Оновитись", "a:ou");
+        row = kb_row(rows);
         kb_button(row, "🗑 Обнулити Firmware", "a:rf");
         kb_button(row, "🗑 Обнулити CVE", "a:rc");
         // Вмикач — за поточним станом
@@ -329,6 +334,12 @@ static void add_keyboard(cJSON *root, int kb)
     case kKbResetCve: {
         cJSON *row = kb_row(rows);
         kb_button(row, "✅ Так, обнулити", kb == kKbResetFw ? "a:xf" : "a:xc");
+        kb_button(row, "✖️ Скасувати", "a:n");
+        break;
+    }
+    case kKbOtaConfirm: {
+        cJSON *row = kb_row(rows);
+        kb_button(row, "✅ Так, оновити", "a:xu");
         kb_button(row, "✖️ Скасувати", "a:n");
         break;
     }
@@ -481,7 +492,10 @@ enum TgAct : uint8_t {
     kActResetCveAsk, // кнопка «Обнулити CVE» → підтвердження
     kActResetFw,     // підтверджено: забути відомі релізи
     kActResetCve,    // підтверджено: забути відомі вразливості
-    kActResetNo,     // обнулення скасовано
+    kActResetNo,     // обнулення / оновлення скасовано
+    kActOtaCheck,    // кнопка «Перевірити оновлення»
+    kActOtaAsk,      // кнопка «Оновитись» → підтвердження
+    kActOtaInstall,  // підтверджено: оновити прошивку з GitHub
     kActLatest,      // актуальні релізи продукту (arg — FwGroup)
     kActRecent,      // останні вразливості продукту (arg — PsProduct)
 };
@@ -544,6 +558,9 @@ static bool act_owner_only(TgAct a)
     case kActResetFw:
     case kActResetCve:
     case kActResetNo:
+    case kActOtaCheck:
+    case kActOtaAsk:
+    case kActOtaInstall:
         return true;
     default:
         return false;
@@ -818,10 +835,10 @@ static void build_system(char *buf, size_t size)
 {
     char up[48];
     char now_s[24];
-    char rss[400];
+    char fw[64];
     util_fmt_duration(esp_timer_get_time() / 1000000, up, sizeof(up));
     util_fmt_datetime(time_now(), now_s, sizeof(now_s));
-    health_rss_text(rss, sizeof(rss));
+    ota_version_text(fw, sizeof(fw));
     size_t o = 0;
     buf[0] = '\0';
     appendf(buf, size, &o,
@@ -830,10 +847,17 @@ static void build_system(char *buf, size_t size)
             "Час: %s\n"
             "Працює: %s\n"
             "Вільна пам'ять: %u КБ (PSRAM %u КБ)\n"
-            "Синхронізація з RSS: %s\n\n",
+            "Прошивка: %s\n\n",
             cfg::kDeviceName, net_get_rssi(), now_s, up,
             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
-            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), rss);
+            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), fw);
+    // Стан джерел даних — як на вкладці «Стан» у веб-інтерфейсі
+    char *h = static_cast<char *>(ps_alloc(1536));
+    if (h) {
+        health_summary_text(h, 1536);
+        appendf(buf, size, &o, "%s\n\n", h);
+        free(h);
+    }
     if (web_server_enabled()) {
         appendf(buf, size, &o, "Веб-інтерфейс: ✅ увімкнено\n");
     } else {
@@ -1030,7 +1054,20 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
         snprintf(buf, size, "🗑 Історію вразливостей обнулено. Застосується під час наступної перевірки вразливостей.");
         return kKbNone;
     case kActResetNo:
-        snprintf(buf, size, "Обнулення скасовано");
+        snprintf(buf, size, "Скасовано");
+        return kKbNone;
+    case kActOtaCheck:
+        snprintf(buf, size, "%s", ota_start(false, c.chat) ? "🔎 Перевіряю наявність оновлення…"
+                                                             : "⏳ Оновлення вже перевіряється або встановлюється");
+        return kKbNone;
+    case kActOtaAsk:
+        snprintf(buf, size,
+                 "⚠️ <b>Оновитись?</b>\nПлата перевірить наявність нової версії на GitHub, встановить її і "
+                 "перезапуститься (~1 хв). Якщо нова прошивка не запуститься — повернеться попередня.");
+        return kKbOtaConfirm;
+    case kActOtaInstall:
+        snprintf(buf, size, "%s", ota_start(true, c.chat) ? "🔎 Перевіряю наявність оновлення…"
+                                                            : "⏳ Оновлення вже перевіряється або встановлюється");
         return kKbNone;
     }
     return kKbNone;
@@ -1086,6 +1123,7 @@ static void handle_command(const char *chat, const char *text, int64_t msg_id, b
 //   "r:h" / "r:l" — звіт Critical/High / Medium/Low (під /Report і під самим звітом);
 //   "a:…" — адмін-кнопки під /System: f / c — перевірка релізів / CVE, w0 / w1 — вимкнути / увімкнути веб,
 //           rf / rc — обнулити Firmware / CVE (з підтвердженням xf / xc, скасування n);
+//           oc — перевірити оновлення, ou — оновитись (з підтвердженням xu);
 //   "s:f" / "s:c" / "s:r" — колишні кнопки під /status (лишаються робочими під старими повідомленнями)
 static bool parse_callback(const char *data, TgAct *act, int *arg)
 {
@@ -1119,7 +1157,7 @@ static bool parse_callback(const char *data, TgAct *act, int *arg)
             TgAct act;
         } kAdm[] = {{"f", kActCheckFw},     {"c", kActCheckCve},     {"w0", kActWebOffNow}, {"w1", kActWebOnNow},
                     {"rf", kActResetFwAsk}, {"rc", kActResetCveAsk}, {"xf", kActResetFw},   {"xc", kActResetCve},
-                    {"n", kActResetNo}};
+                    {"n", kActResetNo},     {"oc", kActOtaCheck},    {"ou", kActOtaAsk},    {"xu", kActOtaInstall}};
         for (const auto &a : kAdm) {
             if (!strcmp(v, a.v)) {
                 *act = a.act;
@@ -1188,7 +1226,7 @@ static void handle_callback(const char *chat, const char *id, const char *data, 
         return;
     }
     answer_callback(id);
-    if (act == kActResetFw || act == kActResetCve || act == kActResetNo) {
+    if (act == kActResetFw || act == kActResetCve || act == kActResetNo || act == kActOtaInstall) {
         remove_keyboard(chat, msg_id);   // щоб не підтвердити двічі
     }
     const TgCtx c = {chat, msg_id, sender_owner};

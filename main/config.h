@@ -6,13 +6,6 @@
 
 #include "driver/gpio.h"
 
-// Особисті дані (пароль точки доступу за замовчуванням) — у main/secrets.h, який не потрапляє в git.
-// Створіть його з шаблону: скопіюйте main/secrets.h.example у main/secrets.h і впишіть свої значення.
-#if __has_include("secrets.h")
-#include "secrets.h"
-#else
-#error "Немає main/secrets.h: скопіюйте main/secrets.h.example у main/secrets.h і задайте пароль точки доступу"
-#endif
 
 namespace cfg {
 
@@ -177,9 +170,10 @@ constexpr size_t kScanJsonSize = 2048;
 
 // ---------------- Точка доступу для налаштування ----------------
 constexpr const char *kApSsidPrefix = "FortiGuard";    // FortiGuard-XXXX (останні цифри MAC)
-// Пароль за замовчуванням — kApPassword у main/secrets.h (8–63 символи); змінений у веб-інтерфейсі має пріоритет
-static_assert(sizeof(FG_AP_PASSWORD) - 1 >= 8 && sizeof(FG_AP_PASSWORD) - 1 <= 63,
-              "WPA2: пароль точки доступу — 8–63 символи (FG_AP_PASSWORD у main/secrets.h)");
+// Пароль за замовчуванням (не секрет, як і заводські паролі; WPA2 — щонайменше 8 символів);
+// змінений у веб-інтерфейсі (вкладка Wi-Fi) зберігається в NVS і має пріоритет
+#define FG_AP_PASSWORD "admin123"
+static_assert(sizeof(FG_AP_PASSWORD) - 1 >= 8 && sizeof(FG_AP_PASSWORD) - 1 <= 63, "WPA2: пароль точки доступу — 8–63 символи");
 constexpr const char *kApPassword = FG_AP_PASSWORD;
 constexpr uint32_t kApTimeoutMs = 5 * 60 * 1000;       // вимкнути через 5 хв, якщо ніхто не під'єднаний
 constexpr uint32_t kApMaxMs = 30 * 60 * 1000;          // і в будь-якому разі через 30 хв
@@ -194,6 +188,9 @@ constexpr const char *kOtaRepo = "J3sus777/ESP32-S3-FortiGuardMON";   // пуб�
 constexpr const char *kOtaAsset = "fortiguard.bin";    // файл прошивки у випуску
 constexpr size_t kOtaJsonMax = 64 * 1024;              // відповідь api.github.com (releases/latest)
 constexpr size_t kOtaUrlMax = 512;
+constexpr size_t kOtaNotesMax = 2048;                  // опис випуску (у сповіщенні — початок)
+constexpr int64_t kOtaFirstCheckSec = 5 * 60;          // автоматична перевірка нової версії: перша після запуску
+constexpr int64_t kOtaCheckEverySec = 24LL * 3600;     // далі — раз на добу (сповіщення власнику, один раз на версію)
 constexpr uint32_t kOtaStack = 8192;
 constexpr uint32_t kOtaRestartDelayMs = 4000;          // після запису — перезапуск
 constexpr int64_t kOtaValidAfterSec = 60;              // нова прошивка робоча, якщо є IP і пропрацювала стільки

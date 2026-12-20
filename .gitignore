@@ -4,4 +4,3 @@ sdkconfig
 sdkconfig.old
 *.log
 .vscode/
-main/secrets.h
