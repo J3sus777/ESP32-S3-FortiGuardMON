@@ -1,4 +1,4 @@
-# Випуск нової версії FortiGuard Monitor на GitHub Releases (звідти плата оновлюється кнопкою «Оновитись»).
+﻿# Випуск нової версії FortiGuard Monitor на GitHub Releases (звідти плата оновлюється кнопкою «Оновитись»).
 # Використання (з папки проєкту):  powershell -ExecutionPolicy Bypass -File tools\release.ps1 1.2.0 "Що змінилось"
 # Кроки: version.txt ← версія, збірка, коміт + тег vX.Y.Z, push, GitHub Release з build\fortiguard.bin.
 param(
