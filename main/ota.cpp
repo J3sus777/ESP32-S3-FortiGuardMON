@@ -36,6 +36,7 @@ static bool s_latest_newer = false;       // він новіший за вста
 static char s_reply[cfg::kChatIdMaxLen + 1];   // куди надіслати результат у Telegram ("" — нікуди)
 static bool s_install = false;
 static bool s_auto = false;               // автоматична перевірка (сповіщення про нову версію)
+static std::atomic<bool> s_auto_failed{false};   // автоматична перевірка не вдалася — повтор раніше
 
 static void set_status(int state, const char *msg)
 {
@@ -67,6 +68,9 @@ static void fail(const char *why)
     char m[200];
     snprintf(m, sizeof(m), "%s: %s", s_install ? "Оновлення не вдалося" : "Не вдалося перевірити оновлення", why);
     set_status(kOtaError, m);
+    if (s_auto) {
+        s_auto_failed = true;
+    }
     char tg[220];
     snprintf(tg, sizeof(tg), "❌ %s", m);
     reply(tg);
@@ -392,6 +396,9 @@ static void auto_check_tick()
 {
     static int64_t s_next = cfg::kOtaFirstCheckSec;
     const int64_t up = esp_timer_get_time() / 1000000;
+    if (s_auto_failed.exchange(false)) {
+        s_next = up + cfg::kOtaRetrySec;   // GitHub недоступний тощо — повтор через годину, а не через добу
+    }
     if (!g_have_ip || up < s_next) {
         return;
     }

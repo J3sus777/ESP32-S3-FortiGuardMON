@@ -191,6 +191,7 @@ constexpr size_t kOtaUrlMax = 512;
 constexpr size_t kOtaNotesMax = 2048;                  // опис випуску (у сповіщенні — початок)
 constexpr int64_t kOtaFirstCheckSec = 5 * 60;          // автоматична перевірка нової версії: перша після запуску
 constexpr int64_t kOtaCheckEverySec = 24LL * 3600;     // далі — раз на добу (сповіщення власнику, один раз на версію)
+constexpr int64_t kOtaRetrySec = 3600;                 // автоматична перевірка не вдалася — повтор
 constexpr uint32_t kOtaStack = 8192;
 constexpr uint32_t kOtaRestartDelayMs = 4000;          // після запису — перезапуск
 constexpr int64_t kOtaValidAfterSec = 60;              // нова прошивка робоча, якщо є IP і пропрацювала стільки
