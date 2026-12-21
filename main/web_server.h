@@ -7,3 +7,5 @@ esp_err_t web_server_start();   // з урахуванням збережено�
 // Увімкнути / вимкнути веб-інтерфейс (зупиняє HTTP-сервер) і запам'ятати вибір. Не викликати з обробника HTTP.
 bool web_server_set_enabled(bool on);
 bool web_server_enabled();
+// Кожні ~10 с з app_main: вимкнути веб-інтерфейс після kWebIdleOffSec бездіяльності
+void web_server_idle_tick();

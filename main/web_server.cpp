@@ -1,5 +1,6 @@
 #include "web_server.h"
 
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -36,6 +37,18 @@ extern const char login_html_start[] asm("_binary_login_html_start");
 extern const char login_html_end[] asm("_binary_login_html_end");
 
 static httpd_handle_t s_server = nullptr;
+// Остання дія користувача у веб-інтерфейсі (esp_timer, мкс) — для автовимкнення після kWebIdleOffSec
+static std::atomic<int64_t> s_last_act_us{0};
+
+static void touch_activity() { s_last_act_us = esp_timer_get_time(); }
+
+// Дія користувача: POST, завантаження сторінки або запит із позначкою kActivityHeader (не автоматичне опитування)
+static void note_activity(httpd_req_t *req)
+{
+    if (req->method == HTTP_POST || httpd_req_get_hdr_value_len(req, cfg::kActivityHeader) > 0) {
+        touch_activity();
+    }
+}
 static esp_timer_handle_t s_restart_timer = nullptr;
 
 // ---------------------------------------------------------------------------
@@ -121,12 +134,14 @@ static bool require_auth(httpd_req_t *req)
         return false;
     }
     if (!auth_has_password()) {
+        note_activity(req);
         return true;
     }
     if (!is_authed(req)) {
         json_err(req, "401 Unauthorized", "auth");
         return false;
     }
+    note_activity(req);
     return true;
 }
 
@@ -257,6 +272,7 @@ static bool valid_token(const char *s)
 // ---------------------------------------------------------------------------
 static esp_err_t h_root(httpd_req_t *req)
 {
+    touch_activity();
     if (auth_has_password() && !is_authed(req)) {
         return send_page(req, login_html_start, login_html_end);
     }
@@ -309,6 +325,7 @@ static esp_err_t h_setup(httpd_req_t *req)
 
 static esp_err_t h_login(httpd_req_t *req)
 {
+    touch_activity();
     if (!check_origin(req)) {
         return ESP_OK;
     }
@@ -1398,6 +1415,7 @@ static esp_err_t start_server()
         u.handler = r.handler;
         httpd_register_uri_handler(s_server, &u);
     }
+    touch_activity();   // відлік бездіяльності — від увімкнення
     ESP_LOGI(TAG, "Веб-інтерфейс запущено на порту %u", cfg::kHttpPort);
     return ESP_OK;
 }
@@ -1451,4 +1469,36 @@ bool web_server_set_enabled(bool on)
 bool web_server_enabled()
 {
     return s_server != nullptr;
+}
+
+void web_server_idle_tick()
+{
+    if (!s_server) {
+        return;
+    }
+    // Не вимикати, якщо потім не буде як увімкнути: без збереженої мережі чи з точкою доступу веб-інтерфейс
+    // потрібен для налаштування, а /webon вимагає Telegram і PIN-код
+    char ssid[cfg::kSsidMaxLen + 1];
+    net_get_ssid(ssid, sizeof(ssid));
+    if (!ssid[0] || net_ap_active() || !telegram_configured() || !auth_has_pin()) {
+        touch_activity();
+        return;
+    }
+    const int64_t idle_s = (esp_timer_get_time() - s_last_act_us) / 1000000;
+    if (idle_s < cfg::kWebIdleOffSec) {
+        return;
+    }
+    if (!web_server_set_enabled(false)) {
+        ESP_LOGE(TAG, "Бездіяльність %lld хв: не вдалося зупинити HTTP-сервер", (long long)(idle_s / 60));
+        touch_activity();   // повтор — через kWebIdleOffSec
+        return;
+    }
+    ESP_LOGW(TAG, "Веб-інтерфейс вимкнено через %lld хв бездіяльності", (long long)(idle_s / 60));
+    char text[256];
+    snprintf(text, sizeof(text),
+             "🔒 <b>Веб-інтерфейс вимкнено</b>\nНіхто не користувався ним %u хв.\n"
+             "Увімкнути — /webon або /system → «🔓 Увімкнути веб-інтерфейс».",
+             (unsigned)(cfg::kWebIdleOffSec / 60));
+    telegram_send(text, kTgOwner);
+    telegram_web_state_changed();
 }

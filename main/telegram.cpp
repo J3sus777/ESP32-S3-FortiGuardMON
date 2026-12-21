@@ -62,6 +62,10 @@ static bool s_offset_synced = false;
 static std::atomic<bool> s_test_req{false};
 static std::atomic<int> s_test_result{0};
 static std::atomic<bool> s_check_req{false};
+// Остання панель /system: після вмикання / вимикання веб-інтерфейсу її текст і кнопки оновлюються
+static char s_panel_chat[cfg::kChatIdMaxLen + 1];
+static int64_t s_panel_msg = 0;
+static std::atomic<bool> s_panel_refresh{false};
 static std::atomic<int> s_check_state{0};
 static char s_check_text[340];
 
@@ -316,7 +320,6 @@ static void add_keyboard(cJSON *root, int kb)
         cJSON *row = kb_row(rows);
         kb_button(row, "🔄 Перевірити релізи", "a:f");
         kb_button(row, "🔄 Перевірити CVE", "a:c");
-        kb_button(kb_row(rows), "⬆️ Оновитись", "a:ou");
         row = kb_row(rows);
         kb_button(row, "🗑 Обнулити Firmware", "a:rf");
         kb_button(row, "🗑 Обнулити CVE", "a:rc");
@@ -326,6 +329,7 @@ static void add_keyboard(cJSON *root, int kb)
         } else {
             kb_button(kb_row(rows), "🔓 Увімкнути веб-інтерфейс", "a:w1");
         }
+        kb_button(kb_row(rows), "⬆️ Оновитись", "a:ou");
         break;
     }
     case kKbResetFw:
@@ -791,6 +795,29 @@ static void delete_message(const char *chat, int64_t msg_id)
     ESP_LOGI(TAG, "Повідомлення з PIN-кодом видалено: HTTP %d", st);
 }
 
+// message_id з відповіді sendMessage (s_rx); 0 — не знайдено
+static int64_t sent_message_id()
+{
+    const char *p = s_rx ? strstr(s_rx, "\"message_id\":") : nullptr;
+    return p ? strtoll(p + 13, nullptr, 10) : 0;
+}
+
+static void remember_panel(const char *chat, int64_t msg_id)
+{
+    if (msg_id > 0) {
+        util_copy(s_panel_chat, sizeof(s_panel_chat), chat);
+        s_panel_msg = msg_id;
+    }
+}
+
+void telegram_web_state_changed()
+{
+    s_panel_refresh = true;
+    if (s_task) {
+        xTaskNotifyGive(s_task);
+    }
+}
+
 static void web_apply(uint8_t kind, char *buf, size_t size)
 {
     const bool on = kind == kPinWebOn;
@@ -799,6 +826,7 @@ static void web_apply(uint8_t kind, char *buf, size_t size)
         snprintf(buf, size, "⚠️ %s, причина: не вдалося %s HTTP-сервер.", pin_fail(kind), on ? "запустити" : "зупинити");
         return;
     }
+    s_panel_refresh = true;   // кнопка в панелі /system — за новим станом
     if (on) {
         snprintf(buf, size, "%s", was ? "✅ Веб-інтерфейс уже увімкнено" : "✅ Веб-інтерфейс увімкнено");
     } else {
@@ -917,6 +945,9 @@ static void handle_pin(const char *chat, const char *pin, int64_t msg_id)
         admin_session_start(chat);
         build_system(big, cfg::kTgMsgSize);
         int st = send_text(chat, big, kKbSystem);
+        if (st == 200) {
+            remember_panel(chat, sent_message_id());
+        }
         ESP_LOGI(TAG, "/system після PIN-коду -> HTTP %d", st);
         free(big);
         return;
@@ -1195,6 +1226,35 @@ static void remove_keyboard(const char *chat, int64_t msg_id)
     http_call("editMessageReplyMarkup", body);
 }
 
+// Оновити текст і кнопки останньої панелі /system (стан веб-інтерфейсу змінився)
+static void refresh_panel()
+{
+    if (!s_panel_msg || !s_panel_chat[0]) {
+        return;
+    }
+    char *big = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
+    cJSON *root = big ? cJSON_CreateObject() : nullptr;
+    if (!root) {
+        free(big);
+        return;
+    }
+    build_system(big, cfg::kTgMsgSize);
+    cJSON_AddStringToObject(root, "chat_id", s_panel_chat);
+    cJSON_AddNumberToObject(root, "message_id", static_cast<double>(s_panel_msg));
+    cJSON_AddStringToObject(root, "text", big);
+    cJSON_AddStringToObject(root, "parse_mode", "HTML");
+    add_keyboard(root, kKbSystem);
+    cJSON *lp = cJSON_AddObjectToObject(root, "link_preview_options");
+    if (lp) {
+        cJSON_AddTrueToObject(lp, "is_disabled");
+    }
+    bool ok = cJSON_PrintPreallocated(root, s_tx, cfg::kTgTxBufSize, false);
+    cJSON_Delete(root);
+    free(big);
+    int st = ok ? http_call("editMessageText", s_tx) : 400;
+    ESP_LOGI(TAG, "Панель /system оновлено (веб-інтерфейс %s) -> HTTP %d", web_server_enabled() ? "увімкнено" : "вимкнено", st);
+}
+
 static void handle_callback(const char *chat, const char *id, const char *data, bool sender_owner, int64_t msg_id)
 {
     TgAct act;
@@ -1218,6 +1278,9 @@ static void handle_callback(const char *chat, const char *id, const char *data, 
         return;
     }
     answer_callback(id);
+    if (act == kActWebOffNow || act == kActWebOnNow) {
+        remember_panel(chat, msg_id);   // кнопку натиснуто в цій панелі — її й оновити
+    }
     if (act == kActResetFw || act == kActResetCve || act == kActResetNo || act == kActOtaInstall) {
         remove_keyboard(chat, msg_id);   // щоб не підтвердити двічі
     }
@@ -1514,6 +1577,9 @@ static void telegram_task(void *)
 
         if (s_test_req.exchange(false)) {
             do_test();
+        }
+        if (s_panel_refresh.exchange(false)) {
+            refresh_panel();
         }
         if (s_check_req.exchange(false)) {
             do_check();

@@ -535,8 +535,11 @@ async function askPw(t,m){
  if(p===null)return null;
  if(!p){msg(m,'Введіть пароль веб-інтерфейсу',false);return null;}
  return p;}
+// Дія користувача (клік, клавіша, прокрутка) — наступний запит з X-FG-Act; без дій веб-інтерфейс вимкнеться сам через 60 хв
+let uact=true;['pointerdown','keydown','wheel','touchstart'].forEach(e=>document.addEventListener(e,()=>{uact=true;},{passive:true}));
 async function api(url,data){
- const o=data?{method:'POST',headers:{'X-FG':'1'},body:new URLSearchParams(data)}:{};
+ const h={};if(data)h['X-FG']='1';if(uact){h['X-FG-Act']='1';uact=false;}
+ const o=data?{method:'POST',headers:h,body:new URLSearchParams(data)}:{headers:h};
  const r=await fetch(url,o);
  if(r.status===401){location.reload();throw new Error('auth');}
  return r.json();

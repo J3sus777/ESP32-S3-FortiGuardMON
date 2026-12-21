@@ -36,6 +36,9 @@ bool telegram_send_chat(const char *chat_id, const char *html);
 constexpr uint8_t kTgKbReportLow = 1;   // «Report (Medium/Low)»
 bool telegram_send_kb(const char *chat_id, uint8_t targets, const char *html, uint8_t kb);
 
+// Веб-інтерфейс увімкнено / вимкнено — оновити останню панель /system (кнопка «Вимкнути / Увімкнути»)
+void telegram_web_state_changed();
+
 void telegram_request_test();          // тестове повідомлення власнику і в групу
 TgResult telegram_test_result();
 void telegram_request_check();         // getMe + getChat без повідомлень у чат

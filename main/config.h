@@ -167,6 +167,11 @@ constexpr uint32_t kSessionTtlSec = 24 * 3600;
 constexpr size_t kMaxSessions = 4;
 constexpr const char *kSessionCookie = "fg_sid";
 constexpr const char *kCsrfHeader = "X-FG";
+// Сторінка позначає цим заголовком запит, перед яким користувач щось робив (клік, клавіша, прокрутка);
+// автоматичне опитування стану без нього активністю не вважається
+constexpr const char *kActivityHeader = "X-FG-Act";
+// Веб-інтерфейс вимикається сам після стількох секунд бездіяльності (сповіщення власнику, /webon — увімкнути)
+constexpr int64_t kWebIdleOffSec = 60 * 60;
 
 // ---------------- Wi-Fi ----------------
 constexpr size_t kSsidMaxLen = 32;

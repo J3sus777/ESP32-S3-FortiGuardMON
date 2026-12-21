@@ -85,6 +85,7 @@ extern "C" void app_main()
         health_mem_tick();
         report_tick();
         ota_tick();
+        web_server_idle_tick();
         if (ms % cfg::kHeapLogPeriodMs == 0) {
             log_heap();
         }
