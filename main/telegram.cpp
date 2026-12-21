@@ -2117,6 +2117,16 @@ static void handle_command(const char *chat, const char *text, int64_t msg_id, b
         }
         return;
     }
+    // /testforget N — забути N найновіших відомих оголошень PSIRT (наступна «Перевірити CVE» надішле їх знову)
+    if (!strcmp(cmd, "testforget")) {
+        if (sender_owner) {
+            char t[120];
+            snprintf(t, sizeof(t), "🧪 Забуто відомих оголошень: %d. Далі — «Перевірити CVE»",
+                     psirt_test_forget(*p == ' ' ? atoi(p + 1) : 1));
+            send_text(chat, t);
+        }
+        return;
+    }
 #endif
     const TgCtx c = {chat, msg_id, sender_owner, from};
     TgAct act;

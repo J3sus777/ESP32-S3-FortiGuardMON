@@ -17,6 +17,8 @@ void psirt_init();
 #if CONFIG_FG_TEST_HOOKS
 // Тестова пачка: n (1–kPsirtMaxItems) фіктивних сповіщень у чергу Telegram (окрема задача). false — уже триває
 bool psirt_test_burst(int n);
+// Забути n найновіших відомих оголошень — наступна перевірка надішле їх справжнім шляхом. Повертає, скільки забуто
+int psirt_test_forget(int n);
 #endif
 
 void psirt_get_settings(PsirtSettings *out);

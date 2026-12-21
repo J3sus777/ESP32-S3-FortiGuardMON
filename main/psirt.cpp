@@ -1614,6 +1614,21 @@ static void test_burst_task(void *)
     vTaskDelete(nullptr);
 }
 
+// Забути n найновіших відомих оголошень (останні в ps_known): наступна перевірка вважатиме їх новими — справжній
+// шлях сповіщення (для перевірки «щонайменше один раз»). Повертає, скільки забуто
+int psirt_test_forget(int n)
+{
+    Guard g;
+    if (n < 1) {
+        return 0;
+    }
+    const uint32_t k = static_cast<uint32_t>(n) < s_known_n ? static_cast<uint32_t>(n) : s_known_n;
+    s_known_n -= k;
+    storage_set_blob("ps_known", s_known, s_known_n * sizeof(uint32_t));
+    ESP_LOGW(TAG, "Тест: забуто %u відомих оголошень", (unsigned)k);
+    return static_cast<int>(k);
+}
+
 bool psirt_test_burst(int n)
 {
     if (n < 1 || n > static_cast<int>(cfg::kPsirtMaxItems) || s_tb_busy.exchange(true)) {
