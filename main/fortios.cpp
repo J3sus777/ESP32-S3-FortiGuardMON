@@ -2119,6 +2119,17 @@ static void finish(bool ok, const char *text)
     }
 }
 
+// Робочі масиви process_group() (PSRAM; лише задача fortios)
+struct FosWork {
+    int new_idx[cfg::kFosMaxItems];
+    int notify_idx[cfg::kFosMaxItems];
+    int cl_of[cfg::kFosMaxItems];
+    uint32_t refs[cfg::kFosMaxItems];
+    int starts[cfg::kFosMaxItems + 1];   // межі частин зведення
+    char tail[1024];                     // посилання наприкінці зведення
+};
+static FosWork *s_work;
+
 // Обробити записи групи продуктів; t — підсумок одним рядком.
 // FortiClient: нові записи однієї версії на різних платформах — одним повідомленням.
 static void process_group(int grp, const FosItem *items, int n, const FosSettings &set, char *text, char *t, size_t tsize)
@@ -2203,10 +2214,11 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
 
     // Нові записи — від старішого до новішого (у стрічці новіші перші). Відомим запис стає, лише коли Telegram
     // підтвердив доставку (fos_tg_done); поки сповіщення в дорозі — запис не вважається новим
-    static int new_idx[cfg::kFosMaxItems];      // лише задача fortios — не на стеку
-    static int notify_idx[cfg::kFosMaxItems];
-    static int cl_of[cfg::kFosMaxItems];        // номер повідомлення (FortiClient: одна версія — одне повідомлення)
-    static uint32_t refs[cfg::kFosMaxItems];
+    // Робочі масиви — у PSRAM (s_work, лише задача fortios)
+    int *const new_idx = s_work->new_idx;
+    int *const notify_idx = s_work->notify_idx;
+    int *const cl_of = s_work->cl_of;   // номер повідомлення (FortiClient: одна версія — одне повідомлення)
+    uint32_t *const refs = s_work->refs;
     int new_n = 0;
     {
         Guard g;
@@ -2254,10 +2266,11 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
         // лише її записи), посилання завантаження й продукту — наприкінці останньої частини
         char line[kTitleLen * 2 + 200];
         char head[160];
-        static char tail[1024];
+        char *const tail = s_work->tail;
+        constexpr size_t kTailSize = sizeof(s_work->tail);
         tail[0] = '\0';
-        util_append(tail, sizeof(tail), "\n⬇️ <a href=\"%s\">Завантажити (Fortinet Support)</a>\n", cfg::kFwDownloadUrl);
-        append_group_links(grp, tail, sizeof(tail));
+        util_append(tail, kTailSize, "\n⬇️ <a href=\"%s\">Завантажити (Fortinet Support)</a>\n", cfg::kFwDownloadUrl);
+        append_group_links(grp, tail, kTailSize);
         auto make_line = [&](const FosItem &it) {
             if (it.fips) {
                 char title[kTitleLen * 2];
@@ -2280,7 +2293,7 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
         make_head(99, 99);
         const size_t max_vis = cfg::kTgVisibleMax - util_tg_visible_len(head);
         const size_t max_bytes = cfg::kTgMsgSize - 1 - strlen(head);
-        static int starts[cfg::kFosMaxItems + 1];
+        int *const starts = s_work->starts;
         int parts = 0;
         size_t vis = 0, bytes = 0;
         for (int k = 0; k <= notify_n; k++) {
@@ -2887,6 +2900,8 @@ void fortios_init()
     configASSERT(s_mtx);
     s_known = static_cast<uint32_t *>(ps_alloc(cfg::kFosKnownMax * sizeof(uint32_t)));
     configASSERT(s_known);
+    s_work = static_cast<FosWork *>(ps_alloc(sizeof(FosWork)));
+    configASSERT(s_work);
     load_state();
     telegram_set_done_cb(kTgOrigFw, fos_tg_done);
     telegram_set_done_cb(kTgOrigRn, fos_tg_done);
