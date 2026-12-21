@@ -179,6 +179,11 @@ constexpr uint32_t kTgDelPauseMs = 60 * 1000;
 // розбіжності підрахунку. Довше — частинами
 constexpr size_t kTgVisibleMax = 3900;
 constexpr size_t kTgSplitMinVis = 500;                 // «message is too long» і на такій частині — остаточна помилка
+// Стан доставки: група не отримує повідомлень через тимчасові збої (мережа, 5xx, 429) довше за це — сповіщення
+// власнику (остаточні помилки 403 / chat not found — одразу)
+constexpr int64_t kTgGroupFailAlertSec = 6LL * 3600;
+// Чат зі збоєм доставки перевіряється (sendChatAction) стільки часу — щоб помітити відновлення без нових сповіщень
+constexpr uint32_t kTgProbeMs = 5 * 60 * 1000;
 constexpr int kTgHttpTimeoutMs = 10000;
 // Відповідь Telegram (PSRAM). Натискання кнопки приходить разом із повним повідомленням, під яким вона стоїть
 // (звіт — до 7 КБ тексту + entities посилань), тож 8 КБ не вистачало і пачку оновлень доводилося пропускати

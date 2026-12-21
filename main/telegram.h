@@ -72,6 +72,10 @@ bool telegram_send_kb(const char *chat_id, uint8_t targets, const char *html, ui
 // Веб-інтерфейс увімкнено / вимкнено — оновити останню панель /system (кнопка «Вимкнути / Увімкнути»)
 void telegram_web_state_changed();
 
+// Стан доставки (власник, група, черга, обмеження 429): JSON для веб-інтерфейсу (без токена) і HTML-рядки для /System
+void telegram_status_json(char *buf, size_t size);
+void telegram_status_text(char *buf, size_t size);
+
 void telegram_request_test();          // тестове повідомлення власнику і в групу
 TgResult telegram_test_result();
 void telegram_request_check();         // getMe + getChat без повідомлень у чат

@@ -401,6 +401,7 @@ static void temp_add_last(const char *chat);
 // ---------------------------------------------------------------------------
 static TgErr s_err;                     // помилка останнього sendMessage (розібрана з s_rx одразу після запиту)
 static int64_t s_rl_until_ms = 0;       // 429: до цього часу (mono_ms) — нічого з черги і жодних deleteMessage(s)
+static std::atomic<int64_t> s_rl_until_unix{0};   // те саме Unix-часом — для стану доставки (читає веб-сервер)
 static int64_t s_backoff_ms = 0;        // мережа / 5xx: поточна затримка (0 — немає)
 static int64_t s_backoff_until_ms = 0;
 static int64_t s_token_until_ms = 0;    // 401 / 404: доставка з черги призупинена до
@@ -421,7 +422,102 @@ static void set_rate_limit(int retry_after)
         ra = cfg::kTgRetryAfterMaxSec;
     }
     s_rl_until_ms = mono_ms() + static_cast<int64_t>(ra) * 1000 + 250;
+    s_rl_until_unix = time_now() + ra + 1;
     ESP_LOGW(TAG, "Telegram обмежив надсилання (429): наступна спроба через %d с", ra);
+}
+
+// ---------------------------------------------------------------------------
+// Стан доставки: окремо власник і група (веб-інтерфейс, /System, сповіщення власнику про групу). Пише задача
+// telegram, читає й веб-сервер — під s_st_mtx
+// ---------------------------------------------------------------------------
+struct ChatState {
+    int64_t last_ok;      // Unix-час останнього успіху (0 — ще не було)
+    int64_t fail_since;   // Unix-час першої невдачі поточної серії (0 — у нормі)
+    int code;             // останній HTTP-код невдачі (-1 — мережа)
+    uint32_t fails;       // невдач поспіль
+    bool permanent;       // остаточна (403, chat not found, токен) — сама не мине
+    char err[120];        // опис людською мовою
+};
+static SemaphoreHandle_t s_st_mtx;
+static ChatState s_st[2];                      // [0] — власник, [1] — група
+static std::atomic<int64_t> s_cur_enq_ms{0};   // повідомлення, що доставляється зараз: коли поставлено (0 — немає)
+static bool s_grp_alerted = false;             // власнику вже повідомлено про збій групи (задача telegram)
+static int64_t s_probe_ms[2];                  // остання перевірка чату зі збоєм (mono_ms)
+
+// "21.12 10:00"
+static void fmt_short(int64_t ts, char *buf, size_t size)
+{
+    time_t t = static_cast<time_t>(ts);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    strftime(buf, size, "%d.%m %H:%M", &tm);
+}
+
+// Опис помилки людською мовою (k: 0 — власник, 1 — група)
+static void err_text(int k, int status, char *buf, size_t size)
+{
+    if (status == 401 || status == 404) {
+        snprintf(buf, size, "неправильний токен бота");
+    } else if (status == 403) {
+        snprintf(buf, size, "%s", k ? "бота видалено з групи або він не має права писати"
+                                     : "власник заблокував бота або не натиснув Start");
+    } else if (status == 400 && s_err.chat_not_found) {
+        snprintf(buf, size, "неправильний Chat ID / Group ID");
+    } else if (status == 429) {
+        char at[16];
+        const int64_t until = s_rl_until_unix.load();
+        fmt_short(until, at, sizeof(at));
+        snprintf(buf, size, "обмеження Telegram, повтор о %s", until > 0 ? at + 6 : "—");
+    } else if (status < 0) {
+        snprintf(buf, size, "немає з'єднання з api.telegram.org");
+    } else if (status >= 500) {
+        snprintf(buf, size, "помилка сервера Telegram (HTTP %d)", status);
+    } else {
+        snprintf(buf, size, "Telegram відхилив повідомлення (HTTP %d: %.60s)", status, s_err.desc);
+    }
+}
+
+// Слот стану для чату: 0 — власник, 1 — група, -1 — інший чат
+static int state_slot(const char *chat)
+{
+    if (s_tg.group_id[0] && !strcmp(chat, s_tg.group_id)) {
+        return 1;
+    }
+    return s_tg.chat_id[0] && !strcmp(chat, s_tg.chat_id) ? 0 : -1;
+}
+
+// Записати результат надсилання в стан доставки (s_err — розібрана помилка)
+static void state_note(const char *chat, int status)
+{
+    const int k = state_slot(chat);
+    // 400, які транспорт виправляє сам (HTML, довжина, супергрупа), — не проблема чату
+    if (k < 0 || (status == 400 && (s_err.bad_html || s_err.too_long || s_err.migrate_to))) {
+        return;
+    }
+    const int64_t now = time_now();
+    char err[sizeof(ChatState::err)] = "";
+    if (status != 200) {
+        err_text(k, status, err, sizeof(err));
+    }
+    xSemaphoreTake(s_st_mtx, portMAX_DELAY);
+    ChatState &c = s_st[k];
+    if (status == 200) {
+        c.last_ok = now;
+        c.fail_since = 0;
+        c.fails = 0;
+        c.code = 0;
+        c.permanent = false;
+        c.err[0] = '\0';
+    } else {
+        if (!c.fail_since) {
+            c.fail_since = now;
+        }
+        c.fails++;
+        c.code = status;
+        c.permanent = status == 401 || status == 403 || status == 404 || (status == 400 && s_err.chat_not_found);
+        util_copy(c.err, sizeof(c.err), err);
+    }
+    xSemaphoreGive(s_st_mtx);
 }
 
 // Тимчасові помилки — паузи для черги
@@ -486,6 +582,7 @@ static int send_one(const char *chat_id, const char *text, int kb, bool plain)
         ESP_LOGW(TAG, "sendMessage(%s) -> HTTP %d %.200s", chat_id, status, s_rx);
         note_send_failure(status);
     }
+    state_note(chat_id, status);
     return status;
 }
 
@@ -1560,7 +1657,9 @@ static void build_system(char *buf, size_t size)
         health_summary_text(h, 2560);
         char ol[128];
         ota_status_line(ol, sizeof(ol));
-        appendf(buf, size, &o, "%s\n%s\n\n", h, ol);
+        char tl[512];
+        telegram_status_text(tl, sizeof(tl));
+        appendf(buf, size, &o, "%s\n%s\n%s\n\n", h, tl, ol);
         free(h);
     }
     if (web_server_enabled()) {
@@ -2224,6 +2323,8 @@ static void handle_callback(const char *chat, const char *id, const char *data, 
     snprintf(what, sizeof(what), "кнопку %.20s", data);
     respond(act, arg, c, what);
 }
+static void handle_member(cJSON *mcm);
+
 // rx — відповідь getUpdates (від задачі tgpoll), trunc — не вмістилася в буфер
 static void process_updates(const char *rx, bool trunc)
 {
@@ -2260,6 +2361,11 @@ static void process_updates(const char *rx, bool trunc)
             if (id >= s_offset) {
                 s_offset = id + 1;
             }
+        }
+        cJSON *mcm = cJSON_GetObjectItem(u, "my_chat_member");
+        if (mcm) {
+            handle_member(mcm);
+            continue;
         }
         cJSON *cb = cJSON_GetObjectItem(u, "callback_query");
         if (cb) {
@@ -2410,7 +2516,7 @@ static int poll_once(const char *token)
     char url[320];
     snprintf(url, sizeof(url),
              "%s/bot%s/getUpdates?offset=%" PRId64 "&timeout=%d&limit=%d"
-             "&allowed_updates=%%5B%%22message%%22%%2C%%22callback_query%%22%%5D",
+             "&allowed_updates=%%5B%%22message%%22%%2C%%22callback_query%%22%%2C%%22my_chat_member%%22%%5D",
              cfg::kTgHost, token, s_offset.load(), cfg::kTgLongPollSec, s_upd_limit.load());
     esp_http_client_set_url(s_poll_client, url);
     memset(url, 0, sizeof(url));
@@ -2476,6 +2582,223 @@ static void poll_task(void *)
         if (pause_ms) {
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(pause_ms));
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Стан доставки: перевірка чатів зі збоєм, сповіщення власнику, текст і JSON
+// ---------------------------------------------------------------------------
+// Остаточний збій чату без надсилання (оновлення my_chat_member: бота видалено / заборонено писати)
+static void state_fail(int k, int status, const char *why)
+{
+    xSemaphoreTake(s_st_mtx, portMAX_DELAY);
+    ChatState &c = s_st[k];
+    if (!c.fail_since) {
+        c.fail_since = time_now();
+    }
+    c.fails++;
+    c.code = status;
+    c.permanent = true;
+    util_copy(c.err, sizeof(c.err), why);
+    xSemaphoreGive(s_st_mtx);
+}
+
+// Статус бота в чаті змінився (my_chat_member): видалили / заблокували — одразу видно у стані; повернули — перевірити
+static void handle_member(cJSON *mcm)
+{
+    cJSON *cid = cJSON_GetObjectItem(cJSON_GetObjectItem(mcm, "chat"), "id");
+    cJSON *ncm = cJSON_GetObjectItem(mcm, "new_chat_member");
+    cJSON *st = cJSON_GetObjectItem(ncm, "status");
+    if (!cJSON_IsNumber(cid) || !cJSON_IsString(st)) {
+        return;
+    }
+    char chat[cfg::kChatIdMaxLen + 1];
+    snprintf(chat, sizeof(chat), "%lld", (long long)cid->valuedouble);
+    const int k = state_slot(chat);
+    if (k < 0) {
+        return;
+    }
+    const char *v = st->valuestring;
+    const bool restricted = !strcmp(v, "restricted");
+    const bool can_send = !restricted || cJSON_IsTrue(cJSON_GetObjectItem(ncm, "can_send_messages"));
+    ESP_LOGW(TAG, "Статус бота в %s %s: %s", k ? "групі" : "чаті власника", chat, v);
+    if (!strcmp(v, "kicked") || !strcmp(v, "left")) {
+        state_fail(k, 403, k ? "бота видалено з групи або він не має права писати"
+                             : "власник заблокував бота або не натиснув Start");
+    } else if (!can_send) {
+        state_fail(k, 403, "бот не має права писати в групі");
+    } else {
+        s_probe_ms[k] = 0;   // повернули / дали права — перевірити одразу
+    }
+}
+
+// Чат зі збоєм — раз на kTgProbeMs sendChatAction (невидимо для чату, крім «друкує…»): 200 — доставка відновилася.
+// Група: остаточний збій — одразу, тимчасовий — після kTgGroupFailAlertSec повідомити власника; відновлення — теж
+static void state_tick()
+{
+    const int64_t now = mono_ms();
+    for (int k = 0; k < 2; k++) {
+        const char *chat = k ? s_tg.group_id : s_tg.chat_id;
+        bool failing;
+        xSemaphoreTake(s_st_mtx, portMAX_DELAY);
+        failing = s_st[k].fail_since != 0;
+        xSemaphoreGive(s_st_mtx);
+        if (!chat[0] || !failing || now < s_rl_until_ms || now < s_backoff_until_ms ||
+            (s_probe_ms[k] && now - s_probe_ms[k] < cfg::kTgProbeMs)) {
+            continue;
+        }
+        s_probe_ms[k] = now;
+        char body[96];
+        snprintf(body, sizeof(body), "{\"chat_id\":%s,\"action\":\"typing\"}", chat);
+        const int st = http_call("sendChatAction", body);
+        s_err = st == 200 ? TgErr{} : tg_parse_error(st, s_rx);
+        if (st == 429) {
+            set_rate_limit(s_err.retry_after);
+        }
+        ESP_LOGI(TAG, "Перевірка доставки в %s: HTTP %d", chat, st);
+        state_note(chat, st);
+    }
+    if (!s_tg.group_id[0]) {
+        s_grp_alerted = false;
+        return;
+    }
+    ChatState g;
+    xSemaphoreTake(s_st_mtx, portMAX_DELAY);
+    g = s_st[1];
+    xSemaphoreGive(s_st_mtx);
+    if (g.fail_since && !s_grp_alerted && (g.permanent || time_now() - g.fail_since >= cfg::kTgGroupFailAlertSec)) {
+        char since[24];
+        char e[sizeof(g.err) * 2];
+        util_fmt_datetime(g.fail_since, since, sizeof(since));
+        util_html_escape(e, sizeof(e), g.err);
+        char text[512];
+        snprintf(text, sizeof(text),
+                 "⚠️ <b>Повідомлення в групу не доставляються</b>\nПричина: %s (з %s).\n"
+                 "Сповіщення надходять лише вам. Коли доставка відновиться, бот повідомить.",
+                 e, since);
+        if (enqueue(nullptr, kTgOwner, text)) {
+            s_grp_alerted = true;
+        }
+    } else if (!g.fail_since && s_grp_alerted) {
+        if (enqueue(nullptr, kTgOwner, "✅ Повідомлення в групу знову доставляються")) {
+            s_grp_alerted = false;
+        }
+    }
+}
+
+// Підсумок одним рядком (без HTML): «В нормі» або «Спостерігаються проблеми: група — … (з 21.12 10:00); власник — в
+// нормі». false — є проблеми
+static bool state_summary(char *buf, size_t size)
+{
+    TelegramSettings tg;
+    telegram_get_settings(&tg);
+    const bool configured = tg.token[0] && tg.chat_id[0];
+    const bool group = tg.group_id[0] != 0;
+    memset(&tg, 0, sizeof(tg));
+    if (!configured) {
+        snprintf(buf, size, "Спостерігаються проблеми з налаштуванням: токен бота або Chat ID не задано");
+        return false;
+    }
+    ChatState st[2];
+    xSemaphoreTake(s_st_mtx, portMAX_DELAY);
+    st[0] = s_st[0];
+    st[1] = s_st[1];
+    xSemaphoreGive(s_st_mtx);
+    if (!st[0].fail_since && (!group || !st[1].fail_since)) {
+        snprintf(buf, size, "В нормі");
+        return true;
+    }
+    snprintf(buf, size, "Спостерігаються проблеми: ");
+    for (int k = group ? 1 : 0; k >= 0; k--) {   // спершу група, потім власник
+        const ChatState &c = st[k];
+        util_append(buf, size, "%s%s — ", k == 0 && group ? "; " : "", k ? "група" : "власник");
+        if (c.fail_since) {
+            char since[16];
+            fmt_short(c.fail_since, since, sizeof(since));
+            util_append(buf, size, "%s (з %s)", c.err, since);
+        } else {
+            util_append(buf, size, "в нормі");
+        }
+    }
+    return false;
+}
+
+// Черга: глибина і вік найстарішого (с)
+static void queue_state(int *depth, int64_t *oldest_s)
+{
+    const int64_t cur = s_cur_enq_ms.load();
+    *depth = (s_queue ? static_cast<int>(uxQueueMessagesWaiting(s_queue)) : 0) + (cur ? 1 : 0);
+    *oldest_s = cur ? (mono_ms() - cur) / 1000 : 0;   // поточне повідомлення — найстаріше
+}
+
+static void chat_json(char *buf, size_t size, const ChatState &c)
+{
+    char e[sizeof(c.err) * 2];
+    util_json_escape(e, sizeof(e), c.err);
+    util_append(buf, size, "{\"ok\":%s,\"last_ok\":%lld,\"since\":%lld,\"code\":%d,\"fails\":%u,\"err\":\"%s\"}",
+                c.fail_since ? "false" : "true", (long long)c.last_ok, (long long)c.fail_since, c.code,
+                (unsigned)c.fails, e);
+}
+
+void telegram_status_json(char *buf, size_t size)
+{
+    if (!size) {
+        return;
+    }
+    buf[0] = '\0';
+    char sum[300];
+    char sume[600];
+    const bool ok = state_summary(sum, sizeof(sum));
+    util_json_escape(sume, sizeof(sume), sum);
+    TelegramSettings tg;
+    telegram_get_settings(&tg);
+    const bool group = tg.group_id[0] != 0;
+    memset(&tg, 0, sizeof(tg));
+    ChatState st[2];
+    xSemaphoreTake(s_st_mtx, portMAX_DELAY);
+    st[0] = s_st[0];
+    st[1] = s_st[1];
+    xSemaphoreGive(s_st_mtx);
+    int depth;
+    int64_t oldest;
+    queue_state(&depth, &oldest);
+    const int64_t rl = s_rl_until_unix.load();
+    util_append(buf, size, "{\"ok\":%s,\"text\":\"%s\",\"owner\":", ok ? "true" : "false", sume);
+    chat_json(buf, size, st[0]);
+    util_append(buf, size, ",\"group\":");
+    if (group) {
+        chat_json(buf, size, st[1]);
+    } else {
+        util_append(buf, size, "null");
+    }
+    util_append(buf, size, ",\"queue\":%d,\"oldest_s\":%lld,\"dropped\":%u,\"rl_until\":%lld}", depth,
+                (long long)oldest, (unsigned)s_dropped.load(), (long long)(rl > time_now() ? rl : 0));
+}
+
+void telegram_status_text(char *buf, size_t size)
+{
+    if (!size) {
+        return;
+    }
+    char sum[300];
+    char e[600];
+    const bool ok = state_summary(sum, sizeof(sum));
+    util_html_escape(e, sizeof(e), sum);
+    snprintf(buf, size, "%s Telegram: %s", ok ? "✅" : "⚠️", ok ? "в нормі" : e);
+    int depth;
+    int64_t oldest;
+    queue_state(&depth, &oldest);
+    if (depth) {
+        util_append(buf, size, "\nУ черзі: %d (найстаріше — %lld хв)", depth, (long long)(oldest / 60));
+    }
+    const int64_t rl = s_rl_until_unix.load();
+    if (rl > time_now()) {
+        char at[16];
+        fmt_short(rl, at, sizeof(at));
+        util_append(buf, size, "\nTelegram обмежив надсилання до %s", at + 6);
+    }
+    if (s_dropped.load()) {
+        util_append(buf, size, "\nВідкинуто (черга повна) з запуску: %u", (unsigned)s_dropped.load());
     }
 }
 
@@ -2600,6 +2923,10 @@ static void telegram_task(void *)
         if (s_cfg_changed.exchange(false)) {
             telegram_get_settings(&s_tg);
             s_token_until_ms = 0;   // новий токен — пробувати одразу
+            xSemaphoreTake(s_st_mtx, portMAX_DELAY);
+            memset(s_st, 0, sizeof(s_st));   // нові чати — стан доставки з нуля
+            xSemaphoreGive(s_st_mtx);
+            s_grp_alerted = false;
             s_backoff_ms = 0;
             s_backoff_until_ms = 0;
             s_offset_synced = false;
@@ -2624,6 +2951,7 @@ static void telegram_task(void *)
             if (has_cur) {
                 msg_done(cur);
                 has_cur = false;
+                s_cur_enq_ms = 0;
             }
             while (xQueueReceive(s_queue, &cur, 0) == pdTRUE) {
                 msg_done(cur);
@@ -2650,12 +2978,14 @@ static void telegram_task(void *)
         if (!has_cur && xQueueReceive(s_queue, &cur, 0) == pdTRUE) {
             has_cur = true;
             next_send_ms = 0;
+            s_cur_enq_ms = cur.enq_ms;
         }
         if (has_cur && now >= next_send_ms) {
             const int64_t nx = deliver_step(cur);
             if (nx == 0) {
                 msg_done(cur);
                 has_cur = false;
+                s_cur_enq_ms = 0;
                 busy = true;
                 continue;
             }
@@ -2677,6 +3007,7 @@ static void telegram_task(void *)
         temp_tick();
         clear_step();
         aclr_tick();
+        state_tick();
         if (s_check_req.exchange(false)) {
             do_check();
         }
@@ -2702,6 +3033,8 @@ void telegram_init()
 {
     s_mtx = xSemaphoreCreateMutex();
     configASSERT(s_mtx);
+    s_st_mtx = xSemaphoreCreateMutex();
+    configASSERT(s_st_mtx);
     s_queue = xQueueCreate(cfg::kTgQueueLen, sizeof(TgMsg));
     configASSERT(s_queue);
     s_poll_rx = static_cast<char *>(ps_alloc(cfg::kTgRxBufSize));
