@@ -1748,10 +1748,16 @@ static void report_reply(const TgCtx &c, bool minor, char *buf, size_t size)
                             "(вкладка «Безпека»).");
         return;
     }
-    if (report_request(c.chat, minor)) {
+    switch (report_request(c.chat, minor)) {
+    case kRepReqOk:
         snprintf(buf, size, "⏳ Формую %s…", minor ? "перелік вразливостей Medium і Low" : "звіт вразливостей");
-    } else {
+        break;
+    case kRepReqSchedPending:
+        snprintf(buf, size, "⏳ Плановий звіт ще надсилається — спробуйте, щойно він надійде");
+        break;
+    default:
         snprintf(buf, size, "⏳ Звіт уже формується — зачекайте");
+        break;
     }
 }
 

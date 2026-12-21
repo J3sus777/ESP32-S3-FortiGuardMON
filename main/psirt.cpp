@@ -2432,25 +2432,35 @@ static void report_task(void *)
     vTaskDelete(nullptr);
 }
 
-static bool rep_start(const char *chat, bool minor, bool sched)
+static RepReq rep_start(const char *chat, bool minor, bool sched)
 {
     if (!auth_has_reppw()) {   // без пароля звіту звіт не надсилається нікому (див. report_request)
-        return false;
+        return kRepReqNoPw;
     }
-    if (s_rep_busy.exchange(true)) {
-        return false;
+    {
+        // Під Guard, як і s_rd у report_task: між перевіркою і запуском плановий не почне доставку непомітно.
+        // Ручний не запускаємо, поки доставляється плановий (інакше s_rd.seq++ обірвав би відстеження планового,
+        // rep_key не зберігся б і плановий сформувався б удруге). Плановий під час ручного — можна: для ручного
+        // нічого не зберігається
+        Guard g;
+        if (!sched && s_rd.await && s_rd.sched) {
+            return kRepReqSchedPending;
+        }
+        if (s_rep_busy.exchange(true)) {
+            return kRepReqBusy;
+        }
     }
     util_copy(s_rep_chat, sizeof(s_rep_chat), chat ? chat : "");
     s_rep_minor = minor;
     s_rep_sched = sched;
     if (xTaskCreate(report_task, "report", cfg::kRepStack, nullptr, 3, nullptr) != pdPASS) {
         s_rep_busy = false;
-        return false;
+        return kRepReqBusy;
     }
-    return true;
+    return kRepReqOk;
 }
 
-bool report_request(const char *chat, bool minor) { return rep_start(chat, minor, false); }
+RepReq report_request(const char *chat, bool minor) { return rep_start(chat, minor, false); }
 
 // ---------------------------------------------------------------------------
 // Останні 5 вразливостей продукту одного рівня (кнопки під /cve<продукт>)
