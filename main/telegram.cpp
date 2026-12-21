@@ -263,8 +263,13 @@ enum TgKeyboard : uint8_t {
     kKbOtaConfirm,  // підтвердження «Оновитись»
     kKbClearGroup,  // підтвердження «Очистити груповий чат»
     kKbClearAdmin,  // підтвердження «Очистити адмін чат»
+    kKbAutoClrGroup, // вибір періоду автоочищення групового чату
+    kKbAutoClrAdmin, // вибір періоду автоочищення адмін чату
     kKbCveSev = 32, // + продукт (PsProduct): «Останні 5 Critical / High / Medium / Low» під вразливостями продукту
 };
+
+// Періоди автоочищення (год; 0 — вимкнено). Не довше 24 год: Telegram видаляє лише повідомлення за останні 48 год
+static const uint8_t kAutoClrHours[] = {0, 1, 3, 6, 12, 24};
 
 struct TgBtn {
     const char *text;
@@ -351,6 +356,11 @@ static void add_keyboard(cJSON *root, int kb)
             kb_button(row, "🧹 Очистити груповий чат", "a:cg");
         }
         kb_button(row, "🧹 Очистити адмін чат", "a:ca");
+        row = kb_row(rows);
+        if (s_tg.group_id[0]) {
+            kb_button(row, "⏱ Автоочищення групового чату", "a:ag");
+        }
+        kb_button(row, "⏱ Автоочищення адмін чату", "a:aa");
         // Вмикач — за поточним станом
         if (web_server_enabled()) {
             kb_button(kb_row(rows), "🔒 Вимкнути веб-інтерфейс", "a:w0");
@@ -378,6 +388,25 @@ static void add_keyboard(cJSON *root, int kb)
         cJSON *row = kb_row(rows);
         kb_button(row, "✅ Так, очистити", kb == kKbClearGroup ? "a:xg" : "a:xa");
         kb_button(row, "✖️ Скасувати", "a:n");
+        break;
+    }
+    case kKbAutoClrGroup:
+    case kKbAutoClrAdmin: {
+        const char k = kb == kKbAutoClrGroup ? 'g' : 'a';
+        cJSON *row = nullptr;
+        for (size_t i = 0; i < sizeof(kAutoClrHours) / sizeof(kAutoClrHours[0]); i++) {
+            if (i % 3 == 0) {
+                row = kb_row(rows);
+            }
+            char d[12], t[24];
+            snprintf(d, sizeof(d), "a:t%c%u", k, (unsigned)kAutoClrHours[i]);
+            if (kAutoClrHours[i]) {
+                snprintf(t, sizeof(t), "%u год", (unsigned)kAutoClrHours[i]);
+            } else {
+                snprintf(t, sizeof(t), "Вимкнути");
+            }
+            kb_button(row, t, d);
+        }
         break;
     }
     default:
@@ -581,8 +610,42 @@ struct ClearJob {
     int64_t lo;
     int64_t cur;        // наступний (найбільший) id ще не оброблений
     int64_t single_to;  // > 0 — пакет не видалився цілим: по одному до цього id (включно, вниз)
+    bool silent;        // автоочищення — без повідомлення про результат
 };
 static ClearJob s_clear;
+
+// Автоочищення: [0] — груповий чат, [1] — адмін чат; період у годинах (NVS "clr_g" / "clr_a"), наступний запуск — за
+// часом роботи плати (після перезапуску відлік починається знову)
+static uint32_t s_aclr_h[2];
+static int64_t s_aclr_next_ms[2];
+static const char *const kAclrKey[2] = {"clr_g", "clr_a"};
+
+static void aclr_schedule(int k)
+{
+    s_aclr_next_ms[k] = s_aclr_h[k] ? esp_timer_get_time() / 1000 + static_cast<int64_t>(s_aclr_h[k]) * 3600 * 1000 : 0;
+}
+
+static void aclr_load()
+{
+    for (int k = 0; k < 2; k++) {
+        uint32_t h = 0;
+        storage_get_u32(kAclrKey[k], &h);
+        s_aclr_h[k] = h <= 24 ? h : 0;
+        aclr_schedule(k);
+    }
+}
+
+static void aclr_text(int k, char *buf, size_t size)
+{
+    if (!s_aclr_h[k]) {
+        util_copy(buf, size, "вимкнено");
+        return;
+    }
+    const int64_t left_min = (s_aclr_next_ms[k] - esp_timer_get_time() / 1000) / 60000;
+    char iv[32];
+    util_fmt_interval_min(left_min > 0 ? static_cast<uint32_t>(left_min) : 0, iv, sizeof(iv));
+    snprintf(buf, size, "кожні %u год (наступне через %s)", (unsigned)s_aclr_h[k], iv);
+}
 
 static void send_temp(const char *chat, const char *text);
 
@@ -628,6 +691,10 @@ static void clear_step()
             }
         }
         temp_save();
+        if (s_clear.silent) {
+            ESP_LOGI(TAG, "Автоочищення чату %s завершено", s_clear.chat);
+            return;
+        }
         char text[400];
         snprintf(text, sizeof(text), "🧹 <b>%s очищено</b>\nTelegram дозволяє видалити повідомлення за останні 48 год.",
                  s_clear.group ? "Груповий чат" : "Адмін чат");
@@ -660,6 +727,24 @@ static bool clear_start(bool group, const char *reply_chat, char *buf, size_t si
     ESP_LOGI(TAG, "Очищення чату %s: id %lld…%lld", chat, (long long)s_clear.lo, (long long)hi);
     buf[0] = '\0';   // результат надішле clear_step()
     return true;
+}
+
+// Викликати в циклі задачі: запустити автоочищення, коли настав час
+static void aclr_tick()
+{
+    const int64_t now = esp_timer_get_time() / 1000;
+    for (int k = 0; k < 2; k++) {
+        if (!s_aclr_h[k] || now < s_aclr_next_ms[k] || s_clear.active) {
+            continue;
+        }
+        aclr_schedule(k);
+        char tmp[160];
+        if (clear_start(k == 0, "", tmp, sizeof(tmp))) {
+            s_clear.silent = true;
+        } else {
+            ESP_LOGI(TAG, "Автоочищення %s пропущено: %s", k == 0 ? "групового чату" : "адмін чату", tmp);
+        }
+    }
 }
 
 static bool deliver(TgMsg &m)
@@ -750,6 +835,8 @@ enum TgAct : uint8_t {
     kActOtaInstall,  // підтверджено: оновити прошивку з GitHub
     kActClearAsk,    // «Очистити груповий / адмін чат» → підтвердження (arg: 0 — група, 1 — адмін чат)
     kActClear,       // підтверджено: очистити
+    kActAutoClrAsk,  // «Автоочищення групового / адмін чату» → вибір періоду (arg: 0 — група, 1 — адмін чат)
+    kActAutoClrSet,  // обрано період (arg: чат * 100 + години)
     kActLatest,      // актуальні релізи продукту (arg — FwGroup)
     kActRecent,      // останні вразливості продукту (arg — PsProduct)
 };
@@ -819,6 +906,8 @@ static bool act_owner_only(TgAct a)
     case kActRepFilter:
     case kActClearAsk:
     case kActClear:
+    case kActAutoClrAsk:
+    case kActAutoClrSet:
         return true;
     default:
         return false;
@@ -1151,7 +1240,7 @@ static void build_system(char *buf, size_t size)
         health_summary_text(h, 1536);
         char ol[128];
         ota_status_line(ol, sizeof(ol));
-        appendf(buf, size, &o, "%s%s\n\n", h, ol);
+        appendf(buf, size, &o, "%s\n%s\n\n", h, ol);
         free(h);
     }
     if (web_server_enabled()) {
@@ -1385,6 +1474,27 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
     case kActClear:
         clear_start(arg == 0, c.chat, buf, size);
         return kKbNone;
+    case kActAutoClrAsk: {
+        char st[96];
+        aclr_text(arg == 1 ? 1 : 0, st, sizeof(st));
+        snprintf(buf, size, "⏱ <b>Автоочищення %s</b>\nЗараз: %s\nОберіть, як часто очищати:",
+                 arg == 1 ? "адмін чату" : "групового чату", st);
+        return arg == 1 ? kKbAutoClrAdmin : kKbAutoClrGroup;
+    }
+    case kActAutoClrSet: {
+        const int k = arg >= 100 ? 1 : 0;
+        const uint32_t h = static_cast<uint32_t>(arg % 100);
+        if (storage_set_u32(kAclrKey[k], h) != ESP_OK) {
+            snprintf(buf, size, "❌ Не вдалося зберегти налаштування.");
+            return kKbNone;
+        }
+        s_aclr_h[k] = h;
+        aclr_schedule(k);
+        char st[96];
+        aclr_text(k, st, sizeof(st));
+        snprintf(buf, size, "✅ Автоочищення %s: %s", k ? "адмін чату" : "групового чату", st);
+        return kKbNone;
+    }
     case kActOtaAsk:
         snprintf(buf, size,
                  "⚠️ <b>Оновитись?</b>\nПлата перевірить наявність нової версії на GitHub, встановить її і "
@@ -1652,14 +1762,26 @@ static bool parse_callback(const char *data, TgAct *act, int *arg)
         } kAdm[] = {{"f", kActCheckFw},     {"c", kActCheckCve},     {"w0", kActWebOffNow}, {"w1", kActWebOnNow},
                     {"rf", kActResetFwAsk}, {"rc", kActResetCveAsk}, {"xf", kActResetFw},   {"xc", kActResetCve},
                     {"n", kActResetNo},     {"oc", kActOtaAsk},    {"ou", kActOtaAsk},    {"xu", kActOtaInstall},
-                    {"cg", kActClearAsk},   {"ca", kActClearAsk},    {"xg", kActClear},     {"xa", kActClear}};
+                    {"cg", kActClearAsk},   {"ca", kActClearAsk},    {"xg", kActClear},     {"xa", kActClear},
+                    {"ag", kActAutoClrAsk}, {"aa", kActAutoClrAsk}};
         for (const auto &a : kAdm) {
             if (!strcmp(v, a.v)) {
                 *act = a.act;
-                if (act[0] == kActClearAsk || act[0] == kActClear) {
-                    *arg = v[1] == 'a' ? 1 : 0;   // cg/xg — група, ca/xa — адмін чат
+                if (*act == kActClearAsk || *act == kActClear || *act == kActAutoClrAsk) {
+                    *arg = v[1] == 'a' ? 1 : 0;   // cg/xg/ag — група, ca/xa/aa — адмін чат
                 }
                 return true;
+            }
+        }
+        if (v[0] == 't' && (v[1] == 'g' || v[1] == 'a') && v[2]) {
+            // a:t<g|a><години> — період автоочищення
+            const int h = atoi(v + 2);
+            for (uint8_t a : kAutoClrHours) {
+                if (a == h) {
+                    *act = kActAutoClrSet;
+                    *arg = (v[1] == 'a' ? 100 : 0) + h;
+                    return true;
+                }
             }
         }
         return false;
@@ -1778,7 +1900,8 @@ static void handle_callback(const char *chat, const char *id, const char *data, 
     if (act == kActWebOffNow || act == kActWebOnNow) {
         remember_panel(chat, msg_id);   // кнопку натиснуто в цій панелі — її й оновити
     }
-    if (act == kActResetFw || act == kActResetCve || act == kActResetNo || act == kActOtaInstall || act == kActClear) {
+    if (act == kActResetFw || act == kActResetCve || act == kActResetNo || act == kActOtaInstall || act == kActClear ||
+        act == kActAutoClrSet) {
         remove_keyboard(chat, msg_id);   // щоб не підтвердити двічі
     }
     const TgCtx c = {chat, msg_id, sender_owner, from};
@@ -2101,6 +2224,7 @@ static void telegram_task(void *)
         }
         temp_tick();
         clear_step();
+        aclr_tick();
         if (s_check_req.exchange(false)) {
             do_check();
         }
@@ -2124,6 +2248,7 @@ void telegram_init()
     storage_get_str("tg_token", s_cfg.token, sizeof(s_cfg.token));
     storage_get_str("tg_chat", s_cfg.chat_id, sizeof(s_cfg.chat_id));
     storage_get_str("tg_group", s_cfg.group_id, sizeof(s_cfg.group_id));
+    aclr_load();
     ESP_LOGI(TAG, "Telegram %s", s_cfg.token[0] && s_cfg.chat_id[0] ? "налаштовано" : "не налаштовано");
 }
 

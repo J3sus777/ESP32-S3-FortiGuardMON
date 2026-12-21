@@ -384,7 +384,7 @@ void ota_status_line(char *buf, size_t size)
     if (newer) {
         snprintf(buf, size, "⚠️ Рекомендовано оновити прошивку (доступна %s)", latest);
     } else if (latest[0]) {
-        snprintf(buf, size, "✅ Актуальна прошивка");
+        snprintf(buf, size, "Актуальна прошивка");
     } else {
         snprintf(buf, size, "❔ Актуальність прошивки ще не перевірено (GitHub не відповідав)");
     }

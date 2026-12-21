@@ -22,7 +22,7 @@ bool ota_start(bool install, const char *reply_chat = nullptr);
 void ota_json(char *buf, size_t size);
 // «Прошивка: 1.0.0 (доступна v1.1.0)» — для /system
 void ota_version_text(char *buf, size_t size);
-// Рядок для /system під станом джерел: «✅ Актуальна прошивка» / «⚠️ Рекомендовано оновити прошивку (доступна vX)» /
+// Рядок для /system під станом джерел: «Актуальна прошивка» / «⚠️ Рекомендовано оновити прошивку (доступна vX)» /
 // «❔ …не перевірено» (GitHub ще не відповідав)
 void ota_status_line(char *buf, size_t size);
 // Викликати раз на кілька секунд (app_main): підтвердження нової прошивки після запуску
