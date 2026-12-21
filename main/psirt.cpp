@@ -2230,7 +2230,7 @@ bool report_json(char *buf, size_t size)
 // ---------------------------------------------------------------------------
 // /cvestatus
 // ---------------------------------------------------------------------------
-void psirt_status_text(char *buf, size_t size)
+void psirt_check_lines(char *buf, size_t size)
 {
     char last[24], ok[24], next[64] = "—";
     const int64_t nx = fortios_ps_next_sec();
@@ -2248,17 +2248,48 @@ void psirt_status_text(char *buf, size_t size)
         util_html_escape(e, sizeof(e), s_last_err);
         snprintf(err, sizeof(err), " ❌ %s", e);
     }
+    char every[32];
+    util_fmt_interval_min(s_set.interval_min, every, sizeof(every));
     snprintf(buf, size,
-             "🚨 <b>Вразливості (FortiGuard PSIRT)</b>\n"
              "Остання перевірка PSIRT: %s%s\n"
              "Остання успішна перевірка PSIRT: %s\n"
+             "Перевірка кожні: %s\n"
              "Наступна перевірка PSIRT: %s\n"
-             "Перевірка кожні %u хв\n"
              "Відомих вразливостей: %u\n",
-             s_last_check_ts ? last : "—", err, s_last_ok_ts ? ok : "—", next, (unsigned)s_set.interval_min,
+             s_last_check_ts ? last : "—", err, s_last_ok_ts ? ok : "—", every, next,
              s_seeded ? (unsigned)s_known_n : 0u);
+}
+
+void psirt_filter_text(char *buf, size_t size)
+{
+    char plat[48];
+    fortios_fct_plat_text(plat, sizeof(plat));
+    Guard g;
+    static const char *const kNote[kPsCount] = {"", "", "", "", " (без FortiManager Cloud)", "", "",
+                                               " (без FortiAnalyzer Cloud і BigData)", "", "", " (on-premise, без PaaS)"};
+    snprintf(buf, size, "🚨 <b>Фільтр вразливостей</b>\n");
+    for (int p = 0; p < kPsCount; p++) {
+        util_append(buf, size, "%s — %s", kPsName[p], prod_on(s_set, p) ? "увімкнено" : "вимкнено");
+        if (p == kPsFortiClient) {
+            util_append(buf, size, " (%s)", plat);
+        }
+        util_append(buf, size, "%s\n", kNote[p]);
+    }
+    if (s_set.min_cvss10) {
+        util_append(buf, size, "Мінімальний CVSS для сповіщення: %u.%u", (unsigned)(s_set.min_cvss10 / 10),
+                    (unsigned)(s_set.min_cvss10 % 10));
+    } else {
+        util_append(buf, size, "Мінімальний CVSS для сповіщення: усі");
+    }
+}
+
+// /CVE: стан перевірки — у /System; тут останні оголошення кожного продукту і кнопки
+void psirt_status_text(char *buf, size_t size)
+{
+    Guard g;
+    snprintf(buf, size, "🚨 <b>Вразливості (FortiGuard PSIRT)</b>\n");
     // Як у веб-інтерфейсі: останні оголошення кожного продукту і скільки серед них якого рівня
-    util_append(buf, size, "\n<b>Останні %u вразливостей за продуктами:</b>\n", (unsigned)cfg::kPsirtRecentMax);
+    util_append(buf, size, "<b>Останні %u вразливостей за продуктами:</b>\n", (unsigned)cfg::kPsirtRecentMax);
     for (int p = 0; p < kPsCount; p++) {
         int c[5] = {};   // 0 — рівень невідомий, 1 — Low … 4 — Critical
         for (size_t i = 0; i < s_recent_n[p]; i++) {

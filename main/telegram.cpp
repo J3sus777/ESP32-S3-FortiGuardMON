@@ -321,6 +321,9 @@ static void add_keyboard(cJSON *root, int kb)
         kb_button(row, "🔄 Перевірити релізи", "a:f");
         kb_button(row, "🔄 Перевірити CVE", "a:c");
         row = kb_row(rows);
+        kb_button(row, "Firmware фільтр", "s:ff");
+        kb_button(row, "CVE фільтр", "s:cf");
+        row = kb_row(rows);
         kb_button(row, "🗑 Обнулити Firmware", "a:rf");
         kb_button(row, "🗑 Обнулити CVE", "a:rc");
         // Вмикач — за поточним станом
@@ -481,6 +484,8 @@ enum TgAct : uint8_t {
     kActFwStatus,    // стан перевірки релізів + кнопки продуктів
     kActCveStatus,   // стан перевірки вразливостей + кнопки продуктів
     kActRepStatus,   // налаштування звіту + кнопки звіту
+    kActFwFilter,    // кнопка «Firmware фільтр» під /System
+    kActCveFilter,   // кнопка «CVE фільтр» під /System
     kActReport,      // сформувати звіт Critical/High
     kActReportLow,   // сформувати звіт Medium/Low
     kActCheckFw,     // ручна перевірка релізів (власник)
@@ -561,6 +566,8 @@ static bool act_owner_only(TgAct a)
     case kActResetNo:
     case kActOtaAsk:
     case kActOtaInstall:
+    case kActFwFilter:
+    case kActCveFilter:
         return true;
     default:
         return false;
@@ -875,6 +882,15 @@ static void build_system(char *buf, size_t size)
             cfg::kDeviceName, net_get_rssi(), now_s, up,
             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), fw);
+    // Стан перевірок релізів і вразливостей (раніше — у /Firmware і /CVE)
+    char *sec = static_cast<char *>(ps_alloc(768));
+    if (sec) {
+        fortios_check_lines(sec, 768);
+        appendf(buf, size, &o, "🛡 <b>Релізи:</b>\n%s\n", sec);
+        psirt_check_lines(sec, 768);
+        appendf(buf, size, &o, "🚨 <b>Вразливості:</b>\n%s\n", sec);
+        free(sec);
+    }
     // Стан джерел даних — як на вкладці «Стан» у веб-інтерфейсі
     char *h = static_cast<char *>(ps_alloc(1536));
     if (h) {
@@ -891,12 +907,6 @@ static void build_system(char *buf, size_t size)
     char res[8];
     if (fortios_check_result(res, sizeof(res)) == 1) {
         appendf(buf, size, &o, "Ручна перевірка: 🔄 триває\n");
-    }
-    const int64_t ps = fortios_ps_next_sec();
-    if (ps >= 0) {
-        char d[48];
-        util_fmt_duration(ps, d, sizeof(d));
-        appendf(buf, size, &o, "Наступна перевірка вразливостей: через %s\n", d);
     }
     if (o > 0 && buf[o - 1] == '\n') {
         buf[o - 1] = '\0';
@@ -1008,6 +1018,12 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
     case kActCveStatus:
         psirt_status_text(buf, size);
         return kKbCve;
+    case kActFwFilter:
+        fortios_filter_text(buf, size);
+        return kKbNone;
+    case kActCveFilter:
+        psirt_filter_text(buf, size);
+        return kKbNone;
     case kActRepStatus:
         report_status_text(buf, size, false);
         return kKbReport;
@@ -1196,6 +1212,10 @@ static bool parse_callback(const char *data, TgAct *act, int *arg)
             *act = kActCveStatus;
         } else if (!strcmp(v, "r")) {
             *act = kActRepStatus;
+        } else if (!strcmp(v, "ff")) {
+            *act = kActFwFilter;   // «Firmware фільтр» під /System (лише власник)
+        } else if (!strcmp(v, "cf")) {
+            *act = kActCveFilter;  // «CVE фільтр» під /System
         } else {
             return false;
         }

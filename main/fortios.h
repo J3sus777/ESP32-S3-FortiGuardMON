@@ -97,7 +97,10 @@ bool fortios_request_resend(int grp);
 // Забути відомі релізи: наступна перевірка запам'ятає поточні без сповіщень
 void fortios_reset_history();
 
-void fortios_status_text(char *buf, size_t size);              // для /firmwarestatus
+void fortios_status_text(char *buf, size_t size);              // для /Firmware (над кнопками продуктів)
+void fortios_check_lines(char *buf, size_t size);              // стан перевірки релізів — для /System
+void fortios_filter_text(char *buf, size_t size);              // кнопка «Firmware фільтр» під /System
+void fortios_fct_plat_text(char *buf, size_t size);            // "Windows, macOS, Linux, EMS" — вибрані платформи
 int64_t fortios_ps_next_sec();                                 // до наступної перевірки PSIRT, с (-1 — невідомо)
 void fortios_latest_text(int grp, char *buf, size_t size);     // для /fortios, /fortiswitchos, /forticlient, /fortiauthenticator, /fortimanager, /fortinac, /fortiweb, /fortianalyzer, /fortisiem, /fortipam, /fortisoar
 bool fortios_json(char *buf, size_t size);                     // для веб-інтерфейсу

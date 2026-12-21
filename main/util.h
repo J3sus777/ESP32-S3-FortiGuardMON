@@ -14,6 +14,8 @@ void util_append(char *buf, size_t size, const char *fmt, ...) __attribute__((fo
 void util_fmt_datetime(int64_t ts, char *buf, size_t size);
 // "2 д 3 год 15 хв" / "5 хв" / "40 с"
 void util_fmt_duration(int64_t sec, char *buf, size_t size);
+// Періодичність: до 60 хв — "45 хв", "60 хв"; більше — у годинах: "24 год", "1 год 30 хв"
+void util_fmt_interval_min(uint32_t min, char *buf, size_t size);
 // RFC 822 ("Mon, 30 Nov 2026 19:37:54 GMT") -> Unix-час; 0 — не розібрано
 int64_t util_parse_rfc822(const char *s);
 

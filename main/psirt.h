@@ -50,7 +50,9 @@ void psirt_poll_test();       // виконує запит тесту (викл�
 
 void psirt_recent_text(int prod, char *buf, size_t size);   // для /cvefortios, /cvefortiswitchos, /cveforticlient, /cvefortiauthenticator, /cvefortimanager, /cvefortinac, /cvefortiweb, /cvefortianalyzer, /cvefortisiem, /cvefortipam, /cvefortisoar
 bool psirt_json(char *buf, size_t size);                    // для веб-інтерфейсу
-void psirt_status_text(char *buf, size_t size);             // для /cvestatus
+void psirt_status_text(char *buf, size_t size);             // для /CVE (останні 5 за продуктами)
+void psirt_check_lines(char *buf, size_t size);             // стан перевірки PSIRT — для /System
+void psirt_filter_text(char *buf, size_t size);             // кнопка «CVE фільтр» під /System
 
 // ---- Загальний звіт вразливостей за версіями обладнання ----
 enum RepFreq : uint8_t { kRepOff = 0, kRepDaily = 1, kRepWeekly = 2, kRepMonthly = 3 };

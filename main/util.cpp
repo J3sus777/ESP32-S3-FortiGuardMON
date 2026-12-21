@@ -98,6 +98,17 @@ void util_fmt_datetime(int64_t ts, char *buf, size_t size)
     strftime(buf, size, "%d.%m.%Y %H:%M", &tm);
 }
 
+void util_fmt_interval_min(uint32_t min, char *buf, size_t size)
+{
+    if (min <= 60) {
+        snprintf(buf, size, "%u хв", (unsigned)min);
+    } else if (min % 60 == 0) {
+        snprintf(buf, size, "%u год", (unsigned)(min / 60));
+    } else {
+        snprintf(buf, size, "%u год %u хв", (unsigned)(min / 60), (unsigned)(min % 60));
+    }
+}
+
 void util_fmt_duration(int64_t sec, char *buf, size_t size)
 {
     if (sec < 0) {

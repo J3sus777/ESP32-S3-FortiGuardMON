@@ -2064,10 +2064,22 @@ void fortios_latest_text(int grp, char *buf, size_t size)
     append_group_links(grp, buf, size);
 }
 
+void fortios_fct_plat_text(char *buf, size_t size)
+{
+    Guard g;
+    fct_plat_list(s_set.fct_plat, buf, size);
+}
+
+// /Firmware: стан перевірки й фільтр — у /System; тут лише кількість і кнопки продуктів
 void fortios_status_text(char *buf, size_t size)
 {
-    PsirtSettings ps;
-    psirt_get_settings(&ps);
+    Guard g;
+    snprintf(buf, size, "🛡 <b>Релізи</b>\nВідомих релізів: %u\n\nАктуальні релізи продукту — кнопками нижче.",
+             (unsigned)s_known_n);
+}
+
+void fortios_check_lines(char *buf, size_t size)
+{
     Guard g;
     char last[24];
     char ok[24];
@@ -2078,16 +2090,29 @@ void fortios_status_text(char *buf, size_t size)
     if (left >= 0) {
         util_fmt_duration(left, next, sizeof(next));
     }
+    char every[32];
+    util_fmt_interval_min(s_set.interval_min, every, sizeof(every));
+    char err[200] = "";
+    if (s_last_err[0]) {
+        char e[160];
+        util_html_escape(e, sizeof(e), s_last_err);
+        snprintf(err, sizeof(err), " ❌ %s", e);
+    }
+    snprintf(buf, size,
+             "Остання перевірка: %s%s\nОстання успішна: %s\nПеревірка кожні: %s\nНаступна перевірка через: %s\n",
+             last, err, ok, every, next);
+}
+
+void fortios_filter_text(char *buf, size_t size)
+{
+    Guard g;
     char plat[48];
     fct_plat_list(s_set.fct_plat, plat, sizeof(plat));
     snprintf(buf, size,
-             "🛡 <b>Релізи</b>\nОстання перевірка: %s%s%s\nОстання успішна: %s\nНаступна перевірка через: %s\n"
-             "Перевірка кожні: %u хв\n\nФільтр релізів:\nFortiOS — %s, гілки: %s\nFortiSwitchOS — %s, гілки: %s\n"
+             "🛡 <b>Фільтр релізів</b>\nFortiOS — %s, гілки: %s\nFortiSwitchOS — %s, гілки: %s\n"
              "FortiClient — %s (%s), гілки: %s\nFortiAuthenticator — %s, гілки: %s\nFortiNAC-F — %s, гілки: %s\n"
              "FortiWeb — %s, гілки: %s\nFortiManager — %s, гілки: %s\nFortiAnalyzer — %s, гілки: %s\n"
-             "FortiSIEM — %s, гілки: %s\nFortiPAM — %s, гілки: %s\nFortiSOAR — %s\n\n"
-             "Відомих релізів: %u",
-             last, s_last_err[0] ? " ❌ " : "", s_last_err, ok, next, (unsigned)s_set.interval_min,
+             "FortiSIEM — %s, гілки: %s\nFortiPAM — %s, гілки: %s\nFortiSOAR — %s",
              s_set.fos ? "увімкнено" : "вимкнено", s_set.branches[0] ? s_set.branches : "усі", s_set.fsw ? "увімкнено" : "вимкнено",
              s_set.fsw_branches[0] ? s_set.fsw_branches : "усі", s_set.fct ? "увімкнено" : "вимкнено", plat,
              s_set.fct_branches[0] ? s_set.fct_branches : "найновіші", s_set.fac ? "увімкнено" : "вимкнено",
@@ -2097,8 +2122,10 @@ void fortios_status_text(char *buf, size_t size)
              s_set.fmg_branches[0] ? s_set.fmg_branches : "усі", s_set.faz ? "увімкнено" : "вимкнено",
              s_set.faz_branches[0] ? s_set.faz_branches : "усі", s_set.siem ? "увімкнено" : "вимкнено",
              s_set.siem_branches[0] ? s_set.siem_branches : "найновіші", s_set.pam ? "увімкнено" : "вимкнено",
-             s_set.pam_branches[0] ? s_set.pam_branches : "усі", s_set.soar ? "увімкнено" : "вимкнено",
-             (unsigned)s_known_n);
+             s_set.pam_branches[0] ? s_set.pam_branches : "усі", s_set.soar ? "увімкнено" : "вимкнено");
+    if (s_set.fos && s_set.fips) {
+        util_append(buf, size, "\nFortiOS FIPS-CC — увімкнено");
+    }
 }
 
 // ---------------------------------------------------------------------------
