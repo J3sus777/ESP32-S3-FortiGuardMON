@@ -558,7 +558,6 @@ static void temp_tick()
 // ---------------------------------------------------------------------------
 static int64_t s_max_id_owner = 0;
 static int64_t s_max_id_group = 0;
-static char s_bot_id[24];
 
 static void note_msg_id(const char *chat, int64_t id)
 {
@@ -580,7 +579,6 @@ struct ClearJob {
     int64_t lo;
     int64_t cur;        // наступний (найбільший) id ще не оброблений
     int64_t single_to;  // > 0 — пакет не видалився цілим: по одному до цього id (включно, вниз)
-    bool admin;         // бот — адмін групи з правом видаляти
 };
 static ClearJob s_clear;
 
@@ -629,11 +627,8 @@ static void clear_step()
         }
         temp_save();
         char text[400];
-        snprintf(text, sizeof(text), "🧹 <b>%s очищено</b>\nВидалено повідомлення, які Telegram дозволяє видалити боту%s.",
-                 s_clear.group ? "Груповий чат" : "Адмін чат",
-                 s_clear.group ? (s_clear.admin ? "" : ", — лише повідомлення бота: щоб видаляти й чужі, зробіть бота "
-                                                      "адміністратором групи з правом видаляти повідомлення")
-                               : " (не старші 48 год)");
+        snprintf(text, sizeof(text), "🧹 <b>%s очищено</b>\nTelegram дозволяє видалити повідомлення за останні 48 год.",
+                 s_clear.group ? "Груповий чат" : "Адмін чат");
         ESP_LOGI(TAG, "Очищення чату %s завершено", s_clear.chat);
         send_temp(s_clear.reply, text);
     }
@@ -659,17 +654,8 @@ static bool clear_start(bool group, const char *reply_chat, char *buf, size_t si
     util_copy(s_clear.reply, sizeof(s_clear.reply), reply_chat);
     s_clear.cur = hi;
     s_clear.lo = hi - cfg::kClearSpanIds + 1 > 1 ? hi - cfg::kClearSpanIds + 1 : 1;
-    s_clear.admin = false;
-    if (group && s_bot_id[0]) {
-        char q[96];
-        snprintf(q, sizeof(q), "getChatMember?chat_id=%s&user_id=%s", chat, s_bot_id);
-        if (http_call(q, nullptr) == 200) {
-            s_clear.admin = strstr(s_rx, "\"status\":\"creator\"") ||
-                            (strstr(s_rx, "\"status\":\"administrator\"") && strstr(s_rx, "\"can_delete_messages\":true"));
-        }
-    }
     s_clear.active = true;
-    ESP_LOGI(TAG, "Очищення чату %s: id %lld…%lld (бот адмін: %d)", chat, (long long)s_clear.lo, (long long)hi, s_clear.admin);
+    ESP_LOGI(TAG, "Очищення чату %s: id %lld…%lld", chat, (long long)s_clear.lo, (long long)hi);
     buf[0] = '\0';   // результат надішле clear_step()
     return true;
 }
@@ -1383,8 +1369,8 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
                      "(Telegram дозволяє лише не старші 48 год).");
         } else {
             snprintf(buf, size,
-                     "⚠️ <b>Очистити груповий чат?</b>\nБот видалить останні повідомлення групи. Чужі повідомлення — лише "
-                     "якщо бот адміністратор групи з правом видаляти повідомлення, інакше — тільки свої.");
+                     "⚠️ <b>Очистити груповий чат?</b>\nБот видалить останні повідомлення групи.\n"
+                     "Нагадування: Для видалення повідомлень користувачів групи необхідно мати права адміністратора.");
         }
         return arg == 1 ? kKbClearAdmin : kKbClearGroup;
     case kActClear:
@@ -1487,8 +1473,7 @@ static void ask_reppw(const TgCtx &c, TgAct act)
         return;   // блокування — мовчки
     }
     if (!auth_has_reppw()) {
-        send_temp(c.chat, "🔒 Звіт у спільному чаті захищено паролем, але його ще не задано. Власник може задати "
-                          "пароль звіту у веб-інтерфейсі (вкладка «Безпека»).");
+        send_temp(c.chat, "🔒 Необхідно задати пароль звіту у веб-інтерфейсі (вкладка «Безпека»).");
         return;
     }
     util_copy(s_rpend.chat, sizeof(s_rpend.chat), c.chat);
@@ -1892,10 +1877,6 @@ static void poll_commands()
         // Після запуску — пропускаємо старі команди
         if (!s_bot_name[0] && http_call("getMe", nullptr) == 200) {
             json_str_field("username", s_bot_name, sizeof(s_bot_name));
-            const char *bi = strstr(s_rx, "\"id\":");
-            if (bi) {
-                snprintf(s_bot_id, sizeof(s_bot_id), "%lld", strtoll(bi + 5, nullptr, 10));
-            }
             ESP_LOGI(TAG, "Бот @%s", s_bot_name);
         }
         if (!s_commands_set) {

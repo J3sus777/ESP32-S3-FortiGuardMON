@@ -298,7 +298,7 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 <section id="adv" class="hidden">
 <div class="card">
 <h3>Звіт вразливостей</h3>
-<div class="warnbox hidden" id="rpwwarn">🔒 <b>Пароль звіту не задано</b> — звіт (плановий і на запит) не надсилається нікому. <a href="#" id="rpwlink">Задати пароль звіту</a></div>
+<div class="warnbox hidden" id="rpwwarn">🔒 <b>Пароль звіту не задано</b> — для надсилання звіту необхідно задати пароль. <a href="#" id="rpwlink">Задати пароль звіту</a></div>
 <div class="row"><span>Останній звіт</span><span id="rlast">—</span></div>
 <div class="row"><span>Наступний плановий звіт</span><span id="rnext">—</span></div>
 <form id="ff" style="margin-top:14px">
@@ -510,9 +510,6 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 </div>
 <div class="card">
 <h3>Пароль звіту для спільного чату</h3>
-<p class="muted">У груповому чаті /report і кнопки «Report (Critical/High)» / «Report (Medium/Low)» працюють лише після
-цього пароля (кнопки — 10 хв для того, хто його ввів). Його можна дати учасникам групи — PIN-код адмін-команд він не розкриває.
-Поки пароль не задано, звіт не надсилається нікому — ні плановий, ні на запит. Повідомлення зі звітом бот видаляє через 30 хв.</p>
 <div class="row"><span>Пароль звіту</span><span id="rpwst">—</span></div>
 <form id="rpwf" style="margin-top:14px">
 <label>Новий пароль звіту (4–32 символи)</label>

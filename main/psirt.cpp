@@ -2367,7 +2367,7 @@ bool report_json(char *buf, size_t size)
     report_get_settings(&rs);
     char last[24];
     util_fmt_datetime(s_rep_last_ts, last, sizeof(last));
-    char next[48];
+    char next[128];
     rep_next_str(rs, next, sizeof(next));
     int w = snprintf(buf, size,
                      "{\"reppw\":%s,\"freq\":%u,\"hour\":%u,\"minute\":%u,\"wday\":%u,\"mday\":%u,\"busy\":%s,\"last\":\"%s\","
@@ -2478,7 +2478,7 @@ static void rep_next_str(const ReportSettings &rs, char *next, size_t size)
 {
     util_copy(next, size, "—");
     if (rs.freq != kRepOff && !auth_has_reppw()) {
-        util_copy(next, size, "— (не задано пароль звіту)");
+        util_copy(next, size, "⚠️ вимкнено — не задано пароль звіту (вкладка «Безпека»)");
         return;
     }
     if (rs.freq == kRepOff || !time_is_synced()) {
@@ -2508,7 +2508,7 @@ void report_status_text(char *buf, size_t size, bool brief)
         any = any || v[0];
     }
     const bool on = rs.freq != kRepOff && any;
-    char last[24] = "—", next[48];
+    char last[24] = "—", next[128];
     if (s_rep_last_ts) {
         util_fmt_datetime(s_rep_last_ts, last, sizeof(last));
     }
