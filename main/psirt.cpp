@@ -2097,6 +2097,9 @@ static void sev_task(void *)
 
     ListScan *s = static_cast<ListScan *>(ps_alloc(sizeof(ListScan)));
     Recent *all = static_cast<Recent *>(ps_alloc(4 * cfg::kSevListMax * sizeof(Recent)));
+    if (all) {
+        memset(all, 0, 4 * cfg::kSevListMax * sizeof(Recent));
+    }
     char *text = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
     int n = 0;
     bool any_ok = false, partial = false;
@@ -2135,9 +2138,11 @@ static void sev_task(void *)
             if (s->len && s->n < s->max) {
                 list_row(s, s->buf);   // останній рядок сторінки
             }
-            // Без повторів (той самий FG-IR на кількох платформах FortiClient)
+            // Без повторів (той самий FG-IR на кількох платформах FortiClient). Рядки сторінки лежать з all[base];
+            // n не може рости під час обходу — інакше індекс зсувається і кожен другий рядок губиться
+            const int base = n;
             for (int i = 0; i < s->n; i++) {
-                Recent &r = all[n + i];
+                const Recent r = all[base + i];
                 bool dup = false;
                 for (int j = 0; j < n && !dup; j++) {
                     dup = !strcmp(all[j].id, r.id);
