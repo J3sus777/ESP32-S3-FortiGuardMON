@@ -66,7 +66,6 @@ enum ProdLink : uint8_t {
 
 struct ProductInfo {
     const char *name;          // у повідомленнях, меню і на кнопках: "FortiSwitchOS"
-    const char *slug;          // команди Telegram: /fortiswitchos, /cvefortiswitchos
     const char *web;           // ключ форми й JSON релізів: "fsw", "fsw_latest" (FortiOS — "fos" і "latest")
     const char *web_ps;        // ключ форми й JSON вразливостей ("enabled" у FortiOS — історично)
     const char *recent_json;   // ключ останніх вразливостей у JSON: "recent_sw"

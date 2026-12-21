@@ -1330,21 +1330,14 @@ static bool act_owner_only(TgAct a)
     }
 }
 
-// "cve" → kActCveStatus, "cvefortios" → kActRecent/FortiOS, "fortios" → kActLatest/FortiOS. false — невідома
+// "cve" → kActCveStatus. Релізи й вразливості окремого продукту — лише кнопками під /Firmware і /CVE
+// (f:N / c:N, див. parse_callback). false — невідома
 static bool find_command(const char *cmd, TgAct *act, int *arg)
 {
     *arg = -1;
     for (const TgCmd &c : kCmds) {
         if (!strcmp(cmd, c.cmd)) {
             *act = c.act;
-            return true;
-        }
-    }
-    const bool cve = !strncmp(cmd, "cve", 3);
-    for (int g = 0; g < kProductCount; g++) {
-        if (!strcmp(cve ? cmd + 3 : cmd, kProducts[g].slug)) {
-            *act = cve ? kActRecent : kActLatest;
-            *arg = g;
             return true;
         }
     }
@@ -1367,7 +1360,7 @@ static bool cmd_listed(const TgCmd &c, bool owner) { return c.menu == kMenuAll |
 
 // scope_chat: nullptr — за замовчуванням (усі чати), інакше — конкретний чат.
 // Групі: /cve, /firmware, /report, /info; власнику — ще /system (перед /info).
-// Команди продуктів і старі назви в меню не потрапляють, але працюють.
+// Старі назви в меню не потрапляють, але працюють.
 // user — лише для цього учасника чату scope_chat (scope chat_member)
 static bool set_commands_scope(const char *scope_chat, bool owner, const char *user = nullptr)
 {
@@ -1465,16 +1458,11 @@ static void build_help(char *buf, size_t size, bool owner)
             appendf(buf, size, &o, "/%s — %s%s\n", c.label, c.help, &c == last ? "" : ";");
         }
     }
+    appendf(buf, size, &o,
+            "\nАктуальні релізи окремого продукту — кнопками під /Firmware, останні вразливості — кнопками під /CVE\n");
     if (owner) {
-        appendf(buf, size, &o, "\n<b>Команди</b>\nАктуальні релізи (кнопки під /Firmware):");
-        for (int i = 0; i < kProductCount; i++) {
-            appendf(buf, size, &o, "%s /%s", i ? "," : "", kProducts[kProductOrder[i]].slug);
-        }
-        appendf(buf, size, &o, "\nОстанні вразливості (кнопки під /CVE):");
-        for (int i = 0; i < kProductCount; i++) {
-            appendf(buf, size, &o, "%s /cve%s", i ? "," : "", kProducts[kProductOrder[i]].slug);
-        }
-        appendf(buf, size, &o, "\nКерування (кнопки під /System): /checkfirmware, /checkcve, /weboff, /webon, /cancel\n");
+        appendf(buf, size, &o, "\n<b>Команди</b>\nКерування (кнопки під /System): /checkfirmware, /checkcve, /weboff, "
+                               "/webon, /cancel\n");
     }
     appendf(buf, size, &o, "\n📦 <a href=\"https://github.com/%s\">Репозиторій проєкту на GitHub</a>\n", cfg::kOtaRepo);
     if (o > 0 && buf[o - 1] == '\n') {

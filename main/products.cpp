@@ -21,46 +21,46 @@ static const char *const kSkipSoar[] = {" Cloud", " PaaS", " Agent", nullptr};
 
 const ProductInfo kProducts[kProductCount] = {
     // kFortiOS
-    {"FortiOS", "fortios", "fos", "enabled", "recent", "FortiOS", nullptr, {"FortiOS"}, "",
+    {"FortiOS", "fos", "enabled", "recent", "FortiOS", nullptr, {"FortiOS"}, "",
      "fos_on", "ps_on", "ps_recent", "ps_seed", kProdFortiOS, 1, kBrFeed, nullptr, nullptr, nullptr, 0,
      kLinkUpgradePath | kLinkFortiLink},
     // kFortiSwitch: гілки — як у FortiOS; гілок, яких для FortiSwitch у стрічці немає, — з docs.fortinet.com
-    {"FortiSwitchOS", "fortiswitchos", "fsw", "fsw", "recent_sw", "FortiSwitch", nullptr, {"FortiSwitch"}, "",
+    {"FortiSwitchOS", "fsw", "fsw", "recent_sw", "FortiSwitch", nullptr, {"FortiSwitch"}, "",
      "fsw_on", "ps_sw", "ps_recent_sw", "ps_sw_rseed", kProdFortiSwitch, 1, kBrFollowFos, cfg::kFswDocsUrl,
      "/document/fortiswitch/", nullptr, 0, kLinkFortiLink},
     // kFortiClient: чотири платформи; у CSAF і на FortiGuard — окремо (FortiClientWindows тощо)
-    {"FortiClient", "forticlient", "fct", "fct", "recent_fc", "FortiClient", nullptr,
+    {"FortiClient", "fct", "fct", "recent_fc", "FortiClient", nullptr,
      {"FortiClientWindows", "FortiClientMac", "FortiClientLinux", "FortiClientEMS"}, "",
      "fct_on", "ps_fc", "ps_recent_fc", "ps_fc_rseed", kProdFctWindows, kFctPlatCount, kBrFctDocs, cfg::kFctDocsUrl,
      "/document/forticlient/", "/product/forticlient/", cfg::kFctDocsBranches, 0},
     // kFortiAuth
-    {"FortiAuthenticator", "fortiauthenticator", "fac", "fac", "recent_fa", "FortiAuthenticator", nullptr,
+    {"FortiAuthenticator", "fac", "fac", "recent_fa", "FortiAuthenticator", nullptr,
      {"FortiAuthenticator"}, "", "fac_on", "ps_fa", "ps_recent_fa", "ps_fa_rseed", kProdFortiAuth, 1, kBrFeed,
      nullptr, nullptr, nullptr, 0, 0},
     // kFortiMgr: "FortiManager Cloud" — окремий хмарний сервіс
-    {"FortiManager", "fortimanager", "fmg", "fmg", "recent_fm", "FortiManager", kSkipCloud, {"FortiManager"},
+    {"FortiManager", "fmg", "fmg", "recent_fm", "FortiManager", kSkipCloud, {"FortiManager"},
      " (без FortiManager Cloud)", "fmg_on", "ps_fm", "ps_recent_fm", "ps_fm_rseed", kProdFortiMgr, 1, kBrFeed,
      nullptr, nullptr, nullptr, 0, kLinkFmgCompat},
     // kFortiNac: "FortiNAC-F" (7.x); старий "FortiNAC" (9.x) не відстежуємо. У стрічці — лише найновіша гілка
-    {"FortiNAC-F", "fortinac", "nac", "nac", "recent_nc", "FortiNAC-F", nullptr, {"FortiNAC-F"}, "",
+    {"FortiNAC-F", "nac", "nac", "recent_nc", "FortiNAC-F", nullptr, {"FortiNAC-F"}, "",
      "nac_on", "ps_nc", "ps_recent_nc", "ps_nc_rseed", kProdFortiNac, 1, kBrDocs, cfg::kNacDocsUrl,
      "/document/fortinac-f/", "/product/fortinac-f/", 0, 0},
     // kFortiWeb: не FortiWebManager; "FortiWeb Cloud" — хмарний сервіс
-    {"FortiWeb", "fortiweb", "fwb", "fwb", "recent_wb", "FortiWeb", kSkipCloud, {"FortiWeb"}, "",
+    {"FortiWeb", "fwb", "fwb", "recent_wb", "FortiWeb", kSkipCloud, {"FortiWeb"}, "",
      "fwb_on", "ps_wb", "ps_recent_wb", "ps_wb_rseed", kProdFortiWeb, 1, kBrFeed, nullptr, nullptr, nullptr, 0, 0},
     // kFortiAnalyzer
-    {"FortiAnalyzer", "fortianalyzer", "faz", "faz", "recent_az", "FortiAnalyzer", kSkipFaz, {"FortiAnalyzer"},
+    {"FortiAnalyzer", "faz", "faz", "recent_az", "FortiAnalyzer", kSkipFaz, {"FortiAnalyzer"},
      " (без FortiAnalyzer Cloud і BigData)", "faz_on", "ps_az", "ps_recent_az", "ps_az_rseed", kProdFortiAnalyzer, 1,
      kBrFeed, nullptr, nullptr, nullptr, 0, kLinkFazCompat},
     // kFortiSiem: у стрічці — лише найновіша гілка
-    {"FortiSIEM", "fortisiem", "siem", "siem", "recent_sm", "FortiSIEM", kSkipSiem, {"FortiSIEM"}, "",
+    {"FortiSIEM", "siem", "siem", "recent_sm", "FortiSIEM", kSkipSiem, {"FortiSIEM"}, "",
      "siem_on", "ps_sm", "ps_recent_sm", "ps_sm_rseed", kProdFortiSiem, 1, kBrDocs, cfg::kSiemDocsUrl,
      "/document/fortisiem/", "/product/fortisiem/", cfg::kSiemDocsBranches, 0},
     // kFortiPam
-    {"FortiPAM", "fortipam", "pam", "pam", "recent_pm", "FortiPAM", kSkipCloud, {"FortiPAM"}, "",
+    {"FortiPAM", "pam", "pam", "recent_pm", "FortiPAM", kSkipCloud, {"FortiPAM"}, "",
      "pam_on", "ps_pm", "ps_recent_pm", "ps_pm_rseed", kProdFortiPam, 1, kBrFeed, nullptr, nullptr, nullptr, 0, 0},
     // kFortiSoar: на FortiGuard — «FortiSOAR on-premise» (просте «FortiSOAR» дає порожній список; PaaS — окремо)
-    {"FortiSOAR", "fortisoar", "soar", "soar", "recent_so", "FortiSOAR", kSkipSoar, {"FortiSOAR%20on-premise"},
+    {"FortiSOAR", "soar", "soar", "recent_so", "FortiSOAR", kSkipSoar, {"FortiSOAR%20on-premise"},
      " (on-premise, без PaaS)", "soar_on", "ps_so", "ps_recent_so", "ps_so_rseed", kProdFortiSoar, 1, kBrFeed,
      nullptr, nullptr, nullptr, 0, 0},
 };

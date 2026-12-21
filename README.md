@@ -21,7 +21,7 @@
    Наприкінці — **«🧭 Посилання на Update path»** (`https://docs.fortinet.com/upgrade-tool/`), щоб перевірити шлях
    оновлення, і **«🔗 Посилання на перевірку сумісності з FortiManager та FortiAnalyzer»**
    (`https://docs.fortinet.com/compatibility-tool/fortimanager/fortigate?`) і **«🔗 Посилання на FortiLink
-   Compatibility»** (та сама актуальна адреса, що й для FortiSwitchOS — див. нижче). Те саме посилання є наприкінці «Актуальних релізів» (`/fortios`, повідомлення про запуск моніторингу).
+   Compatibility»** (та сама актуальна адреса, що й для FortiSwitchOS — див. нижче). Те саме посилання є наприкінці «Актуальних релізів» (кнопка FortiOS під `/Firmware`, повідомлення про запуск моніторингу).
 4. Перед надсиланням перевіряє, чи сторінка Release Notes уже опублікована (docs.fortinet.com для невідомої
    версії відповідає 200 зі сторінкою останнього релізу, тому перевіряється `<title>`). Якщо ще ні — у
    повідомленні буде примітка, а плата перевірятиме далі (до 14 днів) і окремо повідомить, щойно сторінка з'явиться.
@@ -41,12 +41,12 @@ Release Notes уже опубліковано; повторних сповіще
 Редакція документа змінюється (зараз 8.0.1), тому плата раз на 12 год (і після запуску) шукає актуальне посилання
 `/document/fortiswitch/X.Y.Z/fortilink-compatibility` у Release Information на `https://docs.fortinet.com/product/fortiswitch/`
 і зберігає його в NVS; якщо сторінка недоступна — лишається останнє відоме.
-Команда `/fortiswitchos` показує актуальні версії за гілками. «Посилання на Update path» для FortiSwitchOS
+Кнопка FortiSwitchOS під `/Firmware` показує актуальні версії за гілками. «Посилання на Update path» для FortiSwitchOS
 немає: Upgrade Path Tool підтримує лише FortiGate.
 
 Дата публікації Release Notes FortiSwitchOS береться зі сторінки Change log (`<Release Notes>/831496/change-log`,
 перший рядок таблиці — «Initial release»). Кожну версію плата читає один раз (до 6 сторінок за перевірку) і зберігає
-дату в NVS; вона показується в `/fortiswitchos` («Release Notes від ДД.ММ.РРРР»), у веб-інтерфейсі та в сповіщенні.
+дату в NVS; вона показується в актуальних релізах FortiSwitchOS («Release Notes від ДД.ММ.РРРР»), у веб-інтерфейсі та в сповіщенні.
 
 ### FortiClient
 
@@ -64,7 +64,7 @@ Release Notes уже опубліковано; повторних сповіще
   у стрічці, найновіша версія береться зі сторінки гілки `…/product/forticlient/X.Y` (одна сторінка — усі платформи).
   Нові релізи завжди з'являються спершу у стрічці, тож docs.fortinet.com лише доповнює старіші гілки — раз на 12 год
   (і після запуску або зміни налаштувань FortiClient).
-- Команда `/forticlient` — актуальні версії за платформами й гілками. Посилань Update path / FortiLink для
+- Кнопка FortiClient під `/Firmware` — актуальні версії за платформами й гілками. Посилань Update path / FortiLink для
   FortiClient немає.
 
 ### FortiAuthenticator
@@ -72,9 +72,8 @@ Release Notes уже опубліковано; повторних сповіще
 Записи стрічки `FortiAuthenticator X.Y.Z` (гілки зараз 8.0 і 6.6 — обидві є у стрічці, тож docs.fortinet.com для
 версій не потрібен). Release Notes: `https://docs.fortinet.com/document/fortiauthenticator/<версія>/release-notes`
 (невідома версія перенаправляє на найновішу — перевіряється `<title>`). Вмикач — у картці «Синхронізація з
-support.fortinet.com»; команда `/fortiauthenticator`. Повторний випуск тієї самої версії з іншою збіркою (так було з 8.0.4:
-B0187, потім B0191) окремим релізом не вважається. У CSAF продукт — `FortiAuthenticator`; вразливості —
-`/cvefortiauthenticator`.
+support.fortinet.com». Повторний випуск тієї самої версії з іншою збіркою (так було з 8.0.4:
+B0187, потім B0191) окремим релізом не вважається. У CSAF продукт — `FortiAuthenticator`.
 
 ### FortiNAC-F
 
@@ -82,20 +81,20 @@ B0187, потім B0191) окремим релізом не вважається
 бот бере зі сторінки продукту `https://docs.fortinet.com/product/fortinac-f/` (усі гілки, зараз
 7.6, 7.4, 7.2), а найновішу версію гілки — з посилань на Release Notes на сторінці гілки (`…/fortinac-f/7.4`), раз на
 12 год. Release Notes: `https://docs.fortinet.com/document/fortinac-f/<версія>/release-notes`. У CSAF продукт —
-`FortiNAC-F`; старий `FortiNAC` (9.x) не відстежується. Команди `/fortinac`, `/cvefortinac`.
+`FortiNAC-F`; старий `FortiNAC` (9.x) не відстежується.
 
 ### FortiWeb
 
 Записи стрічки `FortiWeb X.Y.Z` (не `FortiWebManager`). Актуальні гілки (8.0, 7.6, 7.4) є у стрічці, тож
 docs.fortinet.com для версій не потрібен. Release Notes: `https://docs.fortinet.com/document/fortiweb/<версія>/release-notes`.
-У CSAF продукт — `FortiWeb`; `FortiWebManager` і `FortiWeb Cloud` не враховуються. Команди `/fortiweb`, `/cvefortiweb`.
+У CSAF продукт — `FortiWeb`; `FortiWebManager` і `FortiWeb Cloud` не враховуються.
 
 ### FortiManager
 
 Записи стрічки `FortiManager X.Y.Z`. У стрічці всі актуальні гілки (8.0, 7.6, 7.4, 7.2), тож docs.fortinet.com для
 версій не потрібен. Release Notes: `https://docs.fortinet.com/document/fortimanager/<версія>/release-notes`.
 Наприкінці повідомлення — посилання на перевірку сумісності FortiManager з FortiGate. Вмикач — у картці
-«Синхронізація з support.fortinet.com»; команди `/fortimanager`, `/cvefortimanager`. У CSAF продукт — `FortiManager`; записи
+«Синхронізація з support.fortinet.com»; кнопки FortiManager під `/Firmware` і `/CVE`. У CSAF продукт — `FortiManager`; записи
 `FortiManager Cloud` (хмарний сервіс) не враховуються.
 
 ### FortiAnalyzer
@@ -103,19 +102,19 @@ docs.fortinet.com для версій не потрібен. Release Notes: `htt
 Як FortiManager: записи стрічки `FortiAnalyzer X.Y.Z` (не `FortiAnalyzer-BigData`), усі актуальні гілки є у стрічці.
 Release Notes: `https://docs.fortinet.com/document/fortianalyzer/<версія>/release-notes`. Наприкінці повідомлення —
 посилання на перевірку сумісності FortiAnalyzer з FortiGate. У CSAF продукт — `FortiAnalyzer`; `FortiAnalyzer Cloud`
-і `FortiAnalyzer-BigData` не враховуються. Команди `/fortianalyzer`, `/cvefortianalyzer`.
+і `FortiAnalyzer-BigData` не враховуються.
 
 ### FortiSIEM
 
 Записи стрічки `FortiSIEM X.Y.Z` (не `FortiSIEMWindowsAgent`; збірка тризначна — `B784`). У стрічці зазвичай лише
 найновіша гілка, тож, як для FortiNAC-F, гілки береться зі сторінки продукту `https://docs.fortinet.com/product/fortisiem/`
 (3 найновіші), а версії — з Release Notes на сторінці гілки, раз на 12 год. Release Notes:
-`https://docs.fortinet.com/document/fortisiem/<версія>/release-notes`. Команди `/fortisiem`, `/cvefortisiem`.
+`https://docs.fortinet.com/document/fortisiem/<версія>/release-notes`.
 
 ### FortiPAM
 
 Записи стрічки `FortiPAM X.Y.Z`; гілки 7.0 і 1.9 є у стрічці (після 1.9 нумерація перейшла на 7.0). Release Notes:
-`https://docs.fortinet.com/document/fortipam/<версія>/release-notes`. Команди `/fortipam`, `/cvefortipam`.
+`https://docs.fortinet.com/document/fortipam/<версія>/release-notes`.
 
 ### FortiSOAR
 
@@ -123,11 +122,11 @@ Release Notes: `https://docs.fortinet.com/document/fortianalyzer/<версія>/
 `https://docs.fortinet.com/document/fortisoar/<версія>/release-notes`. Застарілість гілок — за Product Lifecycle
 («FortiSOAR X.Y»). Вразливості: у CSAF — «FortiSOAR» / «FortiSOAR on-premise» (хмарні «FortiSOAR PaaS» / «Cloud» і
 окремий продукт «FortiSOAR Agent Communication Bridge» не відстежуються); останні оголошення й звіт — зі списку
-`https://fortiguard.fortinet.com/psirt?product=FortiSOAR%20on-premise`. Команди `/fortisoar`, `/cvefortisoar`.
+`https://fortiguard.fortinet.com/psirt?product=FortiSOAR%20on-premise`.
 
 ### Застарілі гілки
 
-Гілка вважається застарілою і не показується в `/fortios`, `/fortinac` тощо (наприкінці — рядок «Застарілі
+Гілка вважається застарілою і не показується в актуальних релізах продукту (наприкінці — рядок «Застарілі
 гілки» з причиною), а у веб-інтерфейсі — напівпрозора з поясненням:
 
 - **За офіційним Product Lifecycle Fortinet** — RSS `https://support.fortinet.com/rss/Software.xml` (раз на добу;
@@ -382,8 +381,8 @@ FortiOS 7.4.14 і новіші
 🔗 Посилання на FortiLink Compatibility
 ```
 
-Такий самий список (без перших трьох рядків, із заголовком «🛡 Актуальні релізи …») надходить на команди `/fortios`,
-`/fortiswitchos` тощо.
+Такий самий список (без перших трьох рядків, із заголовком «🛡 Актуальні релізи …») надходить на кнопки продуктів під
+`/Firmware`.
 
 **Запуск плати** (лише власнику):
 
@@ -408,14 +407,16 @@ FortiOS 7.4.14 і новіші
 | `/Firmware` | відомих релізів; під повідомленням — **кнопки продуктів** (актуальні релізи продукту) | ✅ | ✅ |
 | `/Report` | звіт вразливостей: задані версії обладнання (стан і розклад — у `/System`). **У груповому чаті — спершу пароль звіту** у відповідь на запит бота; після нього кнопки звіту діють 10 хв для того, хто ввів пароль; під повідомленням — кнопки «Report (Critical/High)» і «Report (Medium/Low)» | ✅ | ✅ |
 | `/System` | лише власник (у своєму чаті або в групі), **спершу PIN-код** у відповідь (як для `/weboff`). Після правильного PIN-коду: стан плати — Wi-Fi, час, робота, пам'ять, прошивка; розділи «🛡 Релізи» і «🚨 Вразливості» (остання / успішна перевірка, періодичність — понад 60 хв у годинах, наступна перевірка, відомих релізів / вразливостей) і «📊 Звіт вразливостей» (стан, періодичність, останній і наступний звіт); «Синхронізація з RSS»; під станом джерел — «Актуальна прошивка» / «⚠️ Рекомендовано оновити прошивку (доступна vX)» (за останньою перевіркою GitHub; поки GitHub не відповідав — «❔ …ще не перевірено»); веб-інтерфейс увімкнено / вимкнено (без адреси), пароль задано / ні, чи триває ручна перевірка. Під ним — кнопки «🔄 Перевірити релізи», «🔄 Перевірити CVE», «🛡 Firmware фільтр» (вмикачі й гілки продуктів, як у веб-інтерфейсі) і «🚨 CVE фільтр» (вмикачі вразливостей, платформи FortiClient, мінімальний CVSS), «📊 Report фільтр» (версії обладнання для звіту), «🗑 Обнулити Firmware», «🗑 Обнулити CVE» (з підтвердженням «✅ Так, обнулити / ✖️ Скасувати»), «🔒 Вимкнути / 🔓 Увімкнути веб-інтерфейс» (за поточним станом) і під нею «⬆️ Оновитись» (з підтвердженням). Кнопки діють 10 хв після PIN-коду (`kAdminSessionSec`), далі — знову `/system` (у повідомленні про це не пишеться; після 10 хв натискання покаже підказку) | ✅ | — (лише власнику в групі) |
-| `/info` | довідка: у чаті власника — меню і розділ «Команди» (команди без меню); у групі — `/CVE`, `/Firmware`, `/Report`, `/info` | ✅ | ✅ |
+| `/info` | довідка: меню і підказка про кнопки продуктів під `/Firmware` і `/CVE`; у чаті власника — ще розділ «Команди» (адмін-команди без меню); у групі — `/CVE`, `/Firmware`, `/Report`, `/info` | ✅ | ✅ |
+
+**Кнопки продуктів** (окремих команд продуктів немає):
+- під `/Firmware` — «🛡 Актуальні релізи»: найновіша версія кожної гілки (збірка, дата, Release Notes, «підтримка до …», «лише критичні виправлення»), «Застарілі гілки» з причиною і посилання продукту;
+- під `/CVE` — «🛡 Останні вразливості»: 5 останніх оголошень PSIRT про продукт; під ними — кнопки «🔴 Останні 5 Critical», «🟠 Останні 5 High», «🟡 Останні 5 Medium», «🟢 Останні 5 Low».
 
 **Працюють, але в меню їх немає:**
 
 | Команда | Що надсилає |
 |---|---|
-| `/fortios`, `/fortiswitchos`, `/forticlient`, `/fortiauthenticator`, `/fortinac`, `/fortiweb`, `/fortimanager`, `/fortianalyzer`, `/fortisiem`, `/fortipam`, `/fortisoar` | «🛡 Актуальні релізи» (те саме — кнопки під `/Firmware`): найновіша версія кожної гілки (збірка, дата, Release Notes, «підтримка до …», «лише критичні виправлення»), «Застарілі гілки» з причиною і посилання продукту |
-| `/cvefortios` … `/cvefortisoar` | «🛡 Останні вразливості» (те саме — кнопки під `/CVE`): 5 останніх оголошень PSIRT про продукт; під ними — кнопки «🔴 Останні 5 Critical», «🟠 Останні 5 High», «🟡 Останні 5 Medium», «🟢 Останні 5 Low» |
 | `/checkfirmware`, `/checkcve` | ручна перевірка релізів / вразливостей (лише власник; те саме — кнопки під `/System`) |
 | `/weboff`, `/webon` | вимкнути / увімкнути веб-інтерфейс: лише власник, PIN-код у відповідь (див. «Безпека»; те саме — кнопка під `/System`, без повторного PIN-коду) |
 | `/cancel` | скасувати команду, що чекає PIN-код (лише власник) |
@@ -428,10 +429,11 @@ FortiOS 7.4.14 і новіші
   `/firmware`, `/report`, `/system`, `/info`; у групі всі, і власник теж, бачать меню без `/system` (колишнє окреме
   меню власника `chat_member` плата прибирає). Telegram дозволяє в меню лише
   малі літери, тому в меню — `/cve`, `/firmware`, `/report`, `/system`, а в довідці — `/CVE`, `/Firmware`, `/Report`,
-  `/System`. Команди продуктів і адмін-команди з меню приховано, але вони працюють, якщо їх написати. Telegram кешує меню —
+  `/System`. Адмін-команди з меню приховано, але вони працюють, якщо їх написати. Окремих текстових команд
+  продуктів (колишні `/fortios`, `/cvefortios` тощо) немає — лише кнопки під `/Firmware` і `/CVE`. Telegram кешує меню —
   після оновлення може знадобитися перезайти в чат.
 - **Як це влаштовано в коді** (`telegram.cpp`): одна таблиця команд `kCmds` (назва, підпис у довідці, дія, меню,
-  описи) і таблиця продуктів `kTgProd` — з них будуються меню, `/info` і розбір команд. Команда і кнопка зводяться до
+  описи) — з неї будуються меню, `/info` і розбір команд. Команда і кнопка зводяться до
   однієї дії (`TgAct`), яку виконує `run_action()`; клавіатура під відповіддю — `TgKeyboard`.
 - **Кнопки під повідомленнями** (inline-кнопки) не надсилають команд у чат: Telegram передає ботові подію натискання
   (`callback_query` з міткою), бот перевіряє, що вона з чату власника або групи, і відповідає окремим повідомленням.
@@ -439,9 +441,9 @@ FortiOS 7.4.14 і новіші
 
   ```
   /Firmware
-  └─ FortiOS … FortiSOAR ── актуальні релізи продукту (як /fortios …)
+  └─ FortiOS … FortiSOAR ── актуальні релізи продукту
   /CVE
-  └─ FortiOS … FortiSOAR ── останні 5 вразливостей продукту (як /cvefortios …)
+  └─ FortiOS … FortiSOAR ── останні 5 вразливостей продукту
   /Report
   ├─ Report (Critical/High) ── звіт Critical/High
   └─ Report (Medium/Low) ───── звіт Medium/Low
@@ -489,7 +491,7 @@ FortiOS 7.4.14 і новіші
 5. Фільтри (картка «Синхронізація з FortiGuard PSIRT»): окремий вмикач для кожного продукту і мінімальний CVSS; для
    FortiClient — вибрані платформи. Фільтрів гілок немає — сповіщення для всіх гілок.
 6. Перша перевірка (і після «Забути вразливості») запам'ятовує наявні оголошення без сповіщень. 5 останніх оголошень про
-   кожен продукт видно у вкладці «Релізи» і за командами `/cvefortios` … `/cvefortisoar`.
+   кожен продукт видно у вкладці «Релізи» і кнопками під `/CVE`.
 7. Стрічка містить лише 50 останніх оголошень усіх продуктів, тож оголошення про рідше уражені продукти
    (FortiClient, FortiSwitchOS) з неї швидко випадають. Якщо «останніх» продукту менше п'яти, плата раз на 12 год
    доповнює їх зі списку `https://fortiguard.fortinet.com/psirt?product=…` (FortiClient — Windows, Mac, Linux, EMS):

@@ -2463,7 +2463,7 @@ static RepReq rep_start(const char *chat, bool minor, bool sched)
 RepReq report_request(const char *chat, bool minor) { return rep_start(chat, minor, false); }
 
 // ---------------------------------------------------------------------------
-// Останні 5 вразливостей продукту одного рівня (кнопки під /cve<продукт>)
+// Останні 5 вразливостей продукту одного рівня (кнопки під останніми вразливостями продукту)
 // ---------------------------------------------------------------------------
 static std::atomic<bool> s_sev_busy{false};
 static char s_sev_chat[cfg::kChatIdMaxLen + 1];

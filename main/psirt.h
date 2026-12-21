@@ -32,7 +32,7 @@ void psirt_reset_history();   // виконується під час насту
 bool psirt_request_test(int prod);
 void psirt_poll_test();       // виконує запит тесту (викликає задача перевірки)
 
-void psirt_recent_text(int prod, char *buf, size_t size);   // для /cvefortios, /cvefortiswitchos, /cveforticlient, /cvefortiauthenticator, /cvefortimanager, /cvefortinac, /cvefortiweb, /cvefortianalyzer, /cvefortisiem, /cvefortipam, /cvefortisoar
+void psirt_recent_text(int prod, char *buf, size_t size);   // для кнопок продуктів під /CVE
 bool psirt_json(char *buf, size_t size);                    // для веб-інтерфейсу
 void psirt_status_text(char *buf, size_t size);             // для /CVE (останні 5 за продуктами)
 void psirt_check_lines(char *buf, size_t size);             // стан перевірки PSIRT — для /System
