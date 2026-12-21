@@ -911,6 +911,9 @@ static esp_err_t h_report_send(httpd_req_t *req)
     if (!telegram_configured()) {
         return json_err(req, "400 Bad Request", "Telegram не налаштовано");
     }
+    if (!auth_has_reppw()) {
+        return json_err(req, "400 Bad Request", "Спершу задайте пароль звіту (вкладка «Безпека») — без нього звіт не надсилається");
+    }
     if (!report_request(nullptr, !strcmp(v, "1"))) {
         return json_err(req, "409 Conflict", "Звіт уже формується");
     }

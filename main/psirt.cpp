@@ -1858,8 +1858,8 @@ static int rep_collect(int p, uint8_t plat, const char *ver, ListScan *s, Recent
 
 static void rep_send(const char *text, uint8_t kb = 0)
 {
-    // У спільний чат — лише коли задано пароль звіту (без нього звіт у групі недоступний); видалиться через 30 хв
-    telegram_send_kb(s_rep_chat[0] ? s_rep_chat : nullptr, auth_has_reppw() ? kTgAll : kTgOwner, text, kb, true);
+    // Звіт формується лише з паролем звіту (rep_start); видалиться через 30 хв
+    telegram_send_kb(s_rep_chat[0] ? s_rep_chat : nullptr, kTgAll, text, kb, true);
     vTaskDelay(pdMS_TO_TICKS(1500));   // не переповнити чергу Telegram
 }
 
@@ -2063,6 +2063,9 @@ static void report_task(void *)
 
 static bool rep_start(const char *chat, bool minor, bool sched)
 {
+    if (!auth_has_reppw()) {   // без пароля звіту звіт не надсилається нікому (див. report_request)
+        return false;
+    }
     if (s_rep_busy.exchange(true)) {
         return false;
     }
@@ -2241,8 +2244,8 @@ void report_tick()
         r = s_rep;
         last = s_rep_last_key;
     }
-    if (r.freq == kRepOff || !time_is_synced() || !g_have_ip || s_rep_busy) {
-        return;
+    if (r.freq == kRepOff || !time_is_synced() || !g_have_ip || s_rep_busy || !auth_has_reppw()) {
+        return;   // без пароля звіту плановий звіт не надсилається
     }
     if (s_rep_retry_ms && esp_timer_get_time() / 1000 < s_rep_retry_ms) {
         return;
@@ -2367,9 +2370,9 @@ bool report_json(char *buf, size_t size)
     char next[48];
     rep_next_str(rs, next, sizeof(next));
     int w = snprintf(buf, size,
-                     "{\"freq\":%u,\"hour\":%u,\"minute\":%u,\"wday\":%u,\"mday\":%u,\"busy\":%s,\"last\":\"%s\","
+                     "{\"reppw\":%s,\"freq\":%u,\"hour\":%u,\"minute\":%u,\"wday\":%u,\"mday\":%u,\"busy\":%s,\"last\":\"%s\","
                      "\"next\":\"%s\",\"ver\":[",
-                     (unsigned)rs.freq, (unsigned)rs.hour, (unsigned)rs.minute, (unsigned)rs.wday, (unsigned)rs.mday,
+                     auth_has_reppw() ? "true" : "false", (unsigned)rs.freq, (unsigned)rs.hour, (unsigned)rs.minute, (unsigned)rs.wday, (unsigned)rs.mday,
                      s_rep_busy ? "true" : "false", s_rep_last_ts ? last : "—", next);
     for (int p = 0; p < kPsCount && w > 0 && static_cast<size_t>(w) < size; p++) {
         char e[cfg::kRepVerLen * 2];
@@ -2474,6 +2477,10 @@ void psirt_status_text(char *buf, size_t size)
 static void rep_next_str(const ReportSettings &rs, char *next, size_t size)
 {
     util_copy(next, size, "—");
+    if (rs.freq != kRepOff && !auth_has_reppw()) {
+        util_copy(next, size, "— (не задано пароль звіту)");
+        return;
+    }
     if (rs.freq == kRepOff || !time_is_synced()) {
         return;
     }
@@ -2547,8 +2554,8 @@ void report_status_text(char *buf, size_t size, bool brief)
              "Періодичність: %s\n"
              "Останній звіт: %s\n"
              "Наступний плановий звіт: %s\n"
-             "У спільний чат: %s\n",
+             "Надсилання: %s\n",
              on ? "Налаштовано" : "Не налаштовано", s_rep_busy ? " · формується…" : "", freq, last,
              rs.freq != kRepOff ? next : "—",
-             auth_has_reppw() ? "надсилається (з паролем звіту)" : "⚠️ не надсилається — не задано пароль звіту");
+             auth_has_reppw() ? "✅ пароль звіту задано" : "⚠️ вимкнено — не задано пароль звіту (вкладка «Безпека»)");
 }

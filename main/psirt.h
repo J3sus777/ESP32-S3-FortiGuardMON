@@ -68,6 +68,7 @@ void report_get_settings(ReportSettings *out);
 bool report_save_settings(const ReportSettings &in, char *err, size_t err_size);
 // Сформувати звіт: minor=false — Critical і High, true — Medium і Low. chat == nullptr — власнику і в групу.
 // false — звіт уже формується
+// false — звіт уже формується або не задано пароль звіту (auth_has_reppw: без нього звіт не надсилається нікому)
 bool report_request(const char *chat, bool minor);
 // Останні cfg::kSevListMax вразливостей продукту одного рівня (lvl: 4 Critical, 3 High, 2 Medium, 1 Low) з
 // fortiguard.fortinet.com — у фоні, відповідь у chat. false — попередній такий запит ще виконується

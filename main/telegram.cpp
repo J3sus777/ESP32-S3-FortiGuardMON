@@ -1242,6 +1242,11 @@ struct TgCtx {
 
 static void report_reply(const TgCtx &c, bool minor, char *buf, size_t size)
 {
+    if (!auth_has_reppw()) {
+        snprintf(buf, size, "❌ Звіт недоступний, причина: не задано пароль звіту. Задайте його у веб-інтерфейсі "
+                            "(вкладка «Безпека»).");
+        return;
+    }
     if (report_request(c.chat, minor)) {
         snprintf(buf, size, "⏳ Формую %s…", minor ? "перелік вразливостей Medium і Low" : "звіт вразливостей");
     } else {
