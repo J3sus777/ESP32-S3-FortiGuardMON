@@ -126,7 +126,12 @@ constexpr const char *kPsirtListUrl = "https://fortiguard.fortinet.com/psirt?pro
 constexpr const char *kPsirtArticleUrl = "https://fortiguard.fortinet.com/psirt/";   // + FG-IR-yy-nnn
 constexpr const char *kPsirtCsafPrefix = "https://filestore.fortinet.com/fortiguard/psirt/csaf_";   // посилання на CSAF у статті
 constexpr uint32_t kPsirtListEveryMs = 12UL * 3600 * 1000;   // доповнення «останніх» зі списку — не частіше
-constexpr int kPsirtCsafRetries = 3;                   // CSAF не завантажується — після стількох перевірок вирішуємо за текстом
+constexpr int kPsirtCsafRetries = 3;
+// Кнопки «Останні 5 Critical / High / Medium / Low» під вразливостями продукту: перша сторінка списку FortiGuard
+// з фільтром рівня (&severity=5 Critical … 2 Low), окрема задача на час запиту
+constexpr int kSevListMax = 5;
+constexpr uint32_t kSevListStack = 8192;
+constexpr uint32_t kSevListPauseMs = 3000;   // між запитами платформ FortiClient (FortiGuard відповідає 429 на часті)                   // CSAF не завантажується — після стількох перевірок вирішуємо за текстом
 
 // ---------------- Telegram ----------------
 constexpr const char *kTgHost = "https://api.telegram.org";

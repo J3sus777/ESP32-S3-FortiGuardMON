@@ -259,6 +259,7 @@ enum TgKeyboard : uint8_t {
     kKbResetFw,     // підтвердження «Обнулити Firmware»
     kKbResetCve,    // підтвердження «Обнулити CVE»
     kKbOtaConfirm,  // підтвердження «Оновитись»
+    kKbCveSev = 32, // + продукт (PsProduct): «Останні 5 Critical / High / Medium / Low» під вразливостями продукту
 };
 
 struct TgBtn {
@@ -291,6 +292,20 @@ static void add_keyboard(cJSON *root, int kb)
     cJSON *rm = cJSON_AddObjectToObject(root, "reply_markup");
     cJSON *rows = rm ? cJSON_AddArrayToObject(rm, "inline_keyboard") : nullptr;
     if (!rows) {
+        return;
+    }
+    if (kb >= kKbCveSev && kb < static_cast<int>(kKbCveSev) + static_cast<int>(kPsCount)) {
+        static const char *const kTxt[4] = {"🔴 Останні 5 Critical", "🟠 Останні 5 High", "🟡 Останні 5 Medium",
+                                            "🟢 Останні 5 Low"};
+        cJSON *row = nullptr;
+        for (int i = 0; i < 4; i++) {
+            if (i % 2 == 0) {
+                row = kb_row(rows);
+            }
+            char data[16];
+            snprintf(data, sizeof(data), "v:%d:%d", kb - kKbCveSev, 4 - i);
+            kb_button(row, kTxt[i], data);
+        }
         return;
     }
     switch (kb) {
@@ -484,6 +499,7 @@ enum TgAct : uint8_t {
     kActFwStatus,    // стан перевірки релізів + кнопки продуктів
     kActCveStatus,   // стан перевірки вразливостей + кнопки продуктів
     kActRepStatus,   // налаштування звіту + кнопки звіту
+    kActCveSev,      // кнопки «Останні 5 Critical / High / Medium / Low» (arg = продукт × 10 + рівень)
     kActFwFilter,    // кнопка «Firmware фільтр» під /System
     kActCveFilter,   // кнопка «CVE фільтр» під /System
     kActReport,      // сформувати звіт Critical/High
@@ -1042,6 +1058,13 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
     case kActRecent:
         if (arg >= 0 && arg < kPsCount) {
             psirt_recent_text(arg, buf, size);
+            return kKbCveSev + arg;
+        }
+        return kKbNone;
+    case kActCveSev:
+        // Відповідь надішле фонова задача; тут — лише якщо попередній запит ще виконується
+        if (!psirt_sev_request(c.chat, arg / 10, arg % 10)) {
+            snprintf(buf, size, "⏳ Попередній перелік ще формується — зачекайте кілька секунд.");
         }
         return kKbNone;
     case kActCheckFw:
@@ -1186,6 +1209,17 @@ static bool parse_callback(const char *data, TgAct *act, int *arg)
         *arg = static_cast<int>(n);
         return true;
     }
+    case 'v': {
+        // "v:<продукт>:<рівень 1–4>"
+        int p = -1, l = -1;
+        char tail = 0;
+        if (sscanf(v, "%d:%d%c", &p, &l, &tail) != 2 || p < 0 || p >= kPsCount || l < 1 || l > 4) {
+            return false;
+        }
+        *act = kActCveSev;
+        *arg = p * 10 + l;
+        return true;
+    }
     case 'r':
         if (!strcmp(v, "h") || !strcmp(v, "l")) {
             *act = v[0] == 'l' ? kActReportLow : kActReport;
@@ -1229,10 +1263,12 @@ static bool parse_callback(const char *data, TgAct *act, int *arg)
 }
 
 // Відповідь на натискання: прибирає «годинник» на кнопці; alert — спливаюче вікно лише тому, хто натиснув
-static void answer_callback(const char *id, const char *alert = nullptr)
+static void answer_callback(const char *id, const char *alert = nullptr, bool popup = true)
 {
     char body[320];
-    if (alert) {
+    if (alert && !popup) {
+        snprintf(body, sizeof(body), "{\"callback_query_id\":\"%.100s\",\"text\":\"%s\"}", id, alert);
+    } else if (alert) {
         snprintf(body, sizeof(body), "{\"callback_query_id\":\"%.100s\",\"text\":\"%s\",\"show_alert\":true}", id, alert);
     } else {
         snprintf(body, sizeof(body), "{\"callback_query_id\":\"%.100s\"}", id);
@@ -1300,7 +1336,11 @@ static void handle_callback(const char *chat, const char *id, const char *data, 
         answer_callback(id, alert);
         return;
     }
-    answer_callback(id);
+    if (act == kActCveSev) {
+        answer_callback(id, "🔎 Шукаю на fortiguard.fortinet.com…", false);
+    } else {
+        answer_callback(id);
+    }
     if (act == kActWebOffNow || act == kActWebOnNow) {
         remember_panel(chat, msg_id);   // кнопку натиснуто в цій панелі — її й оновити
     }

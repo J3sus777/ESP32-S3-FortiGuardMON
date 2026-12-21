@@ -2076,6 +2076,155 @@ static bool rep_start(const char *chat, bool minor, bool sched)
 
 bool report_request(const char *chat, bool minor) { return rep_start(chat, minor, false); }
 
+// ---------------------------------------------------------------------------
+// Останні 5 вразливостей продукту одного рівня (кнопки під /cve<продукт>)
+// ---------------------------------------------------------------------------
+static std::atomic<bool> s_sev_busy{false};
+static char s_sev_chat[cfg::kChatIdMaxLen + 1];
+static int s_sev_prod = 0;
+static int s_sev_lvl = 4;
+
+static void sev_task(void *)
+{
+    const int p = s_sev_prod;
+    const int lvl = s_sev_lvl;
+    char chat[sizeof(s_sev_chat)];
+    util_copy(chat, sizeof(chat), s_sev_chat);
+    FosSettings fs;
+    fortios_get_settings(&fs);
+    const uint8_t plat = (fs.fct_plat & kFctPlatAll) ? fs.fct_plat : kFctPlatAll;
+    static const char *const kE[5] = {"", "🟢", "🟡", "🟠", "🔴"};
+
+    ListScan *s = static_cast<ListScan *>(ps_alloc(sizeof(ListScan)));
+    Recent *all = static_cast<Recent *>(ps_alloc(4 * cfg::kSevListMax * sizeof(Recent)));
+    char *text = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
+    int n = 0;
+    bool any_ok = false, partial = false;
+    char err[96] = "";
+    if (s && all && text) {
+        bool first = true;
+        for (int k = 0; k < 4 && kListName[p][k]; k++) {
+            if (p == kPsFortiClient && !(plat & (1u << k))) {
+                continue;
+            }
+            if (!first) {
+                vTaskDelay(pdMS_TO_TICKS(cfg::kSevListPauseMs));
+            }
+            first = false;
+            char url[192];
+            snprintf(url, sizeof(url), "%s%s&severity=%d", cfg::kPsirtListUrl, kListName[p][k], lvl + 1);
+            int st = -1;
+            for (int attempt = 0; attempt < 2 && st != 200; attempt++) {
+                if (attempt) {
+                    vTaskDelay(pdMS_TO_TICKS(20000));   // 429 — повтор
+                }
+                memset(s, 0, offsetof(ListScan, own));
+                s->out = all + n;
+                s->max = cfg::kSevListMax;
+                st = https_get(url, list_chunk, s, err, sizeof(err));
+                if (st != 429 && st != -1) {
+                    break;
+                }
+            }
+            if (st != 200) {
+                ESP_LOGW(TAG, "Останні %s %s: HTTP %d %s", kSevName[lvl], kListName[p][k], st, err);
+                partial = true;
+                continue;
+            }
+            any_ok = true;
+            if (s->len && s->n < s->max) {
+                list_row(s, s->buf);   // останній рядок сторінки
+            }
+            // Без повторів (той самий FG-IR на кількох платформах FortiClient)
+            for (int i = 0; i < s->n; i++) {
+                Recent &r = all[n + i];
+                bool dup = false;
+                for (int j = 0; j < n && !dup; j++) {
+                    dup = !strcmp(all[j].id, r.id);
+                }
+                if (!dup) {
+                    all[n++] = r;
+                }
+            }
+        }
+        // Новіші першими
+        for (int i = 1; i < n; i++) {
+            Recent r = all[i];
+            int j = i - 1;
+            while (j >= 0 && all[j].ts < r.ts) {
+                all[j + 1] = all[j];
+                j--;
+            }
+            all[j + 1] = r;
+        }
+        if (n > cfg::kSevListMax) {
+            n = cfg::kSevListMax;
+        }
+
+        char name[80];
+        if (p == kPsFortiClient && plat != kFctPlatAll) {
+            char pl[48];
+            fortios_fct_plat_text(pl, sizeof(pl));
+            snprintf(name, sizeof(name), "%s (%s)", kPsName[p], pl);
+        } else {
+            util_copy(name, sizeof(name), kPsName[p]);
+        }
+        snprintf(text, cfg::kTgMsgSize, "%s <b>Останні %d %s вразливостей %s</b>\n\n", kE[lvl], cfg::kSevListMax,
+                 kSevName[lvl], name);
+        if (!any_ok) {
+            char e[120];
+            util_html_escape(e, sizeof(e), err[0] ? err : "немає відповіді");
+            util_append(text, cfg::kTgMsgSize, "❌ Не вдалося отримати дані з fortiguard.fortinet.com (%s). Спробуйте пізніше.", e);
+        } else if (!n) {
+            util_append(text, cfg::kTgMsgSize, "%s вразливостей %s на FortiGuard немає.", kSevName[lvl], name);
+        } else {
+            for (int i = 0; i < n; i++) {
+                const Recent &r = all[i];
+                char date[16];
+                char t[240];
+                util_fmt_date(r.ts, date, sizeof(date));
+                util_html_escape(t, sizeof(t), r.title);
+                util_append(text, cfg::kTgMsgSize, "%s <a href=\"%s%s\">%s</a> · %s\n%s%s%s\n\n", kE[lvl], kArticlePrefix,
+                            r.id, r.id, date, t, r.cve[0] ? "\n" : "", r.cve);
+            }
+            if (partial) {
+                util_append(text, cfg::kTgMsgSize, "⚠️ Частину даних отримати не вдалося — перелік може бути неповним.\n");
+            }
+            if (p != kPsFortiClient) {
+                util_append(text, cfg::kTgMsgSize, "<a href=\"%s%s&amp;severity=%d\">Усі %s вразливості %s на FortiGuard</a>",
+                            cfg::kPsirtListUrl, kListName[p][0], lvl + 1, kSevName[lvl], kPsName[p]);
+            }
+        }
+        telegram_send_chat(chat, text);
+        ESP_LOGI(TAG, "Останні %s %s: %d", kSevName[lvl], kPsName[p], n);
+    } else {
+        telegram_send_chat(chat, "❌ Не вдалося сформувати перелік, причина: мало пам'яті. Спробуйте пізніше.");
+    }
+    free(s);
+    free(all);
+    free(text);
+    s_sev_busy = false;
+    vTaskDelete(nullptr);
+}
+
+bool psirt_sev_request(const char *chat, int prod, int lvl)
+{
+    if (prod < 0 || prod >= kPsCount || lvl < 1 || lvl > 4) {
+        return true;
+    }
+    if (s_sev_busy.exchange(true)) {
+        return false;
+    }
+    util_copy(s_sev_chat, sizeof(s_sev_chat), chat);
+    s_sev_prod = prod;
+    s_sev_lvl = lvl;
+    if (xTaskCreate(sev_task, "cvesev", cfg::kSevListStack, nullptr, 3, nullptr) != pdPASS) {
+        s_sev_busy = false;
+        telegram_send_chat(chat, "❌ Не вдалося сформувати перелік, причина: мало пам'яті. Спробуйте пізніше.");
+    }
+    return true;
+}
+
 void report_tick()
 {
     ReportSettings r;
