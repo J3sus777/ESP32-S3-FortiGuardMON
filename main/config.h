@@ -159,7 +159,24 @@ constexpr uint32_t kTgPollMs = 5000;                   // пауза перед 
 // Окрема задача з власним з'єднанням — надсилання повідомлень на неї не чекає
 constexpr int kTgLongPollSec = 25;
 constexpr uint32_t kTgPollTaskStack = 8192;              // TLS-рукостискання
-constexpr uint32_t kTgRetryMs = 30000;                 // повтор невдалого надсилання
+constexpr uint32_t kTgRetryMs = 30000;                 // getUpdates: пауза після 409 (конфлікт)
+// Надсилання з черги після мережевої помилки або 5xx: затримка kTgRetryMinMs, далі вдвічі більша — до kTgRetryMaxMs;
+// після успіху скидається
+constexpr uint32_t kTgRetryMinMs = 5000;
+constexpr uint32_t kTgRetryMaxMs = 5 * 60 * 1000;
+// 429: наступна спроба не раніше retry_after + 250 мс, але не довше за це (захист від дивного retry_after)
+constexpr int kTgRetryAfterMaxSec = 15 * 60;
+// 401 / 404 на sendMessage (токен): доставка з черги призупиняється, повтор стільки
+constexpr uint32_t kTgTokenRetryMs = 5 * 60 * 1000;
+// Темп черги (Telegram: ~1 повідомлення на секунду в чат і 20 на хвилину в групу): пауза між повідомленнями
+constexpr uint32_t kTgGapChatMs = 1100;                // у той самий чат
+constexpr uint32_t kTgGapGroupMs = 3100;               // у групу
+// deleteMessage / deleteMessages (видалення звітів, очищення чату): після тимчасового збою — пауза
+constexpr uint32_t kTgDelPauseMs = 60 * 1000;
+// Видимих символів в одному повідомленні (після розбору HTML; емодзі поза BMP — 2): ліміт Telegram 4096, запас — на
+// розбіжності підрахунку. Довше — частинами
+constexpr size_t kTgVisibleMax = 3900;
+constexpr size_t kTgSplitMinVis = 500;                 // «message is too long» і на такій частині — остаточна помилка
 constexpr int kTgHttpTimeoutMs = 10000;
 // Відповідь Telegram (PSRAM). Натискання кнопки приходить разом із повним повідомленням, під яким вона стоїть
 // (звіт — до 7 КБ тексту + entities посилань), тож 8 КБ не вистачало і пачку оновлень доводилося пропускати
