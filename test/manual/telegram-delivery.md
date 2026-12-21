@@ -4,6 +4,10 @@
 тестовими командами: `idf.py menuconfig` → «FortiGuard Monitor» → «Тестові команди…» (`CONFIG_FG_TEST_HOOKS=y`),
 після перевірки — вимкнути (у звичайній збірці команди `/testburst` немає).
 
+> ⚠️ Після перевірки обов'язково вимкніть `CONFIG_FG_TEST_HOOKS` у menuconfig: `sdkconfig` не в git, і локальна
+> збірка інакше залишиться з `/testburst` і `/testforget` (стирає відомі оголошення PSIRT). `tools/release.ps1` з
+> увімкненою опцією реліз не збирає.
+
 Блокування api.telegram.org на FortiGate: Policy & Objects → Addresses → FQDN `api.telegram.org`; правило
 IPv4 Policy «IoT → WAN, призначення api.telegram.org, Action: DENY» вище за дозвільне. Зняти блокування — вимкнути
 правило (Status: Disabled).
@@ -99,3 +103,11 @@ IPv4 Policy «IoT → WAN, призначення api.telegram.org, Action: DENY
 - [ ] **Telegram відмовив остаточно.** Власник заблокував бота, Group ID порожній, плановий звіт за 2 хв: звіт
       формується один раз, у журналі `Плановий звіт не доставлено (Telegram відмовив остаточно, доставлено частин: 0 з N)
       — до наступного періоду`; через 30 хв повторного формування немає; «Останній звіт» у веб не змінився.
+
+### Тестові команди не потрапляють у реліз
+
+- [ ] `CONFIG_FG_TEST_HOOKS=y` у `sdkconfig`: `powershell -ExecutionPolicy Bypass -File tools\release.ps1 9.9.9 "тест"`
+      зупиняється з «У sdkconfig увімкнено тестові команди (CONFIG_FG_TEST_HOOKS)…»; `git status` чистий, `version.txt`
+      не змінено, тегу `v9.9.9` немає.
+- [ ] З `CONFIG_FG_TEST_HOOKS` вимкненою — поведінка `release.ps1` як раніше (перевіряти лише до кроку збірки, без
+      справжнього випуску).
