@@ -6,7 +6,37 @@
 
 void util_copy(char *dst, size_t size, const char *src);   // завжди з '\0', обрізає за розміром
 void util_json_escape(char *dst, size_t size, const char *src);
+// HTML-екранування (< > & "); не вміщується — обрізає по межі символу UTF-8
 void util_html_escape(char *dst, size_t size, const char *src);
+
+// ---- Telegram ----
+// Довжина тексту, як її рахує Telegram після розбору HTML: теги не рахуються, сутність — 1, символ UTF-8 з 1–3 байтів —
+// 1, з 4 байтів (емодзі поза BMP) — 2 одиниці UTF-16
+size_t util_tg_visible_len(const char *html);
+// HTML -> простий текст (для повторного надсилання без parse_mode): теги прибрано, <a href="URL">Текст</a> ->
+// "Текст (URL)" (або лише URL, якщо текст і є адреса), сутності розкодовано; не обрізає посередині символу
+void util_html_to_plain(const char *html, char *out, size_t size);
+// Частина повідомлення: plain = false — шматок вихідного HTML (len байтів від text, без '\0'), true — простий текст
+// (з work). false — зупинити розбиття
+typedef bool (*UtilTgPartCb)(const char *text, size_t len, bool plain, void *ctx);
+// Розбити HTML на частини не більше max_visible видимих символів і max_bytes байтів. Ріже лише поза тегами: спершу
+// на "\n\n", потім на "\n"; ніколи всередині тегу, сутності чи символу UTF-8 (склеєні HTML-частини = вихідний текст).
+// Рядок без переносів, довший за ліміт, — простим текстом, розрізаним на пробілах (work — буфер для нього,
+// щонайменше strlen(html) + 1). Повертає кількість частин
+size_t util_tg_split(const char *html, size_t max_visible, size_t max_bytes, char *work, size_t work_size,
+                     UtilTgPartCb cb, void *ctx);
+
+// Помилка Telegram Bot API, розібрана з відповіді
+struct TgErr {
+    int code;              // error_code (або HTTP-статус)
+    int retry_after;       // parameters.retry_after, с (0 — немає)
+    int64_t migrate_to;    // parameters.migrate_to_chat_id (0 — немає)
+    bool bad_html;         // "can't parse entities"
+    bool too_long;         // "message is too long"
+    bool chat_not_found;   // "chat not found"
+    char desc[120];        // description
+};
+TgErr tg_parse_error(int http_status, const char *body);
 // Додати форматований текст у кінець рядка (не виходить за size)
 void util_append(char *buf, size_t size, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 

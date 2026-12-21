@@ -4,3 +4,4 @@ sdkconfig
 sdkconfig.old
 *.log
 .vscode/
+test/host/build/
