@@ -1453,9 +1453,9 @@ static void build_help(char *buf, size_t size, bool owner)
 }
 // ---------------------------------------------------------------------------
 // Команда з PIN-кодом (/system): лише власник; бот просить PIN-код у відповідь (force_reply),
-// чекає kPinTtlSec; kPinMaxFails невірних поспіль — блокування kPinLockSec, команди мовчки ігноруються
+// чекає kPinTtlSec; kPinMaxFails невірних поспіль — блокування kPinLockSec, /system мовчки ігнорується
 // ---------------------------------------------------------------------------
-enum PinKind : uint8_t { kPinNone = 0, kPinWebOff, kPinWebOn, kPinSystem };
+enum PinKind : uint8_t { kPinNone = 0, kPinSystem };
 struct PinPending {
     uint8_t kind;
     char chat[cfg::kChatIdMaxLen + 1];
@@ -1463,18 +1463,8 @@ struct PinPending {
 };
 static PinPending s_pend;
 
-static const char *pin_what(uint8_t kind)
-{
-    return kind == kPinSystem ? "Стан пристрою і керування (/System)"
-           : kind == kPinWebOn ? "Увімкнення веб-інтерфейсу"
-                               : "Вимкнення веб-інтерфейсу";
-}
-static const char *pin_fail(uint8_t kind)
-{
-    return kind == kPinSystem ? "Стан пристрою не показано"
-           : kind == kPinWebOn ? "Веб-інтерфейс не увімкнено"
-                               : "Веб-інтерфейс не вимкнено";
-}
+static constexpr const char *kPinWhat = "Стан пристрою і керування (/System)";   // у запиті PIN-коду
+static constexpr const char *kPinFail = "Стан пристрою не показано";              // PIN-код не задано / час вийшов
 
 // Лише цифри (1–15) — так виглядає відповідь з PIN-кодом
 static bool all_digits(const char *t)
@@ -1489,14 +1479,14 @@ static bool all_digits(const char *t)
 }
 
 // Запит PIN-коду: force_reply — щоб бот побачив відповідь і в групі з режимом приватності
-static void ask_pin(const char *chat, int64_t reply_to, uint8_t kind)
+static void ask_pin(const char *chat, int64_t reply_to)
 {
-    s_pend.kind = kind;
+    s_pend.kind = kPinSystem;
     util_copy(s_pend.chat, sizeof(s_pend.chat), chat);
     s_pend.expires_us = esp_timer_get_time() + static_cast<int64_t>(cfg::kPinTtlSec) * 1000000;
     char text[256];
     snprintf(text, sizeof(text), "🔐 %s\n\nВведіть PIN-код у відповідь на це повідомлення (протягом %u хв).",
-             pin_what(kind), (unsigned)(cfg::kPinTtlSec / 60));
+             kPinWhat, (unsigned)(cfg::kPinTtlSec / 60));
     cJSON *root = cJSON_CreateObject();
     if (!root) {
         return;
@@ -1520,7 +1510,7 @@ static void ask_pin(const char *chat, int64_t reply_to, uint8_t kind)
     cJSON_Delete(root);
     int st = ok ? http_call("sendMessage", s_tx) : 400;
     s_last_sent_ms[chat_slot(chat)] = mono_ms();
-    ESP_LOGI(TAG, "Запит PIN-коду (%s) -> HTTP %d", pin_what(kind), st);
+    ESP_LOGI(TAG, "Запит PIN-коду (%s) -> HTTP %d", kPinWhat, st);
 }
 
 static void delete_message(const char *chat, int64_t msg_id)
@@ -1554,12 +1544,13 @@ void telegram_web_state_changed()
     }
 }
 
-static void web_apply(uint8_t kind, char *buf, size_t size)
+// Кнопки «Вимкнути / Увімкнути веб-інтерфейс» під /System
+static void web_apply(bool on, char *buf, size_t size)
 {
-    const bool on = kind == kPinWebOn;
     const bool was = web_server_enabled();
     if (!web_server_set_enabled(on)) {
-        snprintf(buf, size, "⚠️ %s, причина: не вдалося %s HTTP-сервер.", pin_fail(kind), on ? "запустити" : "зупинити");
+        snprintf(buf, size, "⚠️ Веб-інтерфейс не %s, причина: не вдалося %s HTTP-сервер.", on ? "увімкнено" : "вимкнено",
+                 on ? "запустити" : "зупинити");
         return;
     }
     s_panel_refresh = true;   // кнопка в панелі /system — за новим станом
@@ -1657,7 +1648,7 @@ static void handle_pin(const char *chat, const char *pin, int64_t msg_id)
     const PinPending p = s_pend;
     if (esp_timer_get_time() > p.expires_us) {
         s_pend.kind = kPinNone;
-        snprintf(buf, sizeof(buf), "⌛ %s, причина: час на введення PIN-коду вийшов. Повторіть команду.", pin_fail(p.kind));
+        snprintf(buf, sizeof(buf), "⌛ %s, причина: час на введення PIN-коду вийшов. Повторіть команду.", kPinFail);
         send_text(chat, buf);
         return;
     }
@@ -1675,30 +1666,26 @@ static void handle_pin(const char *chat, const char *pin, int64_t msg_id)
         if (just_locked) {
             snprintf(buf, sizeof(buf),
                      "🔒 <b>Захист адмін-команд</b>\n\n%d невірні PIN-коди поспіль (%s). Команду /system "
-                     "заблоковано на %u хв — бот на них не відповідатиме.\n\n"
+                     "заблоковано на %u хв — бот на неї не відповідатиме.\n\n"
                      "Якщо це були не ви — змініть PIN-код у веб-інтерфейсі (вкладка «Безпека»).",
-                     cfg::kPinMaxFails, pin_what(p.kind), (unsigned)(cfg::kPinLockSec / 60));
+                     cfg::kPinMaxFails, kPinWhat, (unsigned)(cfg::kPinLockSec / 60));
             telegram_send(buf, kTgAll);
         }
         return;   // під час блокування — мовчки
     }
-    if (p.kind == kPinSystem) {
-        char *big = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
-        if (!big) {
-            return;
-        }
-        admin_session_start(chat);
-        build_system(big, cfg::kTgMsgSize);
-        int st = send_text(chat, big, kKbSystem);
-        if (st == 200) {
-            remember_panel(chat, sent_message_id());
-        }
-        ESP_LOGI(TAG, "/system після PIN-коду -> HTTP %d", st);
-        free(big);
+    // PIN-код запитується лише для /system: стан пристрою й адмін-кнопки (сесія kAdminSessionSec)
+    char *big = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
+    if (!big) {
         return;
     }
-    web_apply(p.kind, buf, sizeof(buf));
-    send_text(chat, buf);
+    admin_session_start(chat);
+    build_system(big, cfg::kTgMsgSize);
+    int st = send_text(chat, big, kKbSystem);
+    if (st == 200) {
+        remember_panel(chat, sent_message_id());
+    }
+    ESP_LOGI(TAG, "/system після PIN-коду -> HTTP %d", st);
+    free(big);
 }
 
 // ---------------------------------------------------------------------------
@@ -1754,9 +1741,9 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
         } else if (!auth_has_pin()) {
             snprintf(buf, size,
                      "❌ %s, причина: PIN-код не задано.\n\nЗадайте його у веб-інтерфейсі: вкладка «Безпека» → «PIN-код для Telegram».",
-                     pin_fail(kPinSystem));
+                     kPinFail);
         } else {
-            ask_pin(c.chat, c.msg_id, kPinSystem);
+            ask_pin(c.chat, c.msg_id);
         }
         return kKbNone;
     case kActFwStatus:
@@ -1810,7 +1797,7 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
     }
     case kActWebOffNow:
     case kActWebOnNow:
-        web_apply(act == kActWebOnNow ? kPinWebOn : kPinWebOff, buf, size);
+        web_apply(act == kActWebOnNow, buf, size);
         return kKbNone;
     case kActResetFwAsk:
         snprintf(buf, size,
