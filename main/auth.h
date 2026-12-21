@@ -17,7 +17,7 @@ esp_err_t auth_set_password(const char *password);
 AuthResult auth_check_password(const char *password, uint32_t *lock_left_s, bool *just_locked = nullptr);
 esp_err_t auth_clear_password();   // також видаляє всі сесії
 
-// PIN-код для команд /weboff і /webon (4–8 цифр; у NVS — PBKDF2-хеш із сіллю, як пароль)
+// PIN-код для команди /system у Telegram (4–8 цифр; у NVS — PBKDF2-хеш із сіллю, як пароль)
 bool auth_has_pin();
 esp_err_t auth_set_pin(const char *pin);   // ESP_ERR_INVALID_ARG — не 4–8 цифр
 esp_err_t auth_clear_pin();

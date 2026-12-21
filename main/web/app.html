@@ -962,7 +962,7 @@ $('pinf').onsubmit=async e=>{e.preventDefault();
  if(a!==b){msg('pinm','PIN-коди не збігаються',false);return;}
  try{const j=await api('/api/pin',{pin:a});$('pinf').reset();msg('pinm',j.ok?'PIN-код збережено ✅':j.error,j.ok);loadPin();}catch(x){}};
 $('pinrst').onclick=async()=>{
- const pw=await askPw('Скинути PIN-код?\nКоманди /weboff і /webon у Telegram не працюватимуть, доки не задасте новий.','pinm');
+ const pw=await askPw('Скинути PIN-код?\nКоманда /system у Telegram не працюватиме, доки не задасте новий.','pinm');
  if(pw===null)return;
  try{const j=await api('/api/pin/reset',{password:pw});msg('pinm',j.ok?'PIN-код скинуто':j.error,j.ok);loadPin();}catch(x){}};
 $('logout').onclick=async()=>{try{await api('/api/logout',{});}catch(x){}location.href='/';};

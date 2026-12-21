@@ -44,7 +44,7 @@ void fortios_check_lines(char *buf, size_t size);              // стан пе�
 void fortios_filter_text(char *buf, size_t size);              // кнопка «Firmware фільтр» під /System
 void fortios_fct_plat_text(char *buf, size_t size);            // "Windows, macOS, Linux, EMS" — вибрані платформи
 int64_t fortios_ps_next_sec();                                 // до наступної перевірки PSIRT, с (-1 — невідомо)
-void fortios_latest_text(int grp, char *buf, size_t size);     // для /fortios, /fortiswitchos, /forticlient, /fortiauthenticator, /fortimanager, /fortinac, /fortiweb, /fortianalyzer, /fortisiem, /fortipam, /fortisoar
+void fortios_latest_text(int grp, char *buf, size_t size);     // для кнопок продуктів під /Firmware
 bool fortios_json(char *buf, size_t size);                     // для веб-інтерфейсу
 
 // Вибрані платформи FortiClient (біти kFctPlat…) — для релізів і вразливостей
