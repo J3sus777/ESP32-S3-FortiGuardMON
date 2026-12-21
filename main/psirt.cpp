@@ -1204,24 +1204,66 @@ static void csaf_fail_clear(uint32_t h)
     }
 }
 
-// Зведення «Ще нові вразливості (N)» (idx — номери в items, cvss — рівень кожного). Повертає, скільки оголошень
-// поставлено в чергу; решта лишається невідомою — наступна перевірка
+// Зведення «Ще нові вразливості (N)» (idx — номери в items, cvss — рівень кожного): кожне оголошення — у тексті;
+// не вміщується в ліміт Telegram (kTgVisibleMax, kTgMsgSize) — частинами «… · частина k», refs кожної частини — лише
+// її оголошення. Повертає, скільки оголошень поставлено в чергу; решта лишається невідомою — наступна перевірка
+static void overflow_line(const PsItem &it, int cvss, char *line, size_t size)
+{
+    char t[220];
+    util_html_escape(t, sizeof(t), it.title);
+    snprintf(line, size, "• %s <a href=\"%s\">%s</a> — %s\n", sev_emoji(cvss), it.link, it.id, t);
+}
+
+static void overflow_header(int n, int part, int parts, char *buf, size_t size)
+{
+    if (parts > 1) {
+        snprintf(buf, size, "🚨 <b>Ще нові вразливості (%d) · частина %d</b>\n\n", n, part);
+    } else {
+        snprintf(buf, size, "🚨 <b>Ще нові вразливості (%d)</b>\n\n", n);
+    }
+}
+
 static int send_overflow(const PsItem *items, const int *idx, const int16_t *cvss, int n, char *text)
 {
-    uint32_t refs[cfg::kPsirtMaxItems];
-    int nr = 0;
-    snprintf(text, cfg::kTgMsgSize, "🚨 <b>Ще нові вразливості (%d)</b>\n\n", n);
+    char line[480];
+    char head[128];
+    // Межі частин: заголовок — з найдовшим «частина NN»
+    overflow_header(n, 99, 99, head, sizeof(head));
+    const size_t max_vis = cfg::kTgVisibleMax - util_tg_visible_len(head);
+    const size_t max_bytes = cfg::kTgMsgSize - 1 - strlen(head);
+    int starts[cfg::kPsirtMaxItems + 1];
+    int parts = 0;
+    size_t vis = 0, bytes = 0;
     for (int k = 0; k < n; k++) {
-        const PsItem &it = items[idx[k]];
-        char t[220];
-        util_html_escape(t, sizeof(t), it.title);
-        const size_t before = strlen(text);
-        util_append(text, cfg::kTgMsgSize, "• %s <a href=\"%s\">%s</a> — %s\n", sev_emoji(cvss[k]), it.link, it.id, t);
-        if (strlen(text) != before) {
-            refs[nr++] = it.hash;
+        overflow_line(items[idx[k]], cvss[k], line, sizeof(line));
+        const size_t lv = util_tg_visible_len(line);
+        const size_t lb = strlen(line);
+        if (!parts || vis + lv > max_vis || bytes + lb > max_bytes) {
+            starts[parts++] = k;
+            vis = 0;
+            bytes = 0;
         }
+        vis += lv;
+        bytes += lb;
     }
-    return ps_enqueue(text, refs, nr) ? nr : 0;
+    starts[parts] = n;
+    int queued = 0;
+    uint32_t refs[cfg::kPsirtMaxItems];
+    for (int p = 0; p < parts; p++) {
+        overflow_header(n, p + 1, parts, text, cfg::kTgMsgSize);
+        int nr = 0;
+        for (int k = starts[p]; k < starts[p + 1]; k++) {
+            overflow_line(items[idx[k]], cvss[k], line, sizeof(line));
+            util_append(text, cfg::kTgMsgSize, "%s", line);
+            refs[nr++] = items[idx[k]].hash;
+        }
+        if (!ps_enqueue(text, refs, static_cast<size_t>(nr))) {
+            ESP_LOGW(TAG, "Зведення: частину %d/%d не поставлено в чергу — решту наступного разу", p + 1, parts);
+            break;
+        }
+        queued += nr;
+    }
+    return queued;
 }
 
 int psirt_run(char *summary, size_t size)

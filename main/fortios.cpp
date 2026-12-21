@@ -2250,31 +2250,74 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
     int queued = 0;          // записів, чиї сповіщення поставлено в чергу
     bool queue_full = false;
     if (text && ncl > cfg::kFosMaxNotifyPerCheck) {
-        snprintf(text, cfg::kTgMsgSize, "🆕 <b>Нові релізи %s (%d)</b>\n\n", gname, notify_n);
-        int nr = 0;
-        for (int k = 0; k < notify_n; k++) {
-            const FosItem &it = items[notify_idx[k]];
-            const size_t before = strlen(text);
+        // Зведення: кожен запис — у тексті; не вміщується в ліміт Telegram — частинами «… · частина k» (refs частини —
+        // лише її записи), посилання завантаження й продукту — наприкінці останньої частини
+        char line[kTitleLen * 2 + 200];
+        char head[160];
+        static char tail[1024];
+        tail[0] = '\0';
+        util_append(tail, sizeof(tail), "\n⬇️ <a href=\"%s\">Завантажити (Fortinet Support)</a>\n", cfg::kFwDownloadUrl);
+        append_group_links(grp, tail, sizeof(tail));
+        auto make_line = [&](const FosItem &it) {
             if (it.fips) {
                 char title[kTitleLen * 2];
                 util_html_escape(title, sizeof(title), it.title);
-                util_append(text, cfg::kTgMsgSize, "• %s\n", title);
+                snprintf(line, sizeof(line), "• %s\n", title);
             } else {
                 char url[160];
                 rn_url(it.prod, it.ver, url, sizeof(url));
-                util_append(text, cfg::kTgMsgSize, "• <b>%s</b>%s%s %s — <a href=\"%s\">Release Notes</a>\n", it.ver,
-                            multi ? " " : "", kPlatforms[it.prod].plat, it.build, url);
+                snprintf(line, sizeof(line), "• <b>%s</b>%s%s %s — <a href=\"%s\">Release Notes</a>\n", it.ver,
+                         multi ? " " : "", kPlatforms[it.prod].plat, it.build, url);
             }
-            if (strlen(text) != before) {
-                refs[nr++] = it.hash;
+        };
+        auto make_head = [&](int part, int parts) {
+            if (parts > 1) {
+                snprintf(head, sizeof(head), "🆕 <b>Нові релізи %s (%d) · частина %d</b>\n\n", gname, notify_n, part);
+            } else {
+                snprintf(head, sizeof(head), "🆕 <b>Нові релізи %s (%d)</b>\n\n", gname, notify_n);
             }
+        };
+        make_head(99, 99);
+        const size_t max_vis = cfg::kTgVisibleMax - util_tg_visible_len(head);
+        const size_t max_bytes = cfg::kTgMsgSize - 1 - strlen(head);
+        static int starts[cfg::kFosMaxItems + 1];
+        int parts = 0;
+        size_t vis = 0, bytes = 0;
+        for (int k = 0; k <= notify_n; k++) {
+            // k == notify_n — хвіст (посилання): завжди в останній частині
+            if (k < notify_n) {
+                make_line(items[notify_idx[k]]);
+            }
+            const char *l = k < notify_n ? line : tail;
+            const size_t lv = util_tg_visible_len(l);
+            const size_t lb = strlen(l);
+            if (!parts || vis + lv > max_vis || bytes + lb > max_bytes) {
+                starts[parts++] = k;
+                vis = 0;
+                bytes = 0;
+            }
+            vis += lv;
+            bytes += lb;
         }
-        util_append(text, cfg::kTgMsgSize, "\n⬇️ <a href=\"%s\">Завантажити (Fortinet Support)</a>\n", cfg::kFwDownloadUrl);
-        append_group_links(grp, text, cfg::kTgMsgSize);
-        if (fos_enqueue(text, refs, nr, kTgOrigFw)) {
-            queued = nr;
-        } else {
-            queue_full = true;
+        starts[parts] = notify_n + 1;
+        for (int p = 0; p < parts && !queue_full; p++) {
+            make_head(p + 1, parts);
+            util_copy(text, cfg::kTgMsgSize, head);
+            int nr = 0;
+            for (int k = starts[p]; k < starts[p + 1]; k++) {
+                if (k == notify_n) {
+                    util_append(text, cfg::kTgMsgSize, "%s", tail);
+                    continue;
+                }
+                make_line(items[notify_idx[k]]);
+                util_append(text, cfg::kTgMsgSize, "%s", line);
+                refs[nr++] = items[notify_idx[k]].hash;
+            }
+            if (fos_enqueue(text, refs, static_cast<size_t>(nr), kTgOrigFw)) {
+                queued += nr;
+            } else {
+                queue_full = true;
+            }
         }
     } else if (text) {
         for (int c = 0; c < ncl && !queue_full; c++) {
