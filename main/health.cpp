@@ -1,10 +1,12 @@
 #include "health.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -20,15 +22,34 @@
 static const char *TAG = "health";
 
 struct SrcDef {
-    const char *name;   // у веб-інтерфейсі й сповіщеннях
-    const char *what;   // що не надходить
-    const char *url;
+    const char *name;     // у веб-інтерфейсі й сповіщеннях
+    const char *what;     // що не надходить
+    const char *url;      // показується у сповіщеннях і підказці
+    const char *test;     // «Перевірка синхронізації»: що завантажити (nullptr — не перевіряється окремо)
+    const char *marker;   // і що порахувати у відповіді (записи)
 };
 static const SrcDef kSrc[kSrcCount] = {
-    {"Прошивки (support.fortinet.com)", "сповіщення про нові прошивки", cfg::kFwFeedUrl},
-    {"Вразливості (FortiGuard PSIRT)", "сповіщення про нові вразливості", cfg::kPsirtFeedUrl},
-    {"Життєвий цикл (Product Lifecycle)", "дати кінця підтримки гілок", cfg::kLifecycleUrl},
+    {"Прошивки (support.fortinet.com)", "сповіщення про нові прошивки", cfg::kFwFeedUrl, cfg::kFwFeedUrl, "<item>"},
+    {"Вразливості (FortiGuard PSIRT)", "сповіщення про нові вразливості", cfg::kPsirtFeedUrl, cfg::kPsirtFeedUrl,
+     "<item>"},
+    {"Життєвий цикл (Product Lifecycle)", "дати кінця підтримки гілок", cfg::kLifecycleUrl, cfg::kLifecycleUrl,
+     "<item>"},
+    {"Документація (docs.fortinet.com)", "версії старіших гілок, дати Release Notes і FortiLink Compatibility",
+     cfg::kDocsBaseUrl, cfg::kFswDocsUrl, "/document/fortiswitch/"},
+    {"Списки вразливостей (fortiguard.fortinet.com)", "звіт вразливостей і списки «Останні 5 …»",
+     "https://fortiguard.fortinet.com/psirt", "https://fortiguard.fortinet.com/psirt?product=FortiOS", "fwb_id_"},
+    {"Подробиці вразливостей (CSAF)", "точні продукти, CVSS і CVE у сповіщеннях про вразливості",
+     "https://filestore.fortinet.com/fortiguard/psirt/", nullptr, nullptr},
 };
+
+// Групи «Перевірки синхронізації» (картки у веб-інтерфейсі)
+static const HealthSrc kGrp0[] = {kSrcFirmware, kSrcLifecycle, kSrcDocs};
+static const HealthSrc kGrp1[] = {kSrcPsirt, kSrcPsirtList, kSrcCsaf};
+static const HealthSrc *grp_list(int grp, int *n)
+{
+    *n = grp == 0 ? static_cast<int>(sizeof(kGrp0) / sizeof(kGrp0[0])) : static_cast<int>(sizeof(kGrp1) / sizeof(kGrp1[0]));
+    return grp == 0 ? kGrp0 : kGrp1;
+}
 
 struct SrcState {          // зберігається в NVS ("health") — тиждень відлічується і після перезапуску
     int64_t last_ok;       // остання вдала спроба (Unix-час; 0 — ще не було)
@@ -36,13 +57,24 @@ struct SrcState {          // зберігається в NVS ("health") — т�
     uint8_t alerted;       // сповіщення про тиждень без даних уже надіслано
 };
 
+// Збої формату (лише в RAM): після перезапуску стан відновиться сам, якщо формат і далі не розпізнається
+struct FmtState {
+    uint8_t n;             // збоїв формату без перерви в kHealthFmtResetSec
+    bool alerted;
+    int64_t since;         // перший збій серії
+    int64_t last;          // останній збій
+    char err[96];
+};
+
 static SemaphoreHandle_t s_mtx;
 static SrcState s_st[kSrcCount];
+static FmtState s_fmt[kSrcCount];
 static char s_err[kSrcCount][96];   // остання помилка (лише в RAM)
 static bool s_tried[kSrcCount];     // була спроба після запуску
 static char s_mem_why[200];         // з чим проблеми з пам'яттю ("" — у нормі)
 static int64_t s_mem_bad_ms = 0;    // відколи проблема (0 — немає)
 static bool s_mem_alerted = false;
+static char s_wd_note[96];          // причина перезапуску наглядом за задачами
 
 struct Guard {
     Guard() { xSemaphoreTake(s_mtx, portMAX_DELAY); }
@@ -54,16 +86,57 @@ static void save()
     storage_set_blob("health", s_st, sizeof(s_st));
 }
 
+// Під s_mtx: джерело з проблемою (немає даних або сповіщено про зміну формату)
+static bool src_bad(int i) { return s_st[i].fail_since != 0 || s_fmt[i].alerted; }
+static int64_t src_since(int i) { return s_st[i].fail_since ? s_st[i].fail_since : s_fmt[i].since; }
+static const char *src_err(int i) { return s_fmt[i].alerted ? s_fmt[i].err : s_err[i]; }
+
 void health_init()
 {
     s_mtx = xSemaphoreCreateMutex();
+    memset(s_st, 0, sizeof(s_st));
     size_t len = sizeof(s_st);
-    if (storage_get_blob("health", s_st, &len) != ESP_OK || len != sizeof(s_st)) {
+    // Старіші прошивки зберігали менше джерел — їхній стан лишається, нові починають з нуля
+    if (storage_get_blob("health", s_st, &len) != ESP_OK || len > sizeof(s_st) || len % sizeof(SrcState) != 0) {
         memset(s_st, 0, sizeof(s_st));
+    }
+    if (storage_get_str("wd_task", s_wd_note, sizeof(s_wd_note)) == ESP_OK && s_wd_note[0]) {
+        storage_erase("wd_task");
+        ESP_LOGW(TAG, "Попередній перезапуск — нагляд за задачами: %s", s_wd_note);
     }
 }
 
-void health_report(HealthSrc src, bool ok, const char *err)
+static void fmt_report(HealthSrc src, const char *err, int64_t now, char *text, size_t tsize)
+{
+    FmtState &f = s_fmt[src];
+    if (f.n && now - f.last >= cfg::kHealthFmtResetSec) {
+        f.n = 0;   // попередня серія давно минула
+    }
+    if (!f.n) {
+        f.since = now;
+    }
+    if (f.n < 255) {
+        f.n++;
+    }
+    f.last = now;
+    util_copy(f.err, sizeof(f.err), err && err[0] ? err : "вміст не розпізнано");
+    ESP_LOGW(TAG, "%s: вміст не розпізнано (%u поспіль): %s", kSrc[src].name, (unsigned)f.n, f.err);
+    if (f.alerted || f.n < cfg::kHealthFmtAlertCount) {
+        return;
+    }
+    f.alerted = true;
+    char e[200];
+    util_html_escape(e, sizeof(e), f.err);
+    snprintf(text, tsize,
+             "⚠️ <b>%s: схоже, змінився формат даних</b>\n"
+             "Джерело: <b>%s</b>\n%s\n\n"
+             "Сторінка завантажується (HTTP 200), але плата не може її розібрати: %s\n\n"
+             "Поки це так, %s можуть не надходити або бути неповними. Мережа тут ні до чого — "
+             "потрібне оновлення прошивки.",
+             cfg::kDeviceName, kSrc[src].name, kSrc[src].url, e, kSrc[src].what);
+}
+
+void health_report(HealthSrc src, bool ok, const char *err, bool fmt)
 {
     if (src < 0 || src >= kSrcCount) {
         return;
@@ -72,15 +145,25 @@ void health_report(HealthSrc src, bool ok, const char *err)
     if (now <= 0) {
         return;
     }
-    char text[700] = "";
+    char text[800] = "";
     {
         Guard g;
         SrcState &s = s_st[src];
         s_tried[src] = true;
         if (ok) {
             s_err[src][0] = '\0';
+            FmtState &f = s_fmt[src];
+            // Серію збоїв формату завершує лише kHealthFmtResetSec без них: одна вдала сторінка з кількох
+            // (у джерела їх може бути багато) ще не означає, що решта розбирається
+            if (f.n && now - f.last >= cfg::kHealthFmtResetSec) {
+                if (f.alerted) {
+                    snprintf(text, sizeof(text), "✅ <b>%s: формат даних знову розпізнається</b>\n%s — дані розбираються.",
+                             cfg::kDeviceName, kSrc[src].name);
+                }
+                memset(&f, 0, sizeof(f));
+            }
             const bool was_failing = s.fail_since != 0;
-            if (s.alerted) {
+            if (s.alerted && !text[0]) {
                 char dur[48];
                 util_fmt_duration(now - s.fail_since, dur, sizeof(dur));
                 snprintf(text, sizeof(text),
@@ -99,6 +182,9 @@ void health_report(HealthSrc src, bool ok, const char *err)
                 s_saved_ok[src] = now;
                 save();
             }
+        } else if (fmt) {
+            // Відповідь є, отже мережа в порядку: last_ok не чіпаємо, тижневий відлік не запускаємо
+            fmt_report(src, err, now, text, sizeof(text));
         } else {
             util_copy(s_err[src], sizeof(s_err[src]), err && err[0] ? err : "невідома помилка");
             if (!s.fail_since) {
@@ -125,8 +211,7 @@ void health_report(HealthSrc src, bool ok, const char *err)
         }
     }
     if (text[0]) {
-        ESP_LOGW(TAG, "%s", ok ? "Джерело даних відновилося — сповіщення надіслано"
-                               : "Джерело даних недоступне тиждень — сповіщення надіслано");
+        ESP_LOGW(TAG, "Сповіщення про стан джерела «%s» надіслано", kSrc[src].name);
         telegram_send(text, kTgAll);
     }
 }
@@ -199,7 +284,7 @@ void health_json(char *buf, size_t size)
     snprintf(buf, size, "{\"src\":[");
     for (int i = 0; i < kSrcCount; i++) {
         const SrcState &s = s_st[i];
-        const bool ok = s.fail_since == 0;
+        const bool ok = !src_bad(i);
         all_ok = all_ok && ok;
         char last[24] = "";
         char since[24] = "";
@@ -207,15 +292,16 @@ void health_json(char *buf, size_t size)
         if (s.last_ok) {
             util_fmt_datetime(s.last_ok, last, sizeof(last));
         }
-        if (s.fail_since) {
-            util_fmt_datetime(s.fail_since, since, sizeof(since));
+        if (!ok) {
+            util_fmt_datetime(src_since(i), since, sizeof(since));
         }
-        util_json_escape(e, sizeof(e), s_err[i]);
+        util_json_escape(e, sizeof(e), src_err(i));
         util_append(buf, size,
                     "%s{\"n\":\"%s\",\"url\":\"%s\",\"ok\":%s,\"tried\":%s,\"last_ok\":\"%s\",\"since\":\"%s\","
-                    "\"err\":\"%s\",\"alerted\":%s}",
+                    "\"err\":\"%s\",\"alerted\":%s,\"fmt\":%s}",
                     i ? "," : "", kSrc[i].name, kSrc[i].url, ok ? "true" : "false", s_tried[i] ? "true" : "false",
-                    last, since, e, s.alerted ? "true" : "false");
+                    last, since, e, (s.alerted || s_fmt[i].alerted) ? "true" : "false",
+                    s_fmt[i].alerted ? "true" : "false");
     }
     char we[sizeof(why) * 2];
     util_json_escape(we, sizeof(we), why);
@@ -236,7 +322,7 @@ void health_rss_text(char *buf, size_t size)
     Guard g;
     bool all_ok = true;
     for (int i = 0; i < kSrcCount; i++) {
-        all_ok = all_ok && s_st[i].fail_since == 0;
+        all_ok = all_ok && !src_bad(i);
     }
     if (all_ok) {
         util_copy(buf, size, "В нормі");
@@ -245,12 +331,12 @@ void health_rss_text(char *buf, size_t size)
     util_copy(buf, size, "Спостерігаються проблеми з отриманням даних: ");
     bool first = true;
     for (int i = 0; i < kSrcCount; i++) {
-        if (s_st[i].fail_since == 0) {
+        if (!src_bad(i)) {
             continue;
         }
         char e[200] = "";
-        if (s_err[i][0]) {
-            util_html_escape(e, sizeof(e), s_err[i]);
+        if (src_err(i)[0]) {
+            util_html_escape(e, sizeof(e), src_err(i));
         }
         util_append(buf, size, "%s%s%s%s%s", first ? "" : "; ", kSrc[i].name, e[0] ? " (" : "", e, e[0] ? ")" : "");
         first = false;
@@ -265,7 +351,7 @@ void health_summary_text(char *buf, size_t size)
     bool src_ok = true;
     bool any = false;
     for (int i = 0; i < kSrcCount; i++) {
-        src_ok = src_ok && s_st[i].fail_since == 0;
+        src_ok = src_ok && !src_bad(i);
         any = any || s_tried[i] || s_st[i].last_ok || s_st[i].fail_since;
     }
     buf[0] = '\0';
@@ -277,7 +363,7 @@ void health_summary_text(char *buf, size_t size)
     } else {
         util_append(buf, size, "⚠️ <b>Спостерігаються проблеми</b>\n");
         if (!src_ok) {
-            util_append(buf, size, "Плата не може отримати дані з одного або кількох джерел.\n");
+            util_append(buf, size, "Плата не може отримати або розібрати дані з одного або кількох джерел.\n");
         }
         if (why[0]) {
             char we[sizeof(why) * 2];
@@ -291,16 +377,18 @@ void health_summary_text(char *buf, size_t size)
         if (s.last_ok) {
             util_fmt_datetime(s.last_ok, last, sizeof(last));
         }
-        if (s.fail_since == 0) {
-            util_append(buf, size, "%s\n%s%s\n", kSrc[i].name, last[0] ? "✅ отримано " : "—", last);
+        if (!src_bad(i)) {
+            // Один рядок на джерело: джерел шість, а /system має вміститися в ліміт Telegram
+            util_append(buf, size, "%s %s%s%s\n", last[0] ? "✅" : "⏳", kSrc[i].name, last[0] ? " · " : "", last);
         } else {
             char since[24];
             char e[200] = "";
-            util_fmt_datetime(s.fail_since, since, sizeof(since));
-            if (s_err[i][0]) {
-                util_html_escape(e, sizeof(e), s_err[i]);
+            util_fmt_datetime(src_since(i), since, sizeof(since));
+            if (src_err(i)[0]) {
+                util_html_escape(e, sizeof(e), src_err(i));
             }
-            util_append(buf, size, "%s\n❌ збій з %s%s%s%s%s\n", kSrc[i].name, since, e[0] ? " · " : "", e,
+            util_append(buf, size, "%s\n❌ %s з %s%s%s%s%s\n", kSrc[i].name,
+                        s_fmt[i].alerted ? "формат не розпізнається" : "збій", since, e[0] ? " · " : "", e,
                         last[0] ? " · востаннє отримано " : "", last);
         }
     }
@@ -314,36 +402,40 @@ void health_summary_text(char *buf, size_t size)
 // Перевірка синхронізації (кнопка у веб-інтерфейсі)
 // ---------------------------------------------------------------------------
 static volatile int s_test_state[2];
-static char s_test_text[2][400];
+static char s_test_text[2][600];
 
 struct Count {
+    const char *marker;
+    size_t mlen;
     size_t bytes;
     int items;
-    char tail[8];   // кінець попереднього шматка — щоб не пропустити "<item>" на межі
+    char tail[32];   // кінець попереднього шматка (mlen - 1 байтів) — щоб не пропустити маркер на межі
 };
 
 static bool count_chunk(const char *d, size_t n, void *ctx)
 {
     Count *c = static_cast<Count *>(ctx);
     c->bytes += n;
-    char join[16 + 1];
-    // межа шматків: хвіст попереднього + початок поточного
-    size_t tl = strlen(c->tail);
-    size_t hn = n < 7 ? n : 7;
-    memcpy(join, c->tail, tl);
-    memcpy(join + tl, d, hn);
-    join[tl + hn] = '\0';
-    for (const char *p = join; (p = strstr(p, "<item>")) != nullptr; p++) {
-        if (p < join + tl && p + 6 > join + tl) {
-            c->items++;   // лише ті, що перетинають межу
+    const size_t tl = strlen(c->tail);
+    // Маркер, що перетинає межу шматків: хвіст попереднього + початок поточного
+    if (tl) {
+        char join[64];
+        const size_t hn = n < c->mlen - 1 ? n : c->mlen - 1;
+        memcpy(join, c->tail, tl);
+        memcpy(join + tl, d, hn);
+        join[tl + hn] = '\0';
+        for (const char *p = join; (p = strstr(p, c->marker)) != nullptr; p++) {
+            if (p < join + tl && p + c->mlen > join + tl) {
+                c->items++;
+            }
         }
     }
-    for (size_t i = 0; i + 6 <= n; i++) {
-        if (d[i] == '<' && !memcmp(d + i, "<item>", 6)) {
+    for (size_t i = 0; i + c->mlen <= n; i++) {
+        if (d[i] == c->marker[0] && !memcmp(d + i, c->marker, c->mlen)) {
             c->items++;
         }
     }
-    size_t k = n < 5 ? n : 5;
+    const size_t k = n < c->mlen - 1 ? n : c->mlen - 1;
     memcpy(c->tail, d + n - k, k);
     c->tail[k] = '\0';
     return true;
@@ -352,9 +444,11 @@ static bool count_chunk(const char *d, size_t n, void *ctx)
 static bool test_url(HealthSrc src, char *out, size_t size)
 {
     Count c = {};
+    c.marker = kSrc[src].marker;
+    c.mlen = strlen(c.marker);
     char err[96] = "";
     const int64_t t0 = esp_timer_get_time();
-    int st = https_get(kSrc[src].url, count_chunk, &c, err, sizeof(err));
+    int st = https_get(kSrc[src].test, count_chunk, &c, err, sizeof(err));
     const unsigned ms = static_cast<unsigned>((esp_timer_get_time() - t0) / 1000);
     const bool ok = st == 200 && c.items > 0;
     if (ok) {
@@ -367,7 +461,7 @@ static bool test_url(HealthSrc src, char *out, size_t size)
     }
     char he[128];
     snprintf(he, sizeof(he), st == 200 ? "у відповіді немає записів" : "HTTP %d %s", st, err);
-    health_report(src, ok, ok ? nullptr : he);
+    health_report(src, ok, ok ? nullptr : he, st == 200);
     return ok;
 }
 
@@ -375,12 +469,13 @@ static void test_task(void *arg)
 {
     const int grp = static_cast<int>(reinterpret_cast<intptr_t>(arg));
     char text[sizeof(s_test_text[0])] = "";
-    bool ok;
-    if (grp == 0) {
-        ok = test_url(kSrcFirmware, text, sizeof(text));
-        ok = test_url(kSrcLifecycle, text, sizeof(text)) && ok;
-    } else {
-        ok = test_url(kSrcPsirt, text, sizeof(text));
+    bool ok = true;
+    int n = 0;
+    const HealthSrc *list = grp_list(grp, &n);
+    for (int i = 0; i < n; i++) {
+        if (kSrc[list[i]].test) {
+            ok = test_url(list[i], text, sizeof(text)) && ok;
+        }
     }
     size_t l = strlen(text);
     if (l && text[l - 1] == '\n') {
@@ -432,29 +527,28 @@ bool health_send_test(int grp)
     if (grp < 0 || grp > 1 || !telegram_configured()) {
         return false;
     }
-    char text[900];
+    char text[1400];
     snprintf(text, sizeof(text), "🧪 <b>Тестове повідомлення · Синхронізація з %s</b>\n\n",
              grp == 0 ? "support.fortinet.com" : "FortiGuard PSIRT");
-    const HealthSrc list0[] = {kSrcFirmware, kSrcLifecycle};
-    const HealthSrc list1[] = {kSrcPsirt};
-    const HealthSrc *list = grp == 0 ? list0 : list1;
-    const int n = grp == 0 ? 2 : 1;
+    int n = 0;
+    const HealthSrc *list = grp_list(grp, &n);
     {
         Guard g;
         for (int i = 0; i < n; i++) {
-            const SrcState &s = s_st[list[i]];
+            const int k = list[i];
+            const SrcState &s = s_st[k];
             char last[24];
             util_fmt_datetime(s.last_ok, last, sizeof(last));
-            if (!s.fail_since) {
-                util_append(text, sizeof(text), "✅ %s — в нормі, отримано %s\n", kSrc[list[i]].name,
-                            s.last_ok ? last : "—");
+            if (!src_bad(k)) {
+                util_append(text, sizeof(text), "✅ %s — в нормі, отримано %s\n", kSrc[k].name, s.last_ok ? last : "—");
             } else {
                 char since[24];
                 char e[200];
-                util_fmt_datetime(s.fail_since, since, sizeof(since));
-                util_html_escape(e, sizeof(e), s_err[list[i]]);
-                util_append(text, sizeof(text), "❌ %s — збій з %s (%s), востаннє отримано %s\n", kSrc[list[i]].name,
-                            since, e[0] ? e : "помилка", s.last_ok ? last : "—");
+                util_fmt_datetime(src_since(k), since, sizeof(since));
+                util_html_escape(e, sizeof(e), src_err(k));
+                util_append(text, sizeof(text), "❌ %s — %s з %s (%s), востаннє отримано %s\n", kSrc[k].name,
+                            s_fmt[k].alerted ? "формат не розпізнається" : "збій", since, e[0] ? e : "помилка",
+                            s.last_ok ? last : "—");
             }
         }
     }
@@ -462,3 +556,55 @@ bool health_send_test(int grp)
                 grp == 0 ? "сповіщення про нові прошивки й Release Notes" : "сповіщення про нові вразливості");
     return telegram_send(text, kTgAll);
 }
+
+// ---------------------------------------------------------------------------
+// Нагляд за задачами
+// ---------------------------------------------------------------------------
+struct TaskDef {
+    const char *name;
+    uint32_t limit_sec;
+};
+static const TaskDef kTask[kTaskCount] = {
+    {"перевірка релізів і вразливостей", cfg::kWdFortiosSec},
+    {"Telegram", cfg::kWdTelegramSec},
+    {"Telegram (отримання команд)", cfg::kWdTelegramSec},
+    {"звіт вразливостей", cfg::kWdJobSec},
+    {"«Останні 5 …» з FortiGuard", cfg::kWdJobSec},
+    {"оновлення прошивки", cfg::kWdJobSec},
+};
+static std::atomic<int64_t> s_beat_ms[kTaskCount];   // 0 — нагляд вимкнено
+
+void health_task_beat(HealthTask t)
+{
+    if (t >= 0 && t < kTaskCount) {
+        const int64_t now = esp_timer_get_time() / 1000;
+        s_beat_ms[t] = now ? now : 1;
+    }
+}
+
+void health_task_done(HealthTask t)
+{
+    if (t >= 0 && t < kTaskCount) {
+        s_beat_ms[t] = 0;
+    }
+}
+
+void health_task_tick()
+{
+    const int64_t now = esp_timer_get_time() / 1000;
+    for (int i = 0; i < kTaskCount; i++) {
+        const int64_t b = s_beat_ms[i];
+        if (!b || now - b < static_cast<int64_t>(kTask[i].limit_sec) * 1000) {
+            continue;
+        }
+        char note[sizeof(s_wd_note)];
+        snprintf(note, sizeof(note), "задача «%s» не відповідала %u хв", kTask[i].name,
+                 (unsigned)((now - b) / 60000));
+        ESP_LOGE(TAG, "Нагляд за задачами: %s — перезапуск", note);
+        storage_set_str("wd_task", note);   // повідомлення про запуск після перезапуску покаже причину
+        vTaskDelay(pdMS_TO_TICKS(500));     // дати логу вийти
+        esp_restart();
+    }
+}
+
+const char *health_watchdog_note() { return s_wd_note; }

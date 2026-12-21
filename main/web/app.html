@@ -601,14 +601,14 @@ async function refresh(){
   set('uptime',s.uptime);set('reset',s.reset);set('fw',s.fw+' (ESP-IDF '+s.idf+')');
   if(s.pw!==hasPw)applyPw(s.pw);
   if(s.tg_test!==lastTest){lastTest=s.tg_test;if(s.tg_test>0)msg('tgm',tgRes[s.tg_test],s.tg_test===2);}
-  health(s.health);
+  health(s.health,s);
   loadFos(false);
   if(!$('wf').classList.contains('hidden'))loadWifi();
  }catch(e){}
 }
 
 // ---------- Стан джерел даних ----------
-function health(h){
+function health(h,s){
  if(!h)return;
  const st=(id,ok,txt,tip)=>{const e=$(id);e.textContent=ok?'В нормі':'Спостерігаються проблеми з '+txt;e.className=ok?'':'bad';e.title=tip||'';};
  const bad=h.src.filter(x=>!x.ok);
@@ -620,15 +620,22 @@ function health(h){
   set('hsub','Перевірка почнеться після підключення до мережі та синхронізації часу');}
  else if(h.ok){big.textContent='✅ Проблем не виявлено';big.className='big ok';set('hsub','Дані з Fortinet надходять, пам\'ять у нормі');}
  else{big.textContent='⚠️ Спостерігаються проблеми';big.className='big bad';
-  set('hsub',[bad.length?'Плата не може отримати дані з одного або кількох джерел (якщо збій триває тиждень — надійде сповіщення в Telegram).':'',
+  set('hsub',[bad.some(x=>!x.fmt)?'Плата не може отримати дані з одного або кількох джерел (якщо збій триває тиждень — надійде сповіщення в Telegram).':'',
+   bad.some(x=>x.fmt)?'Схоже, Fortinet змінив формат сторінки: дані надходять, але не розбираються — потрібне оновлення прошивки.':'',
    m.ok?'':'Проблеми з '+m.why+' (якщо триває 5 хв — надійде сповіщення в Telegram).'].filter(x=>x).join(' '));}
  const box=$('hsrc');box.innerHTML='';
  h.src.forEach(x=>{const r=document.createElement('div');r.className='row';
   const a=document.createElement('span');a.textContent=x.n;a.style.flexShrink='0';
   const b=document.createElement('span');
   if(x.ok){b.className='ok';b.textContent=x.last_ok?('✅ отримано '+x.last_ok):'—';}
-  else{b.className='bad';b.textContent='❌ збій з '+x.since+(x.err?' · '+x.err:'')+(x.last_ok?' · востаннє отримано '+x.last_ok:'');}
+  else{b.className='bad';b.textContent='❌ '+(x.fmt?'формат не розпізнається':'збій')+' з '+x.since+(x.err?' · '+x.err:'')+(x.last_ok?' · востаннє отримано '+x.last_ok:'');}
   b.title=x.url;r.append(a,b);box.appendChild(r);});
+ // Актуальність прошивки (той самий рядок, що в /system у Telegram)
+ if(s&&s.fwst){const r=document.createElement('div');r.className='row';
+  const a=document.createElement('span');a.textContent='Прошивка плати'+(s.fw?' '+s.fw:'');a.style.flexShrink='0';
+  const b=document.createElement('span');b.textContent=s.fwst;
+  b.className=s.fwst.startsWith('✅')?'ok':(s.fwst.startsWith('⚠')?'bad':'');
+  r.append(a,b);box.appendChild(r);}
 }
 
 // ---------- FortiOS ----------

@@ -415,7 +415,7 @@ static int fetch_feed(PsItem *items, size_t max, char *err, size_t err_size)
     if (!strstr(data, "<rss") || !strstr(data, "<item>")) {
         snprintf(err, err_size, "відповідь не схожа на RSS (%u Б)", (unsigned)len);
         free(data);
-        return -1;
+        return -2;   // формат
     }
     char date[48];
     size_t n = 0;
@@ -454,7 +454,7 @@ static int fetch_feed(PsItem *items, size_t max, char *err, size_t err_size)
     ESP_LOGI(TAG, "Стрічка PSIRT: %u оголошень", (unsigned)n);
     if (!n) {
         snprintf(err, err_size, "у стрічці немає оголошень");
-        return -1;
+        return -2;   // формат
     }
     return static_cast<int>(n);
 }
@@ -673,12 +673,19 @@ static bool first_branch(const char *s, int *maj, int *min)
     return false;
 }
 
-static void parse_csaf(const char *json, Advisory *a)
+// false — це не CSAF (не JSON або немає product_tree / vulnerabilities): змінився формат
+static bool parse_csaf(const char *json, Advisory *a)
 {
     cJSON *root = cJSON_Parse(json);
     if (!root) {
         ESP_LOGW(TAG, "CSAF не розібрано");
-        return;
+        return false;
+    }
+    if (!cJSON_IsObject(cJSON_GetObjectItem(root, "product_tree")) ||
+        !cJSON_IsArray(cJSON_GetObjectItem(root, "vulnerabilities"))) {
+        ESP_LOGW(TAG, "CSAF без product_tree або vulnerabilities");
+        cJSON_Delete(root);
+        return false;
     }
     a->mask = tree_mask(cJSON_GetObjectItem(root, "product_tree"), &a->fc_plat);
     bool any_branch[kPsCount] = {};
@@ -801,7 +808,11 @@ static void parse_csaf(const char *json, Advisory *a)
         a->branch_ok[p] = !any_branch[p] || branch_ok[p];
     }
     cJSON_Delete(root);
+    return true;
 }
+
+// Коли востаннє завантажували CSAF (esp_timer, мс; 0 — після запуску ще ні) — для перевірки джерела, див. psirt_run
+static int64_t s_csaf_ms = 0;
 
 // 1 — розібрано, 0 — CSAF недоступний (рішення за текстом стрічки)
 static int analyze(const PsItem &it, Advisory *a)
@@ -811,12 +822,34 @@ static int analyze(const PsItem &it, Advisory *a)
     for (bool &b : a->branch_ok) {
         b = true;
     }
+    health_task_beat(kTaskFortios);   // кожне оголошення — окреме завантаження; перший запуск переглядає десятки
     if (it.csaf[0]) {
-        char err[96];
+        s_csaf_ms = esp_timer_get_time() / 1000;
+        char err[96] = "";
         size_t len = 0;
         char *json = download(it.csaf, cfg::kPsirtCsafMaxBytes, &len, err, sizeof(err));
+        if (!json) {
+            char he[128];
+            snprintf(he, sizeof(he), "%s: %s", it.id, err[0] ? err : "не завантажено");
+            health_report(kSrcCsaf, false, he);
+        }
+        if (json && !parse_csaf(json, a)) {
+            // Раніше таке оголошення мовчки вважалося «не про наші продукти»; тепер — як недоступний CSAF:
+            // повтор під час наступних перевірок, далі рішення за текстом стрічки
+            free(json);
+            json = nullptr;
+            char he[128];
+            snprintf(he, sizeof(he), "%s: вміст не схожий на CSAF (%u Б)", it.id, (unsigned)len);
+            health_report(kSrcCsaf, false, he, true);
+            memset(a, 0, sizeof(*a));
+            a->cvss10 = -1;
+            for (bool &b : a->branch_ok) {
+                b = true;
+            }
+            snprintf(err, sizeof(err), "вміст не схожий на CSAF");
+        }
         if (json) {
-            parse_csaf(json, a);
+            health_report(kSrcCsaf, true, nullptr);
             free(json);
             ESP_LOGI(TAG, "%s: FortiOS %s, FortiSwitch %s, FortiClient %s (0x%x), FortiAuthenticator %s, FortiManager %s, FortiNAC-F %s, "
                      "FortiWeb %s, FortiAnalyzer %s, FortiSIEM %s, FortiPAM %s, FortiSOAR %s, CVSS %d, %s",
@@ -956,6 +989,7 @@ struct ListScan {
     Recent *out;     // куди складати рядки (own — для «останніх», або зовнішній масив звіту)
     int max;
     int n;
+    bool none;       // сторінка каже «No results» — порожній список, а не змінений формат
     Recent own[cfg::kPsirtRecentMax];
 };
 
@@ -1072,7 +1106,10 @@ static bool list_chunk(const char *d, size_t n, void *ctx)
         for (;;) {
             char *m1 = strstr(s->buf, "fwb_id_");
             if (!m1) {
-                size_t keep = s->len < 8 ? s->len : 8;
+                if (!s->none && strstr(s->buf, "No results")) {
+                    s->none = true;
+                }
+                size_t keep = s->len < 16 ? s->len : 16;   // маркер на межі шматків: "fwb_id_", "No results"
                 memmove(s->buf, s->buf + s->len - keep, keep);
                 s->len = keep;
                 s->buf[s->len] = '\0';
@@ -1097,6 +1134,22 @@ static bool list_chunk(const char *d, size_t n, void *ctx)
         }
     }
     return true;
+}
+
+// Стан джерела «Списки вразливостей» після завантаження сторінки (рядки вже розібрано, разом з останнім).
+// 200 без жодного рядка і без «No results» — сторінка вже не така, якою її вміє читати прошивка
+static void list_health(const char *what, int st, const char *err, const ListScan *s)
+{
+    char he[160];
+    if (st == 200 && (s->n > 0 || s->none)) {
+        health_report(kSrcPsirtList, true, nullptr);
+    } else if (st == 200) {
+        snprintf(he, sizeof(he), "%s: на сторінці немає ні рядків, ні «No results»", what);
+        health_report(kSrcPsirtList, false, he, true);
+    } else {
+        snprintf(he, sizeof(he), "%s: HTTP %d %s", what, st, err ? err : "");
+        health_report(kSrcPsirtList, false, he);
+    }
 }
 
 // Назви продуктів у списку fortiguard.fortinet.com/psirt?product=… (FortiClient — за платформами)
@@ -1149,6 +1202,7 @@ static void fill_recent_from_list()
             if (st == 200 && s->len && s->n < s->max) {
                 list_row(s, s->buf);   // останній рядок сторінки
             }
+            list_health(kListName[p][k], st, err, s);
             if (st != 200 && !s->n) {
                 ESP_LOGW(TAG, "Список PSIRT %s: HTTP %d %s", kListName[p][k], st, err);
                 s_list_ms[p] = 0;   // повторити під час наступної перевірки
@@ -1294,7 +1348,7 @@ int psirt_run(char *summary, size_t size)
     if (!items || !adv || !text) {
         snprintf(err, sizeof(err), "мало пам'яті");
     } else {
-        health_report(kSrcPsirt, n >= 0, err);
+        health_report(kSrcPsirt, n >= 0, err, n == -2);
     }
     int64_t now = time_now();
     {
@@ -1317,7 +1371,19 @@ int psirt_run(char *summary, size_t size)
         return -1;
     }
 
-    // «Останні» оголошення для продуктів, яких ще не заповнено (перший запуск або новий продукт) —
+    // CSAF завантажується лише для нових оголошень — їх буває кілька на тиждень, і стан джерела довго лишався б
+    // невідомим («⏳»). Тож раз на добу (і після запуску) — пробне завантаження CSAF найновішого оголошення
+    if (!s_csaf_ms || esp_timer_get_time() / 1000 - s_csaf_ms >= 24LL * 3600 * 1000) {
+        for (int i = 0; i < n; i++) {
+            if (items[i].csaf[0]) {
+                ESP_LOGI(TAG, "Перевірка джерела CSAF: %s", items[i].id);
+                analyze(items[i], adv);
+                break;
+            }
+        }
+    }
+
+    // «Останні» оголошення для продуктів, яких ще не заповнено) (перший запуск або новий продукт) —
     // з найновіших оголошень, без сповіщень
     uint16_t need = 0;
     {
@@ -1823,14 +1889,19 @@ static int rep_collect(int p, uint8_t plat, const char *ver, ListScan *s, Recent
                     break;
                 }
             }
+            health_task_beat(kTaskReport);
             if (st != 200) {
                 ESP_LOGW(TAG, "Звіт: %s %s, сторінка %d: HTTP %d %s", kListName[p][k], ver, page, st, err);
+                list_health(kListName[p][k], st, err, s);
                 *partial = true;
                 break;
             }
             any_ok = true;
             if (s->len && s->n < s->max) {
                 list_row(s, s->buf);   // останній рядок сторінки
+            }
+            if (page == 1) {   // далі порожня сторінка — просто кінець списку
+                list_health(kListName[p][k], st, err, s);
             }
             // Прибрати повтори (той самий FG-IR на іншій платформі чи сторінці)
             int added = 0;
@@ -2097,6 +2168,7 @@ static uint32_t rep_key(uint8_t freq, time_t target)
 
 static void report_task(void *)
 {
+    health_task_beat(kTaskReport);   // далі — на кожній сторінці списку
     const bool minor = s_rep_minor;
     const bool sched = s_rep_sched;
     ESP_LOGI(TAG, "Звіт вразливостей (%s, %s) — формую", minor ? "Medium і Low" : "Critical і High",
@@ -2116,6 +2188,7 @@ static void report_task(void *)
         s_rep_retry_ms = esp_timer_get_time() / 1000 + cfg::kRepRetryMs;
         ESP_LOGW(TAG, "Плановий звіт не вдався — повтор за %u хв", (unsigned)(cfg::kRepRetryMs / 60000));
     }
+    health_task_done(kTaskReport);
     ESP_LOGI(TAG, "Звіт вразливостей: %s", ok ? "надіслано" : "не вдалося");
     s_rep_busy = false;
     vTaskDelete(nullptr);
@@ -2151,6 +2224,7 @@ static int s_sev_lvl = 4;
 
 static void sev_task(void *)
 {
+    health_task_beat(kTaskCveSev);
     const int p = s_sev_prod;
     const int lvl = s_sev_lvl;
     char chat[sizeof(s_sev_chat)];
@@ -2194,8 +2268,10 @@ static void sev_task(void *)
                     break;
                 }
             }
+            health_task_beat(kTaskCveSev);
             if (st != 200) {
                 ESP_LOGW(TAG, "Останні %s %s: HTTP %d %s", kSevName[lvl], kListName[p][k], st, err);
+                list_health(kListName[p][k], st, err, s);
                 partial = true;
                 continue;
             }
@@ -2203,6 +2279,7 @@ static void sev_task(void *)
             if (s->len && s->n < s->max) {
                 list_row(s, s->buf);   // останній рядок сторінки
             }
+            list_health(kListName[p][k], st, err, s);
             // Без повторів (той самий FG-IR на кількох платформах FortiClient). Рядки сторінки лежать з all[base];
             // n не може рости під час обходу — інакше індекс зсувається і кожен другий рядок губиться
             const int base = n;
@@ -2272,6 +2349,7 @@ static void sev_task(void *)
     }
     free(s);
     free(all);
+    health_task_done(kTaskCveSev);
     free(text);
     s_sev_busy = false;
     vTaskDelete(nullptr);

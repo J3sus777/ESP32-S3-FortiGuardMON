@@ -8,6 +8,8 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_task_wdt.h"
+#include "sdkconfig.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -46,6 +48,28 @@ static void log_heap()
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 }
 
+// Апаратний сторожовий таймер для головного циклу: якщо зависне він (а з ним і нагляд за іншими задачами),
+// Task WDT перезапустить плату (паніка → coredump → перезапуск, причина — «сторожовий таймер задач»)
+static void main_wdt_start()
+{
+    esp_task_wdt_config_t c = {};
+    c.timeout_ms = cfg::kMainWdtSec * 1000;
+#if CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0
+    c.idle_core_mask |= 1u << 0;
+#endif
+#if CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
+    c.idle_core_mask |= 1u << 1;
+#endif
+    c.trigger_panic = true;
+    esp_err_t e = esp_task_wdt_reconfigure(&c);
+    if (e == ESP_OK) {
+        e = esp_task_wdt_add(nullptr);
+    }
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "Task WDT для головного циклу не ввімкнено: %s", esp_err_to_name(e));
+    }
+}
+
 extern "C" void app_main()
 {
     const esp_app_desc_t *app = esp_app_get_description();
@@ -73,15 +97,21 @@ extern "C" void app_main()
     telegram_start();
     fortios_start();
 
-    char text[400];
+    char text[520];
     snprintf(text, sizeof(text),
              "⚡ <b>%s запущено</b>\nПрошивка %s · причина запуску: %s\nВеб-інтерфейс: http://%s.local",
              cfg::kDeviceName, app->version, util_reset_reason_text(), cfg::kMdnsHost);
+    if (health_watchdog_note()[0]) {
+        util_append(text, sizeof(text), "\n⚠️ Автоматичний перезапуск: %s", health_watchdog_note());
+    }
     telegram_send(text, kTgOwner);
     log_heap();
+    main_wdt_start();
 
     for (uint32_t ms = 0;; ms += cfg::kMemCheckMs) {
         vTaskDelay(pdMS_TO_TICKS(cfg::kMemCheckMs));
+        esp_task_wdt_reset();
+        health_task_tick();
         health_mem_tick();
         report_tick();
         ota_tick();

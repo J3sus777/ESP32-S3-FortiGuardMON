@@ -57,9 +57,23 @@ static char *s_tx;
 static char s_url[200];
 static char s_bot_name[48];
 static bool s_commands_set = false;
-static int64_t s_offset = 0;
-static int s_upd_limit = cfg::kTgUpdatesLimit;   // 1 — після обрізаної відповіді: забирати по одному оновленню
-static bool s_offset_synced = false;
+// offset і limit пише задача telegram (обробка оновлень), читає задача tgpoll (наступний getUpdates) —
+// по черзі: tgpoll чекає, поки s_poll_ready не скинуто
+static std::atomic<int64_t> s_offset{0};
+static std::atomic<int> s_upd_limit{cfg::kTgUpdatesLimit};   // 1 — після обрізаної відповіді: по одному оновленню
+static std::atomic<bool> s_offset_synced{false};
+
+// Long polling (задача tgpoll, власне з'єднання): відповідь getUpdates лежить у s_poll_rx, поки задача telegram
+// її не обробить (s_poll_ready). s_poll_gen змінюється разом із налаштуваннями — відповідь зі старим токеном
+// відкидається, а з'єднання перевідкривається
+static TaskHandle_t s_poll_task;
+static esp_http_client_handle_t s_poll_client;
+static char *s_poll_rx;
+static size_t s_poll_len;
+static bool s_poll_trunc;
+static std::atomic<bool> s_poll_ready{false};
+static std::atomic<uint32_t> s_poll_gen{0};
+static uint32_t s_poll_resp_gen = 0;   // покоління відповіді в s_poll_rx
 
 static std::atomic<bool> s_test_req{false};
 static std::atomic<int> s_test_result{0};
@@ -1235,9 +1249,9 @@ static void build_system(char *buf, size_t size)
         free(sec);
     }
     // Стан джерел даних — як на вкладці «Стан» у веб-інтерфейсі
-    char *h = static_cast<char *>(ps_alloc(1536));
+    char *h = static_cast<char *>(ps_alloc(2560));
     if (h) {
-        health_summary_text(h, 1536);
+        health_summary_text(h, 2560);
         char ol[128];
         ota_status_line(ol, sizeof(ol));
         appendf(buf, size, &o, "%s\n%s\n\n", h, ol);
@@ -1909,10 +1923,11 @@ static void handle_callback(const char *chat, const char *id, const char *data, 
     snprintf(what, sizeof(what), "кнопку %.20s", data);
     respond(act, arg, c, what);
 }
-static void process_updates()
+// rx — відповідь getUpdates (від задачі tgpoll), trunc — не вмістилася в буфер
+static void process_updates(const char *rx, bool trunc)
 {
-    cJSON *root = cJSON_Parse(s_rx);
-    if (!root && s_rx_trunc && s_upd_limit > 1) {
+    cJSON *root = cJSON_Parse(rx);
+    if (!root && trunc && s_upd_limit > 1) {
         // Не вмістилася пачка — забрати ті самі оновлення по одному, нічого не пропускаючи
         ESP_LOGW(TAG, "Відповідь getUpdates обрізана — далі по одному оновленню");
         s_upd_limit = 1;
@@ -1922,9 +1937,9 @@ static void process_updates()
         s_upd_limit = cfg::kTgUpdatesLimit;
     }
     if (!root) {
-        ESP_LOGW(TAG, "Відповідь getUpdates не розібрано (обрізана: %d) — оновлення пропущено", s_rx_trunc);
+        ESP_LOGW(TAG, "Відповідь getUpdates не розібрано (обрізана: %d) — оновлення пропущено", trunc);
         // Пропускаємо пачку, щоб не застрягти на ній
-        const char *p = s_rx;
+        const char *p = rx;
         while ((p = strstr(p, "\"update_id\":")) != nullptr) {
             p += 12;
             int64_t id = strtoll(p, nullptr, 10);
@@ -2019,36 +2034,147 @@ static void process_updates()
     cJSON_Delete(root);
 }
 
-static void poll_commands()
+// Після запуску (і зміни налаштувань) — пропустити старі команди; далі оновлення забирає задача tgpoll
+static void sync_offset()
 {
-    if (!s_offset_synced) {
-        // Після запуску — пропускаємо старі команди
-        if (!s_bot_name[0] && http_call("getMe", nullptr) == 200) {
-            json_str_field("username", s_bot_name, sizeof(s_bot_name));
-            ESP_LOGI(TAG, "Бот @%s", s_bot_name);
-        }
-        if (!s_commands_set) {
-            set_commands();
-        }
-        int st = http_call("getUpdates?offset=-1&limit=1&timeout=0", nullptr);
-        if (st != 200) {
-            ESP_LOGW(TAG, "getUpdates -> HTTP %d", st);
-            return;
-        }
-        const char *p = strstr(s_rx, "\"update_id\":");
-        s_offset = p ? strtoll(p + 12, nullptr, 10) + 1 : 0;
-        s_offset_synced = true;
+    if (!s_bot_name[0] && http_call("getMe", nullptr) == 200) {
+        json_str_field("username", s_bot_name, sizeof(s_bot_name));
+        ESP_LOGI(TAG, "Бот @%s", s_bot_name);
+    }
+    if (!s_commands_set) {
+        set_commands();
+    }
+    int st = http_call("getUpdates?offset=-1&limit=1&timeout=0", nullptr);
+    if (st != 200) {
+        ESP_LOGW(TAG, "getUpdates -> HTTP %d", st);
         return;
     }
-    char q[160];
-    snprintf(q, sizeof(q),
-             "getUpdates?offset=%" PRId64 "&timeout=0&limit=%d&allowed_updates=%%5B%%22message%%22%%2C%%22callback_query%%22%%5D", s_offset,
-             s_upd_limit);
-    int st = http_call(q, nullptr);
-    if (st == 200) {
-        process_updates();
-    } else {
-        ESP_LOGW(TAG, "getUpdates -> HTTP %d", st);
+    const char *p = strstr(s_rx, "\"update_id\":");
+    s_offset = p ? strtoll(p + 12, nullptr, 10) + 1 : 0;
+    s_offset_synced = true;
+    if (s_poll_task) {
+        xTaskNotifyGive(s_poll_task);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Long polling: окрема задача з власним з'єднанням. Telegram тримає getUpdates відкритим до kTgLongPollSec
+// і відповідає, щойно з'являється команда чи натискання кнопки, — реакція миттєва, а запитів у рази менше,
+// ніж при опитуванні кожні 5 с. Обробка (і всі відповіді) — у задачі telegram, тож надсилання повідомлень
+// не чекає на відкритий getUpdates.
+// ---------------------------------------------------------------------------
+static esp_err_t poll_http_event(esp_http_client_event_t *evt)
+{
+    if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0) {
+        size_t room = cfg::kTgRxBufSize - 1 - s_poll_len;
+        size_t n = static_cast<size_t>(evt->data_len);
+        if (n > room) {
+            n = room;
+            s_poll_trunc = true;
+        }
+        memcpy(s_poll_rx + s_poll_len, evt->data, n);
+        s_poll_len += n;
+        s_poll_rx[s_poll_len] = '\0';
+    }
+    return ESP_OK;
+}
+
+static void poll_close()
+{
+    if (s_poll_client) {
+        esp_http_client_cleanup(s_poll_client);
+        s_poll_client = nullptr;
+    }
+}
+
+// Один запит getUpdates; HTTP-статус або -1. Відповідь — у s_poll_rx
+static int poll_once(const char *token)
+{
+    if (!s_poll_client) {
+        esp_http_client_config_t c = {};
+        c.url = cfg::kTgHost;
+        c.timeout_ms = (cfg::kTgLongPollSec + 15) * 1000;   // довше, ніж Telegram тримає запит
+        c.crt_bundle_attach = esp_crt_bundle_attach;
+        c.event_handler = poll_http_event;
+        c.buffer_size = 2048;
+        c.buffer_size_tx = 1024;
+        c.disable_auto_redirect = true;
+        c.keep_alive_enable = true;
+        s_poll_client = esp_http_client_init(&c);
+        if (!s_poll_client) {
+            ESP_LOGE(TAG, "esp_http_client_init (long polling) не вдалося");
+            return -1;
+        }
+    }
+    char url[320];
+    snprintf(url, sizeof(url),
+             "%s/bot%s/getUpdates?offset=%" PRId64 "&timeout=%d&limit=%d"
+             "&allowed_updates=%%5B%%22message%%22%%2C%%22callback_query%%22%%5D",
+             cfg::kTgHost, token, s_offset.load(), cfg::kTgLongPollSec, s_upd_limit.load());
+    esp_http_client_set_url(s_poll_client, url);
+    memset(url, 0, sizeof(url));
+    s_poll_len = 0;
+    s_poll_trunc = false;
+    s_poll_rx[0] = '\0';
+    esp_err_t err = esp_http_client_perform(s_poll_client);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Long polling: %s", esp_err_to_name(err));
+        poll_close();
+        return -1;
+    }
+    return esp_http_client_get_status_code(s_poll_client);
+}
+
+static void poll_task(void *)
+{
+    uint32_t gen = s_poll_gen;
+    TelegramSettings tg;
+    for (;;) {
+        health_task_beat(kTaskTgPoll);
+        if (s_poll_ready || !s_offset_synced || !g_have_ip || !time_is_synced()) {
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+            continue;
+        }
+        if (gen != s_poll_gen) {
+            gen = s_poll_gen;
+            poll_close();   // нові налаштування — нове з'єднання
+        }
+        telegram_get_settings(&tg);
+        if (!tg.token[0] || !tg.chat_id[0]) {
+            memset(&tg, 0, sizeof(tg));
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+            continue;
+        }
+        const int st = poll_once(tg.token);
+        memset(&tg, 0, sizeof(tg));
+        if (gen != s_poll_gen) {
+            continue;   // налаштування змінилися, поки запит висів — відповідь зі старим токеном не потрібна
+        }
+        uint32_t pause_ms = 0;
+        if (st == 200) {
+            if (!strstr(s_poll_rx, "\"result\":[]")) {
+                s_poll_resp_gen = gen;
+                s_poll_ready = true;   // задача telegram обробить і скине прапорець
+                if (s_task) {
+                    xTaskNotifyGive(s_task);
+                }
+            }
+        } else if (st == 409) {
+            // Інший getUpdates (наприклад, sync_offset після зміни налаштувань) або встановлено webhook
+            ESP_LOGW(TAG, "getUpdates -> HTTP 409 (конфлікт)");
+            pause_ms = cfg::kTgRetryMs;
+        } else if (st == 401 || st == 404) {
+            ESP_LOGW(TAG, "getUpdates -> HTTP %d (токен?)", st);
+            pause_ms = 60000;
+        } else {
+            if (st > 0) {
+                ESP_LOGW(TAG, "getUpdates -> HTTP %d", st);
+            }
+            pause_ms = cfg::kTgPollMs;
+        }
+        if (pause_ms) {
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(pause_ms));
+        }
     }
 }
 
@@ -2166,10 +2292,14 @@ static void telegram_task(void *)
     for (;;) {
         ulTaskNotifyTake(pdTRUE, busy ? 0 : pdMS_TO_TICKS(1000));
         busy = false;
+        health_task_beat(kTaskTelegram);
 
         if (s_cfg_changed.exchange(false)) {
             telegram_get_settings(&s_tg);
             s_offset_synced = false;
+            s_poll_gen++;           // tgpoll: відповідь зі старим токеном — відкинути, з'єднання — перевідкрити
+            s_poll_ready = false;
+            next_poll_ms = 0;
             s_commands_set = false;
             s_bot_name[0] = '\0';
             idle_logged = false;
@@ -2228,9 +2358,20 @@ static void telegram_task(void *)
         if (s_check_req.exchange(false)) {
             do_check();
         }
-        if (now >= next_poll_ms) {
-            poll_commands();
-            next_poll_ms = mono_ms() + cfg::kTgPollMs;
+        if (!s_offset_synced) {
+            if (now >= next_poll_ms) {
+                sync_offset();
+                next_poll_ms = mono_ms() + cfg::kTgPollMs;
+            }
+        } else if (s_poll_ready) {
+            if (s_poll_resp_gen == s_poll_gen) {
+                process_updates(s_poll_rx, s_poll_trunc);
+            }
+            s_poll_ready = false;
+            if (s_poll_task) {
+                xTaskNotifyGive(s_poll_task);   // наступний getUpdates — уже з новим offset
+            }
+            busy = true;
         }
     }
 }
@@ -2241,10 +2382,13 @@ void telegram_init()
     configASSERT(s_mtx);
     s_queue = xQueueCreate(cfg::kTgQueueLen, sizeof(TgMsg));
     configASSERT(s_queue);
+    s_poll_rx = static_cast<char *>(ps_alloc(cfg::kTgRxBufSize));
     s_rx = static_cast<char *>(ps_alloc(cfg::kTgRxBufSize));
     s_tx = static_cast<char *>(ps_alloc(cfg::kTgTxBufSize));
     configASSERT(s_rx && s_tx);
     s_rx[0] = '\0';
+    configASSERT(s_poll_rx);
+    s_poll_rx[0] = '\0';
     storage_get_str("tg_token", s_cfg.token, sizeof(s_cfg.token));
     storage_get_str("tg_chat", s_cfg.chat_id, sizeof(s_cfg.chat_id));
     storage_get_str("tg_group", s_cfg.group_id, sizeof(s_cfg.group_id));
@@ -2255,4 +2399,5 @@ void telegram_init()
 void telegram_start()
 {
     xTaskCreate(telegram_task, "telegram", cfg::kTgTaskStack, nullptr, cfg::kTgTaskPrio, &s_task);
+    xTaskCreate(poll_task, "tgpoll", cfg::kTgPollTaskStack, nullptr, cfg::kTgTaskPrio, &s_poll_task);
 }

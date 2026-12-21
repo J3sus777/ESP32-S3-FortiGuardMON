@@ -471,7 +471,7 @@ static esp_err_t h_status(httpd_req_t *req)
 
     char ntp[96];
     time_sync_server(ntp, sizeof(ntp));
-    constexpr size_t kJsonSize = 3072;
+    constexpr size_t kJsonSize = 6144;   // стан + health (6 джерел)
     char *json = static_cast<char *>(heap_caps_malloc(kJsonSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!json) {
         return send_json(req, "500 Internal Server Error", "{\"error\":\"мало пам'яті\"}");
@@ -494,7 +494,12 @@ static esp_err_t h_status(httpd_req_t *req)
     size_t jl = strlen(json);
     if (jl > 0 && jl + 32 < kJsonSize) {
         json[jl - 1] = '\0';   // прибрати '}' і додати "health"
-        util_append(json, kJsonSize, ",\"ntp\":\"%s\",\"health\":", ntp);
+        // Рядок актуальності прошивки — той самий, що в /system у Telegram
+        char fwl[160];
+        char fwe[320];
+        ota_status_line(fwl, sizeof(fwl));
+        util_json_escape(fwe, sizeof(fwe), fwl);
+        util_append(json, kJsonSize, ",\"ntp\":\"%s\",\"fwst\":\"%s\",\"health\":", ntp, fwe);
         jl = strlen(json);
         health_json(json + jl, kJsonSize - jl - 1);
         util_append(json, kJsonSize, "}");
@@ -820,11 +825,11 @@ static esp_err_t h_sync_test_get(httpd_req_t *req)
     if (!require_auth(req)) {
         return ESP_OK;
     }
-    char text[400];
-    char esc[820];
+    char text[600];
+    char esc[1220];
     int st = health_test_result(sync_grp(req), text, sizeof(text));
     util_json_escape(esc, sizeof(esc), text);
-    char json[900];
+    char json[1300];
     snprintf(json, sizeof(json), "{\"state\":%d,\"text\":\"%s\"}", st, esc);
     return send_json(req, "200 OK", json);
 }

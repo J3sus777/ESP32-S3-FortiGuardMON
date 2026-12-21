@@ -48,6 +48,17 @@ constexpr const char *kLifecycleUrl = "https://support.fortinet.com/rss/Software
 constexpr uint32_t kEolEveryMs = 24UL * 3600 * 1000;
 // Джерело даних (прошивки, PSIRT, Product Lifecycle) недоступне стільки — сповіщення власнику і в групу
 constexpr int64_t kHealthAlertSec = 7LL * 24 * 3600;
+// «Змінився формат» (HTTP 200, але вміст не розпізнано): сповіщення після стількох таких збоїв; стан скидається, якщо
+// стільки часу збоїв формату не було
+constexpr int kHealthFmtAlertCount = 2;
+constexpr int64_t kHealthFmtResetSec = 6LL * 3600;
+// Нагляд за задачами: задача не відзначалася довше за поріг — вважаємо завислою і перезапускаємо плату.
+// Перевірка (релізи + вразливості) — найдовша: десятки завантажень по kHttpTimeoutMs
+constexpr uint32_t kWdFortiosSec = 45 * 60;
+constexpr uint32_t kWdTelegramSec = 10 * 60;
+constexpr uint32_t kWdJobSec = 15 * 60;          // звіт, «Останні 5 …», оновлення — відзначаються на кожному кроці
+// Апаратний сторожовий таймер (Task WDT) головного циклу, який і перевіряє решту задач. Спрацювання — перезапуск
+constexpr uint32_t kMainWdtSec = 120;
 // Пам'ять: проблема, якщо вільно менше порогу; сповіщення — якщо проблема тримається kMemAlertSec
 constexpr size_t kMemMinFreeInternal = 40 * 1024;    // внутрішня (DMA, TLS, задачі)
 constexpr size_t kMemMinBlockInternal = 16 * 1024;   // найбільший вільний блок (менше — TLS-з'єднання не відкрити)
@@ -142,7 +153,11 @@ constexpr uint32_t kSevListPauseMs = 1000;   // між запитами плат
 
 // ---------------- Telegram ----------------
 constexpr const char *kTgHost = "https://api.telegram.org";
-constexpr uint32_t kTgPollMs = 5000;                   // опитування команд
+constexpr uint32_t kTgPollMs = 5000;                   // пауза перед повтором getUpdates після помилки
+// Long polling: Telegram тримає запит getUpdates відкритим до стількох секунд і відповідає одразу, щойно є оновлення.
+// Окрема задача з власним з'єднанням — надсилання повідомлень на неї не чекає
+constexpr int kTgLongPollSec = 25;
+constexpr uint32_t kTgPollTaskStack = 8192;              // TLS-рукостискання
 constexpr uint32_t kTgRetryMs = 30000;                 // повтор невдалого надсилання
 constexpr int kTgHttpTimeoutMs = 10000;
 // Відповідь Telegram (PSRAM). Натискання кнопки приходить разом із повним повідомленням, під яким вона стоїть

@@ -19,6 +19,7 @@
 #include "freertos/task.h"
 
 #include "config.h"
+#include "health.h"
 #include "https.h"
 #include "net.h"
 #include "storage.h"
@@ -230,6 +231,7 @@ static bool download(const char *url)
         if (e != ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
             break;
         }
+        health_task_beat(kTaskOta);
         const int total = esp_https_ota_get_image_size(h);
         const int got = esp_https_ota_get_image_len_read(h);
         if (total > 0) {
@@ -277,6 +279,7 @@ static void notify_new(const char *tag, const char *cur, const char *notes)
 
 static void ota_task(void *)
 {
+    health_task_beat(kTaskOta);
     const char *cur = esp_app_get_description()->version;
     char tag[24] = "";
     char *url = static_cast<char *>(heap_caps_malloc(cfg::kOtaUrlMax, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -330,6 +333,7 @@ static void ota_task(void *)
             }
         }
     }
+    health_task_done(kTaskOta);
     free(url);
     free(notes);
     vTaskDelete(nullptr);
@@ -384,7 +388,7 @@ void ota_status_line(char *buf, size_t size)
     if (newer) {
         snprintf(buf, size, "⚠️ Рекомендовано оновити прошивку (доступна %s)", latest);
     } else if (latest[0]) {
-        snprintf(buf, size, "Актуальна прошивка");
+        snprintf(buf, size, "✅ Актуальна прошивка");
     } else {
         snprintf(buf, size, "❔ Актуальність прошивки ще не перевірено (GitHub не відповідав)");
     }

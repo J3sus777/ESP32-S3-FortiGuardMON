@@ -720,7 +720,7 @@ static bool feed_chunk(const char *d, size_t n, void *ctx)
     return true;
 }
 
-// Завантажити й розібрати стрічку; повертає кількість записів відстежуваних продуктів або -1
+// Завантажити й розібрати стрічку; повертає кількість записів відстежуваних продуктів або -1 (мережа), -2 (формат)
 static int fetch_feed(FosItem *items, size_t max, char *err, size_t err_size)
 {
     FeedBuf f = {};
@@ -744,7 +744,7 @@ static int fetch_feed(FosItem *items, size_t max, char *err, size_t err_size)
     if (!strstr(f.data, "<rss") || !strstr(f.data, "<item>")) {
         snprintf(err, err_size, "відповідь не схожа на RSS (%u Б)", (unsigned)f.len);
         free(f.data);
-        return -1;
+        return -2;   // формат
     }
     size_t n = 0;
     int total = 0;
@@ -783,7 +783,7 @@ static int fetch_feed(FosItem *items, size_t max, char *err, size_t err_size)
     if (per[kProdFortiOS] == 0) {
         // FortiOS у стрічці є завжди — інакше формат стрічки змінився
         snprintf(err, err_size, "у стрічці немає жодного запису FortiOS (%d записів)", total);
-        return -1;
+        return -2;   // формат
     }
     return static_cast<int>(n);
 }
@@ -828,6 +828,22 @@ struct DocScan {
     DocVer br[kDocMax];     // гілки продукту
     int nbr;
 };
+
+// Стан джерела docs.fortinet.com: st — HTTP-статус, parsed — на сторінці знайдено те, що на ній буває завжди
+// (гілки продукту, Release Notes гілки, посилання FortiLink Compatibility). 200 без цього — змінився формат сторінки
+static void docs_health(const char *what, int st, const char *err, bool parsed)
+{
+    char he[160];
+    if (st == 200 && parsed) {
+        health_report(kSrcDocs, true, nullptr);
+    } else if (st == 200) {
+        snprintf(he, sizeof(he), "%s: потрібних посилань на сторінці не знайдено", what);
+        health_report(kSrcDocs, false, he, true);
+    } else {
+        snprintf(he, sizeof(he), "%s: HTTP %d %s", what, st, err ? err : "");
+        health_report(kSrcDocs, false, he);
+    }
+}
 
 static void doc_init(DocScan *s, const char *doc, const DocRn *rn, const char *prod)
 {
@@ -945,6 +961,7 @@ static void update_flc()
     doc_init(s, "/document/fortiswitch/", nullptr, nullptr);
     char err[96] = "";
     int st = https_get(cfg::kFswDocsUrl, doc_chunk, s, err, sizeof(err));
+    docs_health("FortiSwitch (FortiLink Compatibility)", st, err, s->flc.maj >= 0);
     if (st != 200) {
         ESP_LOGW(TAG, "FortiLink Compatibility: сторінка продукту недоступна: HTTP %d %s", st, err);
     } else if (s->flc.maj < 0) {
@@ -1019,6 +1036,7 @@ static int fetch_fsw_docs(FosItem *items, int n, size_t max, const FosSettings &
         char e2[96] = "";
         snprintf(url, sizeof(url), "%s%d.%d", cfg::kFswDocsUrl, want[w].maj, want[w].min);
         int st = https_get(url, doc_chunk, s, e2, sizeof(e2));
+        docs_health("FortiSwitchOS, сторінка гілки", st, e2, s->nbest > 0);
         if (st != 200) {
             ESP_LOGW(TAG, "FortiSwitchOS %d.%d: сторінка гілки недоступна: HTTP %d %s", want[w].maj, want[w].min, st, e2);
             snprintf(err, err_size, "%d.%d: %s", want[w].maj, want[w].min, e2[0] ? e2 : "помилка HTTP");
@@ -1071,6 +1089,7 @@ static int fetch_fct_docs(FosItem *items, int n, size_t max, const FosSettings &
         doc_init(s, "/document/forticlient/", nullptr, "/product/forticlient/");
         char e2[96] = "";
         int st = https_get(cfg::kFctDocsUrl, doc_chunk, s, e2, sizeof(e2));
+        docs_health("FortiClient, сторінка продукту", st, e2, s->nbr > 0);
         if (st != 200) {
             ESP_LOGW(TAG, "FortiClient: сторінка продукту недоступна: HTTP %d %s", st, e2);
             snprintf(err, err_size, "%s", e2[0] ? e2 : "помилка HTTP");
@@ -1124,6 +1143,7 @@ static int fetch_fct_docs(FosItem *items, int n, size_t max, const FosSettings &
         char e2[96] = "";
         snprintf(url, sizeof(url), "%s%d.%d", cfg::kFctDocsUrl, want[w].maj, want[w].min);
         int st = https_get(url, doc_chunk, s, e2, sizeof(e2));
+        docs_health("FortiClient, сторінка гілки", st, e2, s->nbest > 0);
         if (st != 200) {
             ESP_LOGW(TAG, "FortiClient %d.%d: сторінка гілки недоступна: HTTP %d %s", want[w].maj, want[w].min, st, e2);
             snprintf(err, err_size, "%d.%d: %s", want[w].maj, want[w].min, e2[0] ? e2 : "помилка HTTP");
@@ -1195,6 +1215,11 @@ static int fetch_branch_docs(const BranchDocs &d, const char *filter, FosItem *i
         doc_init(s, d.doc_path, nullptr, d.product_path);
         char e2[96] = "";
         int st = https_get(d.product_url, doc_chunk, s, e2, sizeof(e2));
+        {
+            char what[64];
+            snprintf(what, sizeof(what), "%s, сторінка продукту", name);
+            docs_health(what, st, e2, s->nbr > 0);
+        }
         if (st != 200) {
             ESP_LOGW(TAG, "%s: сторінка продукту недоступна: HTTP %d %s", name, st, e2);
             snprintf(err, err_size, "%s", e2[0] ? e2 : "помилка HTTP");
@@ -1237,6 +1262,11 @@ static int fetch_branch_docs(const BranchDocs &d, const char *filter, FosItem *i
         char e2[96] = "";
         snprintf(url, sizeof(url), "%s%d.%d", d.product_url, want[w].maj, want[w].min);
         int st = https_get(url, doc_chunk, s, e2, sizeof(e2));
+        {
+            char what[64];
+            snprintf(what, sizeof(what), "%s, сторінка гілки", name);
+            docs_health(what, st, e2, s->nbest > 0);
+        }
         if (st != 200) {
             ESP_LOGW(TAG, "%s %d.%d: сторінка гілки недоступна: HTTP %d %s", name, want[w].maj, want[w].min, st, e2);
             snprintf(err, err_size, "%d.%d: %s", want[w].maj, want[w].min, e2[0] ? e2 : "помилка HTTP");
@@ -1707,7 +1737,7 @@ static void update_eol()
     s_eol_ms = mono_ms();
     if (!s->n) {
         ESP_LOGW(TAG, "Product Lifecycle: записів відстежуваних продуктів не знайдено (усього записів %d)", s->items);
-        health_report(kSrcLifecycle, false, "у відповіді немає записів відстежуваних продуктів");
+        health_report(kSrcLifecycle, false, "у відповіді немає записів відстежуваних продуктів", true);
         free(s);
         return;
     }
@@ -1848,6 +1878,8 @@ static int rn_check(int prod, const char *ver)
     }
     memset(t, 0, sizeof(*t));
     int st = https_get(url, title_chunk, t);
+    // 404 — сайт відповідає, Release Notes ще немає: для стану джерела це норма
+    docs_health("Release Notes", st == 404 ? 200 : st, "", st == 404 || t->found);
     int res = -1;
     const char *name = kProd[prod].name;
     if (st == 200 && t->found) {
@@ -2457,7 +2489,7 @@ static bool check_releases(char *t, size_t tsize)
     }
     int n = items ? fetch_feed(items, cfg::kFosMaxItems, err, sizeof(err)) : -1;
     if (items) {
-        health_report(kSrcFirmware, n >= 0, err);
+        health_report(kSrcFirmware, n >= 0, err, n == -2);
     }
     int64_t now = time_now();
     {
@@ -2658,6 +2690,7 @@ static void fortios_task(void *)
     int64_t ready_since = -1;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+        health_task_beat(kTaskFortios);   // цикл — щосекунди; перевірка між відмітками — до kWdFortiosSec
         if (s_reset_req.exchange(false)) {
             Guard g;
             s_known_n = 0;
