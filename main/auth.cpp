@@ -42,6 +42,10 @@ static bool s_has_pin = false;
 static PwRecord s_pin;                  // NVS blob "pin" — той самий формат, що й пароль
 static int s_pin_fails = 0;
 static int64_t s_pin_lock_until_us = 0;
+static bool s_has_rpw = false;
+static PwRecord s_rpw;                  // NVS blob "rep_pw" — той самий формат
+static int s_rpw_fails = 0;
+static int64_t s_rpw_lock_until_us = 0;
 
 namespace {
 class Guard {
@@ -177,6 +181,9 @@ void auth_init()
     len = sizeof(s_pin);
     s_has_pin = storage_get_blob("pin", &s_pin, &len) == ESP_OK && len == sizeof(s_pin) && s_pin.ver == 1 && s_pin.iter > 0;
     ESP_LOGI(TAG, "PIN-код для Telegram %s", s_has_pin ? "задано" : "не задано");
+    len = sizeof(s_rpw);
+    s_has_rpw = storage_get_blob("rep_pw", &s_rpw, &len) == ESP_OK && len == sizeof(s_rpw) && s_rpw.ver == 1 && s_rpw.iter > 0;
+    ESP_LOGI(TAG, "Пароль звіту для спільного чату %s", s_has_rpw ? "задано" : "не задано");
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +294,122 @@ AuthResult auth_check_pin(const char *pin, uint32_t *lock_left_s, bool *just_loc
     }
     *fails_left = cfg::kPinMaxFails - s_pin_fails;
     ESP_LOGW(TAG, "Невірний PIN-код (%d/%d)", s_pin_fails, cfg::kPinMaxFails);
+    return AuthResult::Wrong;
+}
+
+// ---------------------------------------------------------------------------
+// Пароль звіту для спільного чату
+// ---------------------------------------------------------------------------
+static bool reppw_valid(const char *pw)
+{
+    size_t bytes = strlen(pw);
+    if (bytes > cfg::kRepPwMaxBytes) {
+        return false;
+    }
+    size_t chars = 0;
+    for (size_t i = 0; i < bytes; i++) {
+        const unsigned char c = static_cast<unsigned char>(pw[i]);
+        if (c < 0x20 || c == 0x7f) {
+            return false;
+        }
+        if ((c & 0xC0) != 0x80) {   // початок символу UTF-8
+            chars++;
+        }
+    }
+    return chars >= cfg::kRepPwMinLen && chars <= cfg::kRepPwMaxChars;
+}
+
+bool auth_has_reppw()
+{
+    Guard g;
+    return s_has_rpw;
+}
+
+esp_err_t auth_set_reppw(const char *pw)
+{
+    if (!reppw_valid(pw)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    PwRecord rec = {};
+    rec.ver = 1;
+    rec.iter = cfg::kPbkdf2Iterations;
+    esp_fill_random(rec.salt, sizeof(rec.salt));
+    if (!pbkdf2(pw, rec.salt, rec.iter, rec.hash)) {
+        return ESP_FAIL;
+    }
+    esp_err_t err = storage_set_blob("rep_pw", &rec, sizeof(rec));
+    if (err != ESP_OK) {
+        return err;
+    }
+    Guard g;
+    s_rpw = rec;
+    s_has_rpw = true;
+    s_rpw_fails = 0;
+    s_rpw_lock_until_us = 0;
+    ESP_LOGI(TAG, "Пароль звіту збережено");
+    return ESP_OK;
+}
+
+esp_err_t auth_clear_reppw()
+{
+    esp_err_t err = storage_erase("rep_pw");
+    Guard g;
+    s_has_rpw = false;
+    memset(&s_rpw, 0, sizeof(s_rpw));
+    s_rpw_fails = 0;
+    s_rpw_lock_until_us = 0;
+    ESP_LOGW(TAG, "Пароль звіту скинуто");
+    return err;
+}
+
+bool auth_reppw_locked(uint32_t *lock_left_s)
+{
+    int64_t now = esp_timer_get_time();
+    Guard g;
+    if (now >= s_rpw_lock_until_us) {
+        return false;
+    }
+    if (lock_left_s) {
+        *lock_left_s = static_cast<uint32_t>((s_rpw_lock_until_us - now) / 1000000 + 1);
+    }
+    return true;
+}
+
+AuthResult auth_check_reppw(const char *pw, uint32_t *lock_left_s, bool *just_locked, int *fails_left)
+{
+    *just_locked = false;
+    *fails_left = 0;
+    int64_t now = esp_timer_get_time();
+    PwRecord rec;
+    {
+        Guard g;
+        if (now < s_rpw_lock_until_us) {
+            *lock_left_s = static_cast<uint32_t>((s_rpw_lock_until_us - now) / 1000000 + 1);
+            return AuthResult::Locked;
+        }
+        if (!s_has_rpw) {
+            return AuthResult::Wrong;
+        }
+        rec = s_rpw;
+    }
+    uint8_t hash[kHashLen];
+    bool ok = reppw_valid(pw) && pbkdf2(pw, rec.salt, rec.iter, hash) && const_time_eq(hash, rec.hash, kHashLen);
+    memset(hash, 0, sizeof(hash));
+    Guard g;
+    if (ok) {
+        s_rpw_fails = 0;
+        return AuthResult::Ok;
+    }
+    if (++s_rpw_fails >= cfg::kRepPwMaxFails) {
+        s_rpw_fails = 0;
+        s_rpw_lock_until_us = now + static_cast<int64_t>(cfg::kRepPwLockSec) * 1000000;
+        *lock_left_s = cfg::kRepPwLockSec;
+        *just_locked = true;
+        ESP_LOGW(TAG, "%d невірних паролів звіту — блокування на %u с", cfg::kRepPwMaxFails, (unsigned)cfg::kRepPwLockSec);
+        return AuthResult::Locked;
+    }
+    *fails_left = cfg::kRepPwMaxFails - s_rpw_fails;
+    ESP_LOGW(TAG, "Невірний пароль звіту (%d/%d)", s_rpw_fails, cfg::kRepPwMaxFails);
     return AuthResult::Wrong;
 }
 

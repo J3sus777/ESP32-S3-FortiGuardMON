@@ -25,6 +25,13 @@ esp_err_t auth_clear_pin();
 AuthResult auth_check_pin(const char *pin, uint32_t *lock_left_s, bool *just_locked, int *fails_left);
 bool auth_pin_locked(uint32_t *lock_left_s);   // після kPinMaxFails невірних PIN-кодів
 
+// Пароль звіту для спільного чату (4–32 символи; у NVS "rep_pw" — PBKDF2-хеш із сіллю)
+bool auth_has_reppw();
+esp_err_t auth_set_reppw(const char *pw);   // ESP_ERR_INVALID_ARG — не 4–32 символи або керівні символи
+esp_err_t auth_clear_reppw();
+AuthResult auth_check_reppw(const char *pw, uint32_t *lock_left_s, bool *just_locked, int *fails_left);
+bool auth_reppw_locked(uint32_t *lock_left_s);
+
 bool auth_session_create(char out_hex[kSessionHexLen + 1]);
 bool auth_session_valid(const char *hex);
 void auth_session_remove(const char *hex);

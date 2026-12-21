@@ -34,7 +34,8 @@ bool telegram_send(const char *html, uint8_t targets);
 bool telegram_send_chat(const char *chat_id, const char *html);
 // Те саме з кнопкою під повідомленням (chat_id = nullptr — за targets)
 constexpr uint8_t kTgKbReportLow = 1;   // «Report (Medium/Low)»
-bool telegram_send_kb(const char *chat_id, uint8_t targets, const char *html, uint8_t kb);
+// temp — повідомлення зі звітом: бот видалить його через cfg::kTempMsgTtlSec
+bool telegram_send_kb(const char *chat_id, uint8_t targets, const char *html, uint8_t kb, bool temp = false);
 
 // Веб-інтерфейс увімкнено / вимкнено — оновити останню панель /system (кнопка «Вимкнути / Увімкнути»)
 void telegram_web_state_changed();

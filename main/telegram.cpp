@@ -38,6 +38,7 @@ struct TgMsg {
     uint8_t targets;
     uint8_t sent;                        // уже доставлено (біти kTgOwner/kTgGroup)
     uint8_t kb;                          // TgKeyboard
+    uint8_t temp;                        // 1 — видалити через kTempMsgTtlSec (звіт)
     char *text;                          // у PSRAM, звільняє задача
 };
 
@@ -401,7 +402,7 @@ static bool permanent_failure(int status) { return status == 400 || status == 40
 // ---------------------------------------------------------------------------
 // Черга
 // ---------------------------------------------------------------------------
-static bool enqueue(const char *chat, uint8_t targets, const char *html, uint8_t kb = kKbNone)
+static bool enqueue(const char *chat, uint8_t targets, const char *html, uint8_t kb = kKbNone, bool temp = false)
 {
     if (!s_queue) {
         return false;
@@ -410,6 +411,7 @@ static bool enqueue(const char *chat, uint8_t targets, const char *html, uint8_t
     util_copy(m.chat, sizeof(m.chat), chat ? chat : "");
     m.targets = targets;
     m.kb = kb;
+    m.temp = temp ? 1 : 0;
     size_t len = strnlen(html, cfg::kTgMsgSize);
     m.text = static_cast<char *>(ps_alloc(len + 1));
     if (!m.text) {
@@ -436,21 +438,116 @@ static bool enqueue(const char *chat, uint8_t targets, const char *html, uint8_t
 
 bool telegram_send(const char *html, uint8_t targets) { return enqueue(nullptr, targets, html); }
 bool telegram_send_chat(const char *chat_id, const char *html) { return enqueue(chat_id, 0, html); }
-bool telegram_send_kb(const char *chat_id, uint8_t targets, const char *html, uint8_t kb)
+bool telegram_send_kb(const char *chat_id, uint8_t targets, const char *html, uint8_t kb, bool temp)
 {
-    return enqueue(chat_id, chat_id ? 0 : targets, html, kb == kTgKbReportLow ? kKbReportLow : kKbNone);
+    return enqueue(chat_id, chat_id ? 0 : targets, html, kb == kTgKbReportLow ? kKbReportLow : kKbNone, temp);
 }
 
 // true — повідомлення оброблено (доставлено або остаточно відхилено)
+// ---------------------------------------------------------------------------
+// Тимчасові повідомлення (звіт): бот видаляє їх через kTempMsgTtlSec — і в групі, і у власника. Перелік — у NVS
+// "tg_tmp", щоб видалити й після перезапуску; час — настінний (потрібен NTP)
+// ---------------------------------------------------------------------------
+struct TempMsg {
+    char chat[cfg::kChatIdMaxLen + 1];
+    int64_t msg_id;
+    int64_t del_at;   // Unix-час
+};
+static TempMsg s_temp[cfg::kTempMsgMax];
+static size_t s_temp_n = 0;
+static bool s_temp_loaded = false;
+
+static void temp_save() { storage_set_blob("tg_tmp", s_temp, s_temp_n * sizeof(TempMsg)); }
+
+static void temp_load()
+{
+    size_t len = sizeof(s_temp);
+    if (storage_get_blob("tg_tmp", s_temp, &len) == ESP_OK && len % sizeof(TempMsg) == 0) {
+        s_temp_n = len / sizeof(TempMsg);
+    } else {
+        s_temp_n = 0;
+    }
+    s_temp_loaded = true;
+}
+
+static int64_t sent_message_id();
+
+// Запам'ятати щойно надіслане повідомлення (message_id — з відповіді sendMessage у s_rx)
+static void temp_add_last(const char *chat)
+{
+    const int64_t id = sent_message_id();
+    if (id <= 0) {
+        return;
+    }
+    if (!s_temp_loaded) {
+        temp_load();
+    }
+    if (s_temp_n >= cfg::kTempMsgMax) {   // переповнено — забути найстаріше
+        memmove(&s_temp[0], &s_temp[1], (s_temp_n - 1) * sizeof(TempMsg));
+        s_temp_n--;
+    }
+    TempMsg &t = s_temp[s_temp_n++];
+    util_copy(t.chat, sizeof(t.chat), chat);
+    t.msg_id = id;
+    // Без NTP — від приблизного часу: видалиться, щойно час синхронізується й мине kTempMsgTtlSec
+    t.del_at = (time_is_synced() ? time_now() : 0) + cfg::kTempMsgTtlSec;
+    temp_save();
+}
+
+// Видалити повідомлення, чий час настав (з задачі Telegram)
+static void temp_tick()
+{
+    if (!s_temp_loaded) {
+        temp_load();
+    }
+    if (!s_temp_n || !time_is_synced()) {
+        return;
+    }
+    const int64_t now = time_now();
+    bool changed = false;
+    for (size_t i = 0; i < s_temp_n;) {
+        TempMsg &t = s_temp[i];
+        if (t.del_at < cfg::kTempMsgTtlSec * 2) {
+            t.del_at += now;   // збережено без NTP — відлік від зараз
+            changed = true;
+        }
+        if (t.del_at > now) {
+            i++;
+            continue;
+        }
+        char body[96];
+        snprintf(body, sizeof(body), "{\"chat_id\":%s,\"message_id\":%lld}", t.chat, (long long)t.msg_id);
+        const int st = http_call("deleteMessage", body);
+        // 400 — уже видалено або старше 48 год; інші помилки — повтор, але не довше доби
+        if (st == 200 || permanent_failure(st) || now - t.del_at > 24 * 3600) {
+            ESP_LOGI(TAG, "Тимчасове повідомлення %lld у чаті %s видалено: HTTP %d", (long long)t.msg_id, t.chat, st);
+            memmove(&s_temp[i], &s_temp[i + 1], (s_temp_n - i - 1) * sizeof(TempMsg));
+            s_temp_n--;
+            changed = true;
+        } else {
+            break;   // мережа — спробуємо пізніше
+        }
+    }
+    if (changed) {
+        temp_save();
+    }
+}
+
 static bool deliver(TgMsg &m)
 {
     if (m.chat[0]) {
         int st = send_text(m.chat, m.text, m.kb);
+        if (st == 200 && m.temp) {
+            temp_add_last(m.chat);
+        }
         return st == 200 || permanent_failure(st);
     }
     bool done = true;
     if ((m.targets & kTgOwner) && !(m.sent & kTgOwner) && s_tg.chat_id[0]) {
         int st = send_text(s_tg.chat_id, m.text, m.kb);
+        if (st == 200 && m.temp) {
+            temp_add_last(s_tg.chat_id);
+        }
         if (st == 200 || permanent_failure(st)) {
             m.sent |= kTgOwner;
         } else {
@@ -459,6 +556,9 @@ static bool deliver(TgMsg &m)
     }
     if ((m.targets & kTgGroup) && !(m.sent & kTgGroup) && s_tg.group_id[0]) {
         int st = send_text(s_tg.group_id, m.text, m.kb);
+        if (st == 200 && m.temp) {
+            temp_add_last(s_tg.group_id);
+        }
         if (st == 200 || permanent_failure(st)) {
             m.sent |= kTgGroup;
         } else {
@@ -816,7 +916,7 @@ static void delete_message(const char *chat, int64_t msg_id)
     char body[96];
     snprintf(body, sizeof(body), "{\"chat_id\":%s,\"message_id\":%lld}", chat, (long long)msg_id);
     int st = http_call("deleteMessage", body);
-    ESP_LOGI(TAG, "Повідомлення з PIN-кодом видалено: HTTP %d", st);
+    ESP_LOGI(TAG, "Повідомлення %lld видалено: HTTP %d", (long long)msg_id, st);
 }
 
 // message_id з відповіді sendMessage (s_rx); 0 — не знайдено
@@ -992,6 +1092,7 @@ struct TgCtx {
     const char *chat;     // звідки запит — туди й відповідь
     int64_t msg_id;       // повідомлення з командою або з натиснутою кнопкою
     bool sender_owner;    // відправник — власник (за from.id)
+    const char *from;     // id відправника ("" — невідомо)
 };
 
 static void report_reply(const TgCtx &c, bool minor, char *buf, size_t size)
@@ -1148,12 +1249,164 @@ static void respond(TgAct act, int arg, const TgCtx &c, const char *what)
     int kb = run_action(act, arg, c, buf, cfg::kTgMsgSize);
     if (buf[0]) {
         int st = send_text(c.chat, buf, kb);
+        if (st == 200 && (act == kActRepStatus || act == kActReport || act == kActReportLow)) {
+            temp_add_last(c.chat);   // відповідь на /report і «⏳ Формую…» — теж тимчасові
+        }
         ESP_LOGI(TAG, "Відповідь на %s: %u байтів -> HTTP %d", what, (unsigned)strlen(buf), st);
     }
     free(buf);
 }
 
-static void handle_command(const char *chat, const char *text, int64_t msg_id, bool sender_owner)
+// ---------------------------------------------------------------------------
+// Звіт у спільному чаті — з паролем звіту: /report (і старі /reportall тощо) просить пароль у відповідь;
+// після правильного кнопки звіту діють kRepSessionSec для того, хто його ввів, у цьому чаті
+// ---------------------------------------------------------------------------
+static bool is_report_act(TgAct a) { return a == kActRepStatus || a == kActReport || a == kActReportLow; }
+
+static bool in_group(const char *chat) { return s_tg.group_id[0] && !strcmp(chat, s_tg.group_id); }
+
+struct RepPend {
+    char chat[cfg::kChatIdMaxLen + 1];
+    char user[cfg::kChatIdMaxLen + 1];
+    int64_t expires_us;   // 0 — не чекаємо
+    TgAct act;            // що виконати після правильного пароля
+    int64_t prompt_id;    // повідомлення з проханням ввести пароль (видаляється)
+};
+static RepPend s_rpend;
+
+struct RepSess {
+    char chat[cfg::kChatIdMaxLen + 1];
+    char user[cfg::kChatIdMaxLen + 1];
+    int64_t until_us;
+};
+static RepSess s_rsess[4];
+
+static bool rep_session_ok(const char *chat, const char *user)
+{
+    const int64_t now = esp_timer_get_time();
+    for (const RepSess &s : s_rsess) {
+        if (s.until_us > now && user[0] && !strcmp(s.chat, chat) && !strcmp(s.user, user)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void rep_session_start(const char *chat, const char *user)
+{
+    const int64_t now = esp_timer_get_time();
+    RepSess *slot = &s_rsess[0];
+    for (RepSess &s : s_rsess) {
+        if ((!strcmp(s.chat, chat) && !strcmp(s.user, user)) || s.until_us < slot->until_us) {
+            slot = &s;
+            if (!strcmp(s.chat, chat) && !strcmp(s.user, user)) {
+                break;
+            }
+        }
+    }
+    util_copy(slot->chat, sizeof(slot->chat), chat);
+    util_copy(slot->user, sizeof(slot->user), user);
+    slot->until_us = now + static_cast<int64_t>(cfg::kRepSessionSec) * 1000000;
+}
+
+static void send_temp(const char *chat, const char *text)
+{
+    if (send_text(chat, text) == 200) {
+        temp_add_last(chat);
+    }
+}
+
+// Команда звіту в групі без сесії: попросити пароль. false — виконувати команду не треба
+static void ask_reppw(const TgCtx &c, TgAct act)
+{
+    if (auth_reppw_locked(nullptr)) {
+        return;   // блокування — мовчки
+    }
+    if (!auth_has_reppw()) {
+        send_temp(c.chat, "🔒 Звіт у спільному чаті захищено паролем, але його ще не задано. Власник може задати "
+                          "пароль звіту у веб-інтерфейсі (вкладка «Безпека»).");
+        return;
+    }
+    util_copy(s_rpend.chat, sizeof(s_rpend.chat), c.chat);
+    util_copy(s_rpend.user, sizeof(s_rpend.user), c.from);
+    s_rpend.expires_us = esp_timer_get_time() + static_cast<int64_t>(cfg::kRepPwTtlSec) * 1000000;
+    s_rpend.act = act;
+    s_rpend.prompt_id = 0;
+    char text[256];
+    snprintf(text, sizeof(text), "🔐 Звіт вразливостей\n\nВведіть пароль звіту у відповідь на це повідомлення (протягом %u хв).",
+             (unsigned)(cfg::kRepPwTtlSec / 60));
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        return;
+    }
+    cJSON_AddStringToObject(root, "chat_id", c.chat);
+    cJSON_AddStringToObject(root, "text", text);
+    cJSON *m = cJSON_AddObjectToObject(root, "reply_markup");
+    if (m) {
+        cJSON_AddTrueToObject(m, "force_reply");
+        cJSON_AddStringToObject(m, "input_field_placeholder", "Пароль звіту");
+        cJSON_AddTrueToObject(m, "selective");   // лише автору команди
+    }
+    if (c.msg_id > 0) {
+        cJSON *rp = cJSON_AddObjectToObject(root, "reply_parameters");
+        if (rp) {
+            cJSON_AddNumberToObject(rp, "message_id", static_cast<double>(c.msg_id));
+            cJSON_AddTrueToObject(rp, "allow_sending_without_reply");
+        }
+    }
+    bool ok = cJSON_PrintPreallocated(root, s_tx, cfg::kTgTxBufSize, false);
+    cJSON_Delete(root);
+    int st = ok ? http_call("sendMessage", s_tx) : 400;
+    if (st == 200) {
+        s_rpend.prompt_id = sent_message_id();
+        temp_add_last(c.chat);
+    }
+    ESP_LOGI(TAG, "Запит пароля звіту в чаті %s -> HTTP %d", c.chat, st);
+}
+
+// Відповідь із паролем звіту
+static void handle_reppw(const char *chat, const char *from, const char *pw, int64_t msg_id, bool sender_owner)
+{
+    delete_message(chat, msg_id);   // у групі — якщо бот адмін з правом видаляти
+    const RepPend p = s_rpend;
+    if (esp_timer_get_time() > p.expires_us) {
+        s_rpend.expires_us = 0;
+        send_temp(chat, "⌛ Час на введення пароля звіту вийшов. Повторіть /report.");
+        return;
+    }
+    uint32_t lock_s = 0;
+    bool just_locked = false;
+    int left = 0;
+    const AuthResult r = auth_check_reppw(pw, &lock_s, &just_locked, &left);
+    if (r == AuthResult::Wrong) {
+        char buf[160];
+        snprintf(buf, sizeof(buf), "❌ Невірний пароль звіту. Залишилось спроб: %d.", left);
+        send_temp(chat, buf);
+        return;   // чекаємо далі (до kRepPwTtlSec)
+    }
+    s_rpend.expires_us = 0;
+    if (r == AuthResult::Locked) {
+        if (just_locked) {
+            char buf[400];
+            snprintf(buf, sizeof(buf),
+                     "🔒 <b>Захист звіту</b>\n\n%d невірних паролів звіту поспіль у спільному чаті. /report і кнопки звіту "
+                     "в групі заблоковано на %u хв.\n\nЯкщо це хтось чужий — змініть пароль звіту у веб-інтерфейсі "
+                     "(вкладка «Безпека»).",
+                     cfg::kRepPwMaxFails, (unsigned)(cfg::kRepPwLockSec / 60));
+            telegram_send(buf, kTgAll);
+        }
+        return;
+    }
+    if (p.prompt_id > 0) {
+        delete_message(chat, p.prompt_id);
+    }
+    rep_session_start(chat, from);
+    ESP_LOGI(TAG, "Пароль звіту вірний (чат %s, користувач %s)", chat, from);
+    const TgCtx c = {chat, msg_id, sender_owner, from};
+    respond(p.act, -1, c, "пароль звіту");
+}
+
+static void handle_command(const char *chat, const char *text, int64_t msg_id, bool sender_owner, const char *from)
 {
     // "/CVE@BotName args" -> "cve"; команди для іншого бота ігноруємо
     char cmd[32] = {};
@@ -1171,11 +1424,15 @@ static void handle_command(const char *chat, const char *text, int64_t msg_id, b
         }
     }
     ESP_LOGI(TAG, "Команда /%s з чату %s", cmd, chat);
-    const TgCtx c = {chat, msg_id, sender_owner};
+    const TgCtx c = {chat, msg_id, sender_owner, from};
     TgAct act;
     int arg;
     if (!find_command(cmd, &act, &arg)) {
         send_text(chat, "Невідома команда. /info — список команд");
+        return;
+    }
+    if (is_report_act(act) && in_group(chat) && !rep_session_ok(chat, from)) {
+        ask_reppw(c, act);
         return;
     }
     char what[40];
@@ -1314,7 +1571,8 @@ static void refresh_panel()
     ESP_LOGI(TAG, "Панель /system оновлено (веб-інтерфейс %s) -> HTTP %d", web_server_enabled() ? "увімкнено" : "вимкнено", st);
 }
 
-static void handle_callback(const char *chat, const char *id, const char *data, bool sender_owner, int64_t msg_id)
+static void handle_callback(const char *chat, const char *id, const char *data, bool sender_owner, int64_t msg_id,
+                            const char *from)
 {
     TgAct act;
     int arg;
@@ -1336,6 +1594,13 @@ static void handle_callback(const char *chat, const char *id, const char *data, 
         answer_callback(id, alert);
         return;
     }
+    if (is_report_act(act) && in_group(chat) && !rep_session_ok(chat, from)) {
+        char alert[200];
+        snprintf(alert, sizeof(alert), "🔒 Звіт захищено паролем: надішліть /report і введіть пароль звіту (кнопки діють %u хв після пароля).",
+                 (unsigned)(cfg::kRepSessionSec / 60));
+        answer_callback(id, alert);
+        return;
+    }
     if (act == kActCveSev) {
         answer_callback(id, "🔎 Шукаю на fortiguard.fortinet.com…", false);
     } else {
@@ -1347,7 +1612,7 @@ static void handle_callback(const char *chat, const char *id, const char *data, 
     if (act == kActResetFw || act == kActResetCve || act == kActResetNo || act == kActOtaInstall) {
         remove_keyboard(chat, msg_id);   // щоб не підтвердити двічі
     }
-    const TgCtx c = {chat, msg_id, sender_owner};
+    const TgCtx c = {chat, msg_id, sender_owner, from};
     char what[40];
     snprintf(what, sizeof(what), "кнопку %.20s", data);
     respond(act, arg, c, what);
@@ -1401,7 +1666,7 @@ static void process_updates()
             cJSON *cmid = cJSON_GetObjectItem(cJSON_GetObjectItem(cb, "message"), "message_id");
             handle_callback(cchat, cbid->valuestring, cbdata->valuestring,
                             s_tg.chat_id[0] && !strcmp(cfrom, s_tg.chat_id),
-                            cJSON_IsNumber(cmid) ? static_cast<int64_t>(cmid->valuedouble) : 0);
+                            cJSON_IsNumber(cmid) ? static_cast<int64_t>(cmid->valuedouble) : 0, cfrom);
             continue;
         }
         cJSON *msg = cJSON_GetObjectItem(u, "message");
@@ -1433,10 +1698,18 @@ static void process_updates()
             // Відповідь з PIN-кодом: лише власник, лише цифри, у тому чаті, де чекаємо
             if (s_pend.kind != kPinNone && sender_owner && all_digits(txt->valuestring) && !strcmp(s_pend.chat, chat_s)) {
                 handle_pin(chat_s, txt->valuestring, msg_id);
+            } else if (s_rpend.expires_us && s_rpend.prompt_id > 0 && from_s[0] && !strcmp(s_rpend.chat, chat_s) &&
+                       !strcmp(s_rpend.user, from_s) &&
+                       cJSON_IsNumber(cJSON_GetObjectItem(cJSON_GetObjectItem(msg, "reply_to_message"), "message_id")) &&
+                       static_cast<int64_t>(cJSON_GetObjectItem(cJSON_GetObjectItem(msg, "reply_to_message"), "message_id")
+                                                ->valuedouble) == s_rpend.prompt_id) {
+                // Пароль звіту: від того, хто викликав /report, у тому ж чаті і саме відповіддю на запит бота
+                // (звичайні повідомлення учасника тим часом не чіпаємо)
+                handle_reppw(chat_s, from_s, txt->valuestring, msg_id, sender_owner);
             }
             continue;
         }
-        handle_command(chat_s, txt->valuestring, msg_id, sender_owner);
+        handle_command(chat_s, txt->valuestring, msg_id, sender_owner, from_s);
     }
     cJSON_Delete(root);
 }
@@ -1644,6 +1917,7 @@ static void telegram_task(void *)
         if (s_panel_refresh.exchange(false)) {
             refresh_panel();
         }
+        temp_tick();
         if (s_check_req.exchange(false)) {
             do_check();
         }

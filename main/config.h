@@ -167,6 +167,17 @@ constexpr int kPinMaxFails = 3;                        // невірних сп�
 constexpr uint32_t kPinLockSec = 30 * 60;              // команди з PIN-кодом мовчки ігноруються
 constexpr uint32_t kPinTtlSec = 120;                   // скільки бот чекає на PIN-код у відповідь
 constexpr uint32_t kAdminSessionSec = 10 * 60;         // /system: скільки діють адмін-кнопки після PIN-коду
+// Пароль звіту для спільного чату: /report і кнопки звіту в групі (будь-хто з учасників, хто знає пароль)
+constexpr size_t kRepPwMinLen = 4;                     // символів
+constexpr size_t kRepPwMaxChars = 32;
+constexpr size_t kRepPwMaxBytes = 64;                  // UTF-8 (кирилиця — 2 байти на символ)
+constexpr int kRepPwMaxFails = 5;                      // невірних поспіль — блокування
+constexpr uint32_t kRepPwLockSec = 30 * 60;
+constexpr uint32_t kRepPwTtlSec = 120;                 // скільки бот чекає на пароль у відповідь
+constexpr uint32_t kRepSessionSec = 10 * 60;           // кнопки звіту діють стільки після пароля (для того, хто ввів)
+// Повідомлення зі звітом (плановий, на запит, відповідь на /report) бот видаляє через стільки — і в групі, і у власника
+constexpr int64_t kTempMsgTtlSec = 30 * 60;
+constexpr size_t kTempMsgMax = 32;                     // скільки повідомлень чекають на видалення (NVS "tg_tmp")
 constexpr uint32_t kLoginAlertRepeatSec = 15 * 60;
 constexpr uint32_t kSessionTtlSec = 24 * 3600;
 constexpr size_t kMaxSessions = 4;

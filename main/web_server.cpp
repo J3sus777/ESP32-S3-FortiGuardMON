@@ -1337,6 +1337,60 @@ static esp_err_t h_pin_reset(httpd_req_t *req)
     return json_ok(req);
 }
 
+// Пароль звіту для спільного чату
+static esp_err_t h_reppw_get(httpd_req_t *req)
+{
+    if (!require_auth(req)) {
+        return ESP_OK;
+    }
+    char json[48];
+    snprintf(json, sizeof(json), "{\"set\":%s}", auth_has_reppw() ? "true" : "false");
+    return send_json(req, "200 OK", json);
+}
+
+static esp_err_t h_reppw_post(httpd_req_t *req)
+{
+    if (!require_auth(req)) {
+        return ESP_OK;
+    }
+    char body[cfg::kHttpMaxBody];
+    char pw[cfg::kRepPwMaxBytes * 3 + 1] = "";   // до декодування %XX (кирилиця — 6 символів на літеру)
+    if (!read_body(req, body, sizeof(body))) {
+        return ESP_OK;
+    }
+    const bool have = form_get(body, "pw", pw, sizeof(pw));
+    memset(body, 0, sizeof(body));
+    esp_err_t err = have ? auth_set_reppw(pw) : ESP_ERR_INVALID_ARG;
+    memset(pw, 0, sizeof(pw));
+    if (err == ESP_ERR_INVALID_ARG) {
+        return json_err(req, "400 Bad Request", "Пароль звіту — від 4 до 32 символів");
+    }
+    if (err != ESP_OK) {
+        return json_err(req, "500 Internal Server Error", "Не вдалося зберегти пароль звіту");
+    }
+    return json_ok(req);
+}
+
+static esp_err_t h_reppw_reset(httpd_req_t *req)
+{
+    if (!require_auth(req)) {
+        return ESP_OK;
+    }
+    char body[cfg::kHttpMaxBody];
+    if (!read_body(req, body, sizeof(body))) {
+        return ESP_OK;
+    }
+    const bool ok = confirm_password(req, body);
+    memset(body, 0, sizeof(body));
+    if (!ok) {
+        return ESP_OK;
+    }
+    if (auth_clear_reppw() != ESP_OK) {
+        return json_err(req, "500 Internal Server Error", "Не вдалося скинути пароль звіту");
+    }
+    return json_ok(req);
+}
+
 static SemaphoreHandle_t s_web_mtx;
 
 // Під s_web_mtx
@@ -1390,6 +1444,9 @@ static esp_err_t start_server()
         {"/api/pin", HTTP_GET, h_pin_get},
         {"/api/pin", HTTP_POST, h_pin_post},
         {"/api/pin/reset", HTTP_POST, h_pin_reset},
+        {"/api/reppw", HTTP_GET, h_reppw_get},
+        {"/api/reppw", HTTP_POST, h_reppw_post},
+        {"/api/reppw/reset", HTTP_POST, h_reppw_reset},
         {"/*", HTTP_GET, h_redirect},   // будь-яка інша сторінка (зокрема перевірки captive portal) — на головну
     };
 

@@ -1857,7 +1857,7 @@ static int rep_collect(int p, uint8_t plat, const char *ver, ListScan *s, Recent
 
 static void rep_send(const char *text, uint8_t kb = 0)
 {
-    telegram_send_kb(s_rep_chat[0] ? s_rep_chat : nullptr, kTgAll, text, kb);
+    telegram_send_kb(s_rep_chat[0] ? s_rep_chat : nullptr, kTgAll, text, kb, true);   // видалиться через 30 хв
     vTaskDelay(pdMS_TO_TICKS(1500));   // не переповнити чергу Telegram
 }
 

@@ -507,6 +507,22 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 <button class="btn sec" id="pinrst">Скинути PIN-код</button>
 <div class="msg" id="pinm"></div>
 </div>
+<div class="card">
+<h3>Пароль звіту для спільного чату</h3>
+<p class="muted">У груповому чаті /report і кнопки «Report (Critical/High)» / «Report (Medium/Low)» працюють лише після
+цього пароля (кнопки — 10 хв для того, хто його ввів). Його можна дати учасникам групи — PIN-код адмін-команд він не розкриває.
+Поки пароль не задано, звіт у групі на запит недоступний. Повідомлення зі звітом бот видаляє через 30 хв.</p>
+<div class="row"><span>Пароль звіту</span><span id="rpwst">—</span></div>
+<form id="rpwf" style="margin-top:14px">
+<label>Новий пароль звіту (4–32 символи)</label>
+<input type="password" id="rpw1" minlength="4" maxlength="32" autocomplete="new-password" required>
+<label>Повторіть пароль звіту</label>
+<input type="password" id="rpw2" minlength="4" maxlength="32" autocomplete="new-password" required>
+<input type="submit" class="btn" value="ЗБЕРЕГТИ ПАРОЛЬ ЗВІТУ">
+</form>
+<button class="btn sec" id="rpwrst">Скинути пароль звіту</button>
+<div class="msg" id="rpwm"></div>
+</div>
 <div class="card" id="logoutc"><button class="btn sec" id="logout">Вийти</button></div>
 </section>
 
@@ -846,7 +862,17 @@ $('pwrst').onclick=async()=>{const c=$('cur').value;
   if(j.ok){$('pwf').reset();applyPw(false);msg('pwm','Пароль скинуто. Задайте новий, щоб захистити сторінку',true);}
   else msg('pwm',j.error,false);}catch(x){}};
 // ---------- PIN-код для Telegram ----------
-async function loadPin(){try{const j=await api('/api/pin');set('pinst',j.set?'задано':'не задано');$('pinrst').disabled=!j.set;}catch(e){}}
+async function loadPin(){try{const j=await api('/api/pin');set('pinst',j.set?'задано':'не задано');$('pinrst').disabled=!j.set;}catch(e){}
+ try{const r=await api('/api/reppw');set('rpwst',r.set?'задано':'не задано');$('rpwrst').disabled=!r.set;}catch(e){}}
+$('rpwf').onsubmit=async e=>{e.preventDefault();
+ const a=$('rpw1').value,b=$('rpw2').value,n=[...a].length;
+ if(n<4||n>32){msg('rpwm','Пароль звіту — від 4 до 32 символів',false);return;}
+ if(a!==b){msg('rpwm','Паролі не збігаються',false);return;}
+ try{const j=await api('/api/reppw',{pw:a});$('rpwf').reset();msg('rpwm',j.ok?'Пароль звіту збережено ✅':j.error,j.ok);loadPin();}catch(x){}};
+$('rpwrst').onclick=async()=>{
+ const pw=await askPw('Скинути пароль звіту?\nУ груповому чаті /report і кнопки звіту не працюватимуть, доки не задасте новий.','rpwm');
+ if(pw===null)return;
+ try{const j=await api('/api/reppw/reset',{password:pw});msg('rpwm',j.ok?'Пароль звіту скинуто':j.error,j.ok);loadPin();}catch(x){}};
 $('pinf').onsubmit=async e=>{e.preventDefault();
  const a=$('pin1').value,b=$('pin2').value;
  if(!/^[0-9]{4,8}$/.test(a)){msg('pinm','PIN-код — від 4 до 8 цифр',false);return;}
