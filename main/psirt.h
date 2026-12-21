@@ -72,4 +72,5 @@ bool report_request(const char *chat, bool minor);
 void report_tick();                                          // розклад (викликати раз на кілька секунд)
 bool report_json(char *buf, size_t size);
 // /reportstatus (brief = false) і рядки для /status (brief = true)
-void report_status_text(char *buf, size_t size, bool brief);                    // налаштування й стан для веб-інтерфейсу
+// brief — стан і розклад для /System; інакше — версії обладнання для /Report
+void report_status_text(char *buf, size_t size, bool brief);

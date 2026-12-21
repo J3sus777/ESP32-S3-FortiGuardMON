@@ -2350,12 +2350,21 @@ void report_status_text(char *buf, size_t size, bool brief)
         util_fmt_datetime(s_rep_last_ts, last, sizeof(last));
     }
     rep_next_str(rs, next, sizeof(next));
-    if (brief) {
-        if (on) {
-            snprintf(buf, size, "Звіт вразливостей: Налаштовано%s\nОстанній звіт: %s\nНаступний плановий звіт: %s\n",
-                     s_rep_busy ? " · формується…" : "", last, next);
-        } else {
-            snprintf(buf, size, "Звіт вразливостей: Не налаштовано\n");
+    if (!brief) {
+        // /Report: стан і розклад — у /System; тут версії обладнання (і кнопки звіту)
+        snprintf(buf, size, "📊 <b>Звіт вразливостей</b>\n<b>Версії обладнання:</b>\n");
+        if (!any) {
+            util_append(buf, size, "не задано\n");
+        }
+        for (int p = 0; p < kPsCount; p++) {
+            if (rs.ver[p][0]) {
+                char e[cfg::kRepVerLen * 2];
+                util_html_escape(e, sizeof(e), rs.ver[p]);
+                util_append(buf, size, "%s — %s\n", kPsName[p], e);
+            }
+        }
+        if (!any) {
+            util_append(buf, size, "\nВерсії й розклад задаються у веб-інтерфейсі: «Звіт» → «Звіт вразливостей».");
         }
         return;
     }
@@ -2376,26 +2385,12 @@ void report_status_text(char *buf, size_t size, bool brief)
         snprintf(freq, sizeof(freq), "не надсилати");
         break;
     }
+    // /System: стан і розклад (без заголовка)
     snprintf(buf, size,
-             "📊 <b>Звіт вразливостей</b>\n"
              "Стан: %s%s\n"
              "Періодичність: %s\n"
              "Останній звіт: %s\n"
-             "Наступний плановий звіт: %s\n"
-             "\n<b>Версії обладнання:</b>\n",
+             "Наступний плановий звіт: %s\n",
              on ? "Налаштовано" : "Не налаштовано", s_rep_busy ? " · формується…" : "", freq, last,
              rs.freq != kRepOff ? next : "—");
-    if (!any) {
-        util_append(buf, size, "не задано\n");
-    }
-    for (int p = 0; p < kPsCount; p++) {
-        if (rs.ver[p][0]) {
-            char e[cfg::kRepVerLen * 2];
-            util_html_escape(e, sizeof(e), rs.ver[p]);
-            util_append(buf, size, "%s — %s\n", kPsName[p], e);
-        }
-    }
-    if (!any) {
-        util_append(buf, size, "\nВерсії й розклад задаються у веб-інтерфейсі: «Звіт» → «Звіт вразливостей».");
-    }
 }

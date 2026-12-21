@@ -321,8 +321,8 @@ static void add_keyboard(cJSON *root, int kb)
         kb_button(row, "🔄 Перевірити релізи", "a:f");
         kb_button(row, "🔄 Перевірити CVE", "a:c");
         row = kb_row(rows);
-        kb_button(row, "Firmware фільтр", "s:ff");
-        kb_button(row, "CVE фільтр", "s:cf");
+        kb_button(row, "🛡 Firmware фільтр", "s:ff");
+        kb_button(row, "🚨 CVE фільтр", "s:cf");
         row = kb_row(rows);
         kb_button(row, "🗑 Обнулити Firmware", "a:rf");
         kb_button(row, "🗑 Обнулити CVE", "a:rc");
@@ -659,10 +659,11 @@ static void set_commands()
     ok = set_commands_scope(s_tg.chat_id, true) && ok;            // власник — усі
     if (s_tg.group_id[0]) {
         ok = set_commands_scope(s_tg.group_id, false) && ok;      // група
-        // Власник у групі бачить і /system. Не вдалося (власника немає в групі) — не страшно, команда й так працює
-        if (!set_commands_scope(s_tg.group_id, true, s_tg.chat_id)) {
-            ESP_LOGW(TAG, "Меню власника в групі не задано");
-        }
+        // Власник у групі бачить те саме меню, що й усі (без /system): прибрати колишнє окреме меню власника
+        char body[160];
+        snprintf(body, sizeof(body), "{\"scope\":{\"type\":\"chat_member\",\"chat_id\":%s,\"user_id\":%s}}",
+                 s_tg.group_id, s_tg.chat_id);
+        http_call("deleteMyCommands", body);
     }
     if (ok) {
         s_commands_set = true;
@@ -889,6 +890,8 @@ static void build_system(char *buf, size_t size)
         appendf(buf, size, &o, "🛡 <b>Релізи:</b>\n%s\n", sec);
         psirt_check_lines(sec, 768);
         appendf(buf, size, &o, "🚨 <b>Вразливості:</b>\n%s\n", sec);
+        report_status_text(sec, 768, true);
+        appendf(buf, size, &o, "📊 <b>Звіт вразливостей:</b>\n%s\n", sec);
         free(sec);
     }
     // Стан джерел даних — як на вкладці «Стан» у веб-інтерфейсі

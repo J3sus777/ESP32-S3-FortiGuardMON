@@ -2074,8 +2074,7 @@ void fortios_fct_plat_text(char *buf, size_t size)
 void fortios_status_text(char *buf, size_t size)
 {
     Guard g;
-    snprintf(buf, size, "🛡 <b>Релізи</b>\nВідомих релізів: %u\n\nАктуальні релізи продукту — кнопками нижче.",
-             (unsigned)s_known_n);
+    snprintf(buf, size, "🛡 <b>Релізи</b>\nВідомих релізів: %u", (unsigned)s_known_n);
 }
 
 void fortios_check_lines(char *buf, size_t size)
@@ -2099,8 +2098,9 @@ void fortios_check_lines(char *buf, size_t size)
         snprintf(err, sizeof(err), " ❌ %s", e);
     }
     snprintf(buf, size,
-             "Остання перевірка: %s%s\nОстання успішна: %s\nПеревірка кожні: %s\nНаступна перевірка через: %s\n",
-             last, err, ok, every, next);
+             "Остання перевірка: %s%s\nОстання успішна: %s\nПеревірка кожні: %s\nНаступна перевірка через: %s\n"
+             "Відомих релізів: %u\n",
+             last, err, ok, every, next, (unsigned)s_known_n);
 }
 
 void fortios_filter_text(char *buf, size_t size)
