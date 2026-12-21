@@ -471,7 +471,7 @@ static esp_err_t h_status(httpd_req_t *req)
 
     char ntp[96];
     time_sync_server(ntp, sizeof(ntp));
-    constexpr size_t kJsonSize = 6144;   // стан + health (6 джерел)
+    constexpr size_t kJsonSize = 8192;   // стан + health (6 джерел) + стан доставки Telegram
     char *json = static_cast<char *>(heap_caps_malloc(kJsonSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!json) {
         return send_json(req, "500 Internal Server Error", "{\"error\":\"мало пам'яті\"}");
@@ -499,7 +499,10 @@ static esp_err_t h_status(httpd_req_t *req)
         char fwe[320];
         ota_status_line(fwl, sizeof(fwl));
         util_json_escape(fwe, sizeof(fwe), fwl);
-        util_append(json, kJsonSize, ",\"ntp\":\"%s\",\"fwst\":\"%s\",\"health\":", ntp, fwe);
+        util_append(json, kJsonSize, ",\"ntp\":\"%s\",\"fwst\":\"%s\",\"tgd\":", ntp, fwe);
+        jl = strlen(json);
+        telegram_status_json(json + jl, kJsonSize - jl - 1);   // стан доставки: власник, група, черга
+        util_append(json, kJsonSize, ",\"health\":");
         jl = strlen(json);
         health_json(json + jl, kJsonSize - jl - 1);
         util_append(json, kJsonSize, "}");
@@ -832,7 +835,11 @@ static esp_err_t h_report_send(httpd_req_t *req)
     if (!auth_has_reppw()) {
         return json_err(req, "400 Bad Request", "Спершу задайте пароль звіту (вкладка «Безпека») — без нього звіт не надсилається");
     }
-    if (!report_request(nullptr, !strcmp(v, "1"))) {
+    const RepReq rr = report_request(nullptr, !strcmp(v, "1"));
+    if (rr == kRepReqSchedPending) {
+        return json_err(req, "409 Conflict", "Плановий звіт ще надсилається — спробуйте пізніше");
+    }
+    if (rr != kRepReqOk) {
         return json_err(req, "409 Conflict", "Звіт уже формується");
     }
     return json_ok(req);

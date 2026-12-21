@@ -330,6 +330,109 @@ static void known_add(uint32_t h)
     s_known[s_known_n++] = h;
 }
 
+// ---------------------------------------------------------------------------
+// Сповіщення «в дорозі»: поставлено в чергу Telegram, доставку ще не підтверджено (під Guard). Відомим запис стає
+// лише в колбеку fos_tg_done; після перезапуску посеред доставки наступна перевірка знайде його у стрічці знову
+// ---------------------------------------------------------------------------
+static uint32_t s_fly[cfg::kFosMaxItems];        // релізи (хеші записів)
+static size_t s_fly_n = 0;
+static uint32_t s_rn_fly[cfg::kRnPendingMax];    // «Опубліковано Release Notes» (rn_hash)
+static size_t s_rn_fly_n = 0;
+
+static bool set_has(const uint32_t *a, size_t n, uint32_t h)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (a[i] == h) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void set_del(uint32_t *a, size_t *n, uint32_t h)
+{
+    for (size_t i = 0; i < *n; i++) {
+        if (a[i] == h) {
+            a[i] = a[--*n];
+            return;
+        }
+    }
+}
+
+// Посилання на очікувані Release Notes: хеш продукту й версії
+static uint32_t rn_hash(int prod, const char *ver)
+{
+    char k[40];
+    snprintf(k, sizeof(k), "%d:%s", prod, ver);
+    return util_fnv1a(k);
+}
+
+static void save_pending();
+
+// Колбек Telegram: сповіщення оброблено (доставлено або остаточна помилка)
+static void fos_tg_done(uint8_t origin, const uint32_t *refs, size_t n, bool delivered)
+{
+    Guard g;
+    if (origin == kTgOrigRn) {
+        // Release Notes — більше не чекаємо
+        for (size_t i = 0; i < n; i++) {
+            set_del(s_rn_fly, &s_rn_fly_n, refs[i]);
+            for (size_t k = 0; k < s_pend_n; k++) {
+                if (rn_hash(s_pend[k].prod, s_pend[k].ver) == refs[i]) {
+                    memmove(&s_pend[k], &s_pend[k + 1], (s_pend_n - k - 1) * sizeof(Pending));
+                    s_pend_n--;
+                    break;
+                }
+            }
+        }
+        save_pending();
+    } else {
+        // Релізи — відомі в будь-якому разі (інакше повтори щоперевірки були б нескінченні)
+        for (size_t i = 0; i < n; i++) {
+            set_del(s_fly, &s_fly_n, refs[i]);
+            known_add(refs[i]);
+        }
+        storage_set_blob("fos_known", s_known, s_known_n * sizeof(uint32_t));
+    }
+    if (!delivered) {
+        ESP_LOGW(TAG, "Сповіщення (%s, записів: %u) не доставлено — більше не надсилаю",
+                 origin == kTgOrigRn ? "Release Notes" : "релізи", (unsigned)n);
+    }
+}
+
+// Поставити сповіщення в чергу Telegram (чекати місця до kTgEnqueueWaitMs); refs — «в дорозі» до колбека.
+// false — черга (або множина «в дорозі») повна: нічого не позначено
+static bool fos_enqueue(const char *text, const uint32_t *refs, size_t n, uint8_t origin)
+{
+    uint32_t *set = origin == kTgOrigRn ? s_rn_fly : s_fly;
+    size_t *sn = origin == kTgOrigRn ? &s_rn_fly_n : &s_fly_n;
+    const size_t cap = origin == kTgOrigRn ? cfg::kRnPendingMax : cfg::kFosMaxItems;
+    {
+        Guard g;
+        if (*sn + n > cap) {
+            return false;
+        }
+        for (size_t i = 0; i < n; i++) {   // до постановки: колбек може спрацювати раніше, ніж ми повернемося
+            set[(*sn)++] = refs[i];
+        }
+    }
+    TgSendOpts o;
+    o.html = text;
+    o.targets = kTgAll;
+    o.wait_ms = cfg::kTgEnqueueWaitMs;
+    o.origin = origin;
+    o.refs = refs;
+    o.nrefs = n;
+    if (telegram_send_ex(o)) {
+        return true;
+    }
+    Guard g;
+    for (size_t i = 0; i < n; i++) {
+        set_del(set, sn, refs[i]);
+    }
+    return false;
+}
+
 void fortios_get_settings(FosSettings *out)
 {
     Guard g;
@@ -1956,6 +2059,13 @@ static void recheck_pending()
         bool drop = false;
         int prod = list[i].prod < kProdCount ? list[i].prod : static_cast<int>(kProdFortiOS);
         const char *name = kPlatforms[prod].name;
+        const uint32_t h = rn_hash(list[i].prod, list[i].ver);
+        {
+            Guard g;
+            if (set_has(s_rn_fly, s_rn_fly_n, h)) {
+                continue;   // сповіщення вже в дорозі — прибере колбек після доставки
+            }
+        }
         if (now && list[i].since && now - list[i].since > cfg::kRnPendingMaxSec) {
             ESP_LOGW(TAG, "Release Notes %s %s так і не з'явилися за 14 днів — більше не чекаю", name, list[i].ver);
             drop = true;
@@ -1966,8 +2076,13 @@ static void recheck_pending()
             snprintf(text, sizeof(text),
                      "📄 <b>Опубліковано Release Notes %s %s</b>\n<a href=\"%s\">%s %s Release Notes</a>", name,
                      list[i].ver, url, name, list[i].ver);
-            telegram_send(text, kTgAll);
-            drop = true;
+            if (!telegram_configured()) {
+                ESP_LOGW(TAG, "Telegram не налаштовано — Release Notes %s %s більше не чекаю", name, list[i].ver);
+                drop = true;
+            } else if (!fos_enqueue(text, &h, 1, kTgOrigRn)) {
+                ESP_LOGW(TAG, "Черга Telegram повна — Release Notes %s %s повідомлю наступного разу", name, list[i].ver);
+            }
+            // Поставлено в чергу — з очікуваних прибере колбек (fos_tg_done) після доставки
         }
         if (drop) {
             Guard g;
@@ -2003,6 +2118,17 @@ static void finish(bool ok, const char *text)
         telegram_send_chat(chat, msg);
     }
 }
+
+// Робочі масиви process_group() (PSRAM; лише задача fortios)
+struct FosWork {
+    int new_idx[cfg::kFosMaxItems];
+    int notify_idx[cfg::kFosMaxItems];
+    int cl_of[cfg::kFosMaxItems];
+    uint32_t refs[cfg::kFosMaxItems];
+    int starts[cfg::kFosMaxItems + 1];   // межі частин зведення
+    char tail[1024];                     // посилання наприкінці зведення
+};
+static FosWork *s_work;
 
 // Обробити записи групи продуктів; t — підсумок одним рядком.
 // FortiClient: нові записи однієї версії на різних платформах — одним повідомленням.
@@ -2086,26 +2212,37 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
         }
     }
 
-    // Нові записи — від старішого до новішого (у стрічці новіші перші)
-    int new_idx[cfg::kFosMaxItems];
+    // Нові записи — від старішого до новішого (у стрічці новіші перші). Відомим запис стає, лише коли Telegram
+    // підтвердив доставку (fos_tg_done); поки сповіщення в дорозі — запис не вважається новим
+    // Робочі масиви — у PSRAM (s_work, лише задача fortios)
+    int *const new_idx = s_work->new_idx;
+    int *const notify_idx = s_work->notify_idx;
+    int *const cl_of = s_work->cl_of;   // номер повідомлення (FortiClient: одна версія — одне повідомлення)
+    uint32_t *const refs = s_work->refs;
     int new_n = 0;
     {
         Guard g;
         for (int i = n - 1; i >= 0; i--) {
-            if ((gm & (1u << items[i].prod)) && !known_has(items[i].hash)) {
+            if ((gm & (1u << items[i].prod)) && !known_has(items[i].hash) && !set_has(s_fly, s_fly_n, items[i].hash)) {
                 new_idx[new_n++] = i;
             }
         }
     }
-    int notify_idx[cfg::kFosMaxItems];
-    int cl_of[cfg::kFosMaxItems];   // номер повідомлення (FortiClient: одна версія — одне повідомлення)
+    const bool tg_ok = telegram_configured();
     int notify_n = 0;
     int ncl = 0;
+    int skipped = 0;   // не за фільтром (або Telegram не налаштовано) — відомі одразу
     for (int k = 0; k < new_n; k++) {
         const FosItem &it = items[new_idx[k]];
         bool wanted = prod_enabled(set, it.prod) && (!it.fips || set.fips);
         ESP_LOGI(TAG, "Новий запис: %s (%s)", it.title, wanted ? "сповіщення" : "не за фільтром");
-        if (!wanted) {
+        if (wanted && !tg_ok) {
+            ESP_LOGW(TAG, "Telegram не налаштовано — %s позначено відомим без сповіщення", it.title);
+        }
+        if (!wanted || !tg_ok) {
+            Guard g;
+            known_add(it.hash);
+            skipped++;
             continue;
         }
         int c = -1;
@@ -2117,27 +2254,86 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
         cl_of[notify_n] = c >= 0 ? c : ncl++;
         notify_idx[notify_n++] = new_idx[k];
     }
+    if (skipped) {
+        Guard g;
+        save_known();
+    }
 
+    int queued = 0;          // записів, чиї сповіщення поставлено в чергу
+    bool queue_full = false;
     if (text && ncl > cfg::kFosMaxNotifyPerCheck) {
-        snprintf(text, cfg::kTgMsgSize, "🆕 <b>Нові релізи %s (%d)</b>\n\n", gname, notify_n);
-        for (int k = 0; k < notify_n; k++) {
-            const FosItem &it = items[notify_idx[k]];
+        // Зведення: кожен запис — у тексті; не вміщується в ліміт Telegram — частинами «… · частина k» (refs частини —
+        // лише її записи), посилання завантаження й продукту — наприкінці останньої частини
+        char line[kTitleLen * 2 + 200];
+        char head[160];
+        char *const tail = s_work->tail;
+        constexpr size_t kTailSize = sizeof(s_work->tail);
+        tail[0] = '\0';
+        util_append(tail, kTailSize, "\n⬇️ <a href=\"%s\">Завантажити (Fortinet Support)</a>\n", cfg::kFwDownloadUrl);
+        append_group_links(grp, tail, kTailSize);
+        auto make_line = [&](const FosItem &it) {
             if (it.fips) {
                 char title[kTitleLen * 2];
                 util_html_escape(title, sizeof(title), it.title);
-                util_append(text, cfg::kTgMsgSize, "• %s\n", title);
+                snprintf(line, sizeof(line), "• %s\n", title);
             } else {
                 char url[160];
                 rn_url(it.prod, it.ver, url, sizeof(url));
-                util_append(text, cfg::kTgMsgSize, "• <b>%s</b>%s%s %s — <a href=\"%s\">Release Notes</a>\n", it.ver,
-                            multi ? " " : "", kPlatforms[it.prod].plat, it.build, url);
+                snprintf(line, sizeof(line), "• <b>%s</b>%s%s %s — <a href=\"%s\">Release Notes</a>\n", it.ver,
+                         multi ? " " : "", kPlatforms[it.prod].plat, it.build, url);
+            }
+        };
+        auto make_head = [&](int part, int parts) {
+            if (parts > 1) {
+                snprintf(head, sizeof(head), "🆕 <b>Нові релізи %s (%d) · частина %d</b>\n\n", gname, notify_n, part);
+            } else {
+                snprintf(head, sizeof(head), "🆕 <b>Нові релізи %s (%d)</b>\n\n", gname, notify_n);
+            }
+        };
+        make_head(99, 99);
+        const size_t max_vis = cfg::kTgVisibleMax - util_tg_visible_len(head);
+        const size_t max_bytes = cfg::kTgMsgSize - 1 - strlen(head);
+        int *const starts = s_work->starts;
+        int parts = 0;
+        size_t vis = 0, bytes = 0;
+        for (int k = 0; k <= notify_n; k++) {
+            // k == notify_n — хвіст (посилання): завжди в останній частині
+            if (k < notify_n) {
+                make_line(items[notify_idx[k]]);
+            }
+            const char *l = k < notify_n ? line : tail;
+            const size_t lv = util_tg_visible_len(l);
+            const size_t lb = strlen(l);
+            if (!parts || vis + lv > max_vis || bytes + lb > max_bytes) {
+                starts[parts++] = k;
+                vis = 0;
+                bytes = 0;
+            }
+            vis += lv;
+            bytes += lb;
+        }
+        starts[parts] = notify_n + 1;
+        for (int p = 0; p < parts && !queue_full; p++) {
+            make_head(p + 1, parts);
+            util_copy(text, cfg::kTgMsgSize, head);
+            int nr = 0;
+            for (int k = starts[p]; k < starts[p + 1]; k++) {
+                if (k == notify_n) {
+                    util_append(text, cfg::kTgMsgSize, "%s", tail);
+                    continue;
+                }
+                make_line(items[notify_idx[k]]);
+                util_append(text, cfg::kTgMsgSize, "%s", line);
+                refs[nr++] = items[notify_idx[k]].hash;
+            }
+            if (fos_enqueue(text, refs, static_cast<size_t>(nr), kTgOrigFw)) {
+                queued += nr;
+            } else {
+                queue_full = true;
             }
         }
-        util_append(text, cfg::kTgMsgSize, "\n⬇️ <a href=\"%s\">Завантажити (Fortinet Support)</a>\n", cfg::kFwDownloadUrl);
-        append_group_links(grp, text, cfg::kTgMsgSize);
-        telegram_send(text, kTgAll);
     } else if (text) {
-        for (int c = 0; c < ncl; c++) {
+        for (int c = 0; c < ncl && !queue_full; c++) {
             const FosItem *list[kFctPlatCount + 1];
             int rn[kFctPlatCount + 1];
             int cnt = 0;
@@ -2150,6 +2346,7 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
                 if (rn[cnt] == 0) {
                     pending_add(it.prod, it.ver);
                 }
+                refs[cnt] = it.hash;   // FortiClient з кількома платформами — одне повідомлення, refs усіх платформ
                 list[cnt++] = &it;
             }
             if (!cnt) {
@@ -2160,20 +2357,21 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
             } else {
                 build_release_text(*list[0], rn[0], false, text, cfg::kTgMsgSize);
             }
-            telegram_send(text, kTgAll);
+            if (fos_enqueue(text, refs, static_cast<size_t>(cnt), kTgOrigFw)) {
+                queued += cnt;
+            } else {
+                queue_full = true;   // решту — наступна перевірка
+            }
         }
     }
-    {
-        Guard g;
-        for (int k = 0; k < new_n; k++) {
-            known_add(items[new_idx[k]].hash);
-        }
-        if (new_n) {
-            save_known();
-        }
+    if (queue_full) {
+        ESP_LOGW(TAG, "%s: черга Telegram повна — решту сповіщень надішлю наступного разу", gname);
     }
-    if (notify_n) {
-        snprintf(t, tsize, "%s: нових релізів — %d, сповіщення надіслано", gname, notify_n);
+    if (queued) {
+        snprintf(t, tsize, "%s: нових релізів — %d, сповіщення поставлено в чергу%s", gname, notify_n,
+                 queued < notify_n ? " (решта — наступного разу)" : "");
+    } else if (notify_n) {
+        snprintf(t, tsize, "%s: нових релізів — %d, черга Telegram повна — сповіщення наступного разу", gname, notify_n);
     } else if (new_n) {
         snprintf(t, tsize, "%s: нових за вашими фільтрами немає (поза фільтром: %d)", gname, new_n);
     } else if (!enabled) {
@@ -2266,6 +2464,19 @@ static bool check_releases(char *t, size_t tsize)
         }
     }
     char *text = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
+    if (!text) {
+        // Без буфера повідомлення нічого не надіслати — і нічого не позначати відомим: повтор через kFosRetryMin
+        ESP_LOGW(TAG, "Мало пам'яті для повідомлення — повтор через %u хв", (unsigned)cfg::kFosRetryMin);
+        snprintf(t, tsize, "Релізи: мало пам'яті — повтор через %u хв", (unsigned)cfg::kFosRetryMin);
+        {
+            Guard g;
+            util_copy(s_last_err, sizeof(s_last_err), "мало пам'яті");
+            s_next_check_ms = mono_ms() + static_cast<int64_t>(cfg::kFosRetryMin) * 60000;
+        }
+        free(derr);
+        free(items);
+        return false;
+    }
     t[0] = '\0';
     for (int grp = 0; grp < kProductCount; grp++) {
         char part[200];
@@ -2689,7 +2900,11 @@ void fortios_init()
     configASSERT(s_mtx);
     s_known = static_cast<uint32_t *>(ps_alloc(cfg::kFosKnownMax * sizeof(uint32_t)));
     configASSERT(s_known);
+    s_work = static_cast<FosWork *>(ps_alloc(sizeof(FosWork)));
+    configASSERT(s_work);
     load_state();
+    telegram_set_done_cb(kTgOrigFw, fos_tg_done);
+    telegram_set_done_cb(kTgOrigRn, fos_tg_done);
     ESP_LOGI(TAG, "Відомих релізів: %u, актуальних гілок: %u, очікують Release Notes: %u, перевірка кожні %u хв",
              (unsigned)s_known_n, (unsigned)s_latest_n, (unsigned)s_pend_n, (unsigned)s_set.interval_min);
 }

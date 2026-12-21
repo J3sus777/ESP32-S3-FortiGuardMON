@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "products.h"
+#include "sdkconfig.h"
 
 struct PsirtSettings {
     uint16_t notify;      // біти Product: сповіщати про нові вразливості продукту (NVS "ps_notify"; FortiClient — вибрані платформи)
@@ -13,6 +14,12 @@ struct PsirtSettings {
 };
 
 void psirt_init();
+#if CONFIG_FG_TEST_HOOKS
+// Тестова пачка: n (1–kPsirtMaxItems) фіктивних сповіщень у чергу Telegram (окрема задача). false — уже триває
+bool psirt_test_burst(int n);
+// Забути n найновіших відомих оголошень — наступна перевірка надішле їх справжнім шляхом. Повертає, скільки забуто
+int psirt_test_forget(int n);
+#endif
 
 void psirt_get_settings(PsirtSettings *out);
 bool psirt_save_settings(const PsirtSettings &in, char *err, size_t err_size);
@@ -43,10 +50,15 @@ struct ReportSettings {
 };
 void report_get_settings(ReportSettings *out);
 bool report_save_settings(const ReportSettings &in, char *err, size_t err_size);
-// Сформувати звіт: minor=false — Critical і High, true — Medium і Low. chat == nullptr — власнику і в групу.
-// false — звіт уже формується
-// false — звіт уже формується або не задано пароль звіту (auth_has_reppw: без нього звіт не надсилається нікому)
-bool report_request(const char *chat, bool minor);
+// Результат report_request
+enum RepReq {
+    kRepReqOk,             // формування запущено
+    kRepReqBusy,           // звіт уже формується
+    kRepReqSchedPending,   // плановий звіт сформовано, його частини ще доставляються — ручний перервав би відстеження
+    kRepReqNoPw,           // не задано пароль звіту (auth_has_reppw: без нього звіт не надсилається нікому)
+};
+// Сформувати звіт: minor=false — Critical і High, true — Medium і Low. chat == nullptr — власнику і в групу
+RepReq report_request(const char *chat, bool minor);
 // Останні cfg::kSevListMax вразливостей продукту одного рівня (lvl: 4 Critical, 3 High, 2 Medium, 1 Low) з
 // fortiguard.fortinet.com — у фоні, відповідь у chat. false — попередній такий запит ще виконується
 bool psirt_sev_request(const char *chat, int prod, int lvl);

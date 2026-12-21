@@ -144,6 +144,8 @@ constexpr const char *kPsirtArticleUrl = "https://fortiguard.fortinet.com/psirt/
 constexpr const char *kPsirtCsafPrefix = "https://filestore.fortinet.com/fortiguard/psirt/csaf_";   // посилання на CSAF у статті
 constexpr uint32_t kPsirtListEveryMs = 12UL * 3600 * 1000;   // доповнення «останніх» зі списку — не частіше
 constexpr int kPsirtCsafRetries = 3;
+// Оголошення «в дорозі»: поставлено в чергу Telegram, доставку ще не підтверджено (відомим стане після підтвердження)
+constexpr size_t kPsirtInflightMax = 64;
 // Кнопки «Останні 5 Critical / High / Medium / Low» під вразливостями продукту: перша сторінка списку FortiGuard
 // з фільтром рівня (&severity=5 Critical … 2 Low), окрема задача на час запиту
 constexpr int kSevListMax = 5;
@@ -159,15 +161,42 @@ constexpr uint32_t kTgPollMs = 5000;                   // пауза перед 
 // Окрема задача з власним з'єднанням — надсилання повідомлень на неї не чекає
 constexpr int kTgLongPollSec = 25;
 constexpr uint32_t kTgPollTaskStack = 8192;              // TLS-рукостискання
-constexpr uint32_t kTgRetryMs = 30000;                 // повтор невдалого надсилання
+constexpr uint32_t kTgRetryMs = 30000;                 // getUpdates: пауза після 409 (конфлікт)
+// Надсилання з черги після мережевої помилки або 5xx: затримка kTgRetryMinMs, далі вдвічі більша — до kTgRetryMaxMs;
+// після успіху скидається
+constexpr uint32_t kTgRetryMinMs = 5000;
+constexpr uint32_t kTgRetryMaxMs = 5 * 60 * 1000;
+// 429: наступна спроба не раніше retry_after + 250 мс, але не довше за це (захист від дивного retry_after)
+constexpr int kTgRetryAfterMaxSec = 15 * 60;
+// 401 / 404 на sendMessage (токен): доставка з черги призупиняється, повтор стільки
+constexpr uint32_t kTgTokenRetryMs = 5 * 60 * 1000;
+// Темп черги (Telegram: ~1 повідомлення на секунду в чат і 20 на хвилину в групу): пауза між повідомленнями
+constexpr uint32_t kTgGapChatMs = 1100;                // у той самий чат
+constexpr uint32_t kTgGapGroupMs = 3100;               // у групу
+// deleteMessage / deleteMessages (видалення звітів, очищення чату): після тимчасового збою — пауза
+constexpr uint32_t kTgDelPauseMs = 60 * 1000;
+// Видимих символів в одному повідомленні (після розбору HTML; емодзі поза BMP — 2): ліміт Telegram 4096, запас — на
+// розбіжності підрахунку. Довше — частинами
+constexpr size_t kTgVisibleMax = 3900;
+constexpr size_t kTgSplitMinVis = 500;                 // «message is too long» і на такій частині — остаточна помилка
+// Стан доставки: група не отримує повідомлень через тимчасові збої (мережа, 5xx, 429) довше за це — сповіщення
+// власнику (остаточні помилки 403 / chat not found — одразу)
+constexpr int64_t kTgGroupFailAlertSec = 6LL * 3600;
+// Чат зі збоєм доставки перевіряється (sendChatAction) стільки часу — щоб помітити відновлення без нових сповіщень
+constexpr uint32_t kTgProbeMs = 5 * 60 * 1000;
 constexpr int kTgHttpTimeoutMs = 10000;
 // Відповідь Telegram (PSRAM). Натискання кнопки приходить разом із повним повідомленням, під яким вона стоїть
 // (звіт — до 7 КБ тексту + entities посилань), тож 8 КБ не вистачало і пачку оновлень доводилося пропускати
 constexpr size_t kTgRxBufSize = 64 * 1024;
 constexpr size_t kTgTxBufSize = 12288;
-// Байтів HTML (кирилиця — 2 байти, теги й адреси посилань Telegram не рахує); ліміт Telegram — 4096 видимих символів
+// Буфер одного повідомлення, байтів HTML (з тегами й адресами посилань). Це не ліміт Telegram: той рахує видимі
+// символи після розбору HTML (4096, див. kTgVisibleMax), а англійський текст з посиланнями вміщує в 7 КБ більше
+// за 4096 символів — тому тексти перевіряються ще й за util_tg_visible_len
 constexpr size_t kTgMsgSize = 7168;
-constexpr size_t kTgQueueLen = 16;
+constexpr size_t kTgQueueLen = 32;                     // черга повідомлень (RAM); повна — нічого не викидається
+// Сповіщення про релізи й вразливості і частини звіту чекають місця в черзі до стількох мс (задачі fortios і report
+// можуть блокуватися: нагляд за ними — kWdFortiosSec і kWdJobSec); не дочекалися — наступна перевірка спробує знову
+constexpr uint32_t kTgEnqueueWaitMs = 60 * 1000;
 constexpr int kTgUpdatesLimit = 5;
 constexpr uint32_t kTgTaskStack = 8192;
 constexpr int kTgTaskPrio = 4;

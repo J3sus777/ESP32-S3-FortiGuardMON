@@ -130,6 +130,7 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 <div class="row"><span>Поточний час</span><span id="time"></span></div>
 <div class="row"><span>NTP сервер</span><span id="ntp"></span></div>
 <div class="row"><span>Синхронізація з Telegram</span><span id="tgst"></span></div>
+<div class="row hidden" id="tgqr"><span>Черга Telegram</span><span id="tgq"></span></div>
 <div class="row"><span>Синхронізація з RSS</span><span id="rssst"></span></div>
 <div class="row"><span>Звіт вразливостей</span><span id="drep">—</span></div>
 <div class="row hidden" id="drepl"><span>Останній звіт</span><span id="dreplast"></span></div>
@@ -610,7 +611,11 @@ async function refresh(){
   t.textContent=s.ap?('📡 Увімкнена точка доступу для налаштування'+(s.ap_left?' — вимкнеться приблизно через '+Math.ceil(s.ap_left/60)+' хв':' — вимкнеться, щойно всі від\'єднаються')+'. '):'📶 Мережу Wi-Fi не задано. ';
   ab.appendChild(t);
   if(!s.ssid){const a=document.createElement('a');a.href='#';a.textContent='Налаштувати Wi-Fi';a.onclick=e=>{e.preventDefault();tab('wf');};ab.appendChild(a);}
-  {const e=$('tgst');e.textContent=s.tg?'В нормі':'Спостерігаються проблеми з налаштуванням: токен бота або Chat ID не задано';e.className=s.tg?'':'bad';}
+  {const e=$('tgst'),d=s.tgd;const ok=d?d.ok:s.tg;
+   e.textContent=d?d.text:(s.tg?'В нормі':'Спостерігаються проблеми з налаштуванням: токен бота або Chat ID не задано');e.className=ok?'':'bad';
+   e.title=d&&d.dropped?('Відкинуто (черга повна) з запуску: '+d.dropped):'';
+   const q=!!(d&&d.queue>0);$('tgqr').classList.toggle('hidden',!q);
+   if(q)set('tgq','У черзі: '+d.queue+' (найстаріше — '+Math.floor(d.oldest_s/60)+' хв)');}
   $('tgwarn0').classList.toggle('hidden',s.tg);$('tgwarn').classList.toggle('hidden',s.tg);
   set('ntp',s.ntp||'—');
   set('uptime',s.uptime);set('reset',s.reset);set('fw',s.fw+' (ESP-IDF '+s.idf+')');

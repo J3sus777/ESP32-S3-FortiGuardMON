@@ -13,6 +13,9 @@ $tag = "v$Version"
 if (git tag --list $tag) { throw "Тег $tag уже існує" }
 $dirty = git status --porcelain
 if ($dirty) { throw "Є незакомічені зміни — спершу закомітьте їх:`n$dirty" }
+if ((Test-Path sdkconfig) -and (Select-String -Path sdkconfig -Pattern '^CONFIG_FG_TEST_HOOKS=y' -Quiet)) {
+    throw "У sdkconfig увімкнено тестові команди (CONFIG_FG_TEST_HOOKS) — вимкніть їх у menuconfig перед випуском"
+}
 
 $cur = (Get-Content version.txt -Raw).Trim()
 $a = [version]$Version; $b = [version]$cur
