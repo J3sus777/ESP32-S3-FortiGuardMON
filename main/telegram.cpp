@@ -316,9 +316,7 @@ static void add_keyboard(cJSON *root, int kb)
         cJSON *row = kb_row(rows);
         kb_button(row, "🔄 Перевірити релізи", "a:f");
         kb_button(row, "🔄 Перевірити CVE", "a:c");
-        row = kb_row(rows);
-        kb_button(row, "🔎 Перевірити оновлення", "a:oc");
-        kb_button(row, "⬆️ Оновитись", "a:ou");
+        kb_button(kb_row(rows), "⬆️ Оновитись", "a:ou");
         row = kb_row(rows);
         kb_button(row, "🗑 Обнулити Firmware", "a:rf");
         kb_button(row, "🗑 Обнулити CVE", "a:rc");
@@ -493,7 +491,6 @@ enum TgAct : uint8_t {
     kActResetFw,     // підтверджено: забути відомі релізи
     kActResetCve,    // підтверджено: забути відомі вразливості
     kActResetNo,     // обнулення / оновлення скасовано
-    kActOtaCheck,    // кнопка «Перевірити оновлення»
     kActOtaAsk,      // кнопка «Оновитись» → підтвердження
     kActOtaInstall,  // підтверджено: оновити прошивку з GitHub
     kActLatest,      // актуальні релізи продукту (arg — FwGroup)
@@ -558,7 +555,6 @@ static bool act_owner_only(TgAct a)
     case kActResetFw:
     case kActResetCve:
     case kActResetNo:
-    case kActOtaCheck:
     case kActOtaAsk:
     case kActOtaInstall:
         return true;
@@ -1056,10 +1052,6 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
     case kActResetNo:
         snprintf(buf, size, "Скасовано");
         return kKbNone;
-    case kActOtaCheck:
-        snprintf(buf, size, "%s", ota_start(false, c.chat) ? "🔎 Перевіряю наявність оновлення…"
-                                                             : "⏳ Оновлення вже перевіряється або встановлюється");
-        return kKbNone;
     case kActOtaAsk:
         snprintf(buf, size,
                  "⚠️ <b>Оновитись?</b>\nПлата перевірить наявність нової версії на GitHub, встановить її і "
@@ -1157,7 +1149,7 @@ static bool parse_callback(const char *data, TgAct *act, int *arg)
             TgAct act;
         } kAdm[] = {{"f", kActCheckFw},     {"c", kActCheckCve},     {"w0", kActWebOffNow}, {"w1", kActWebOnNow},
                     {"rf", kActResetFwAsk}, {"rc", kActResetCveAsk}, {"xf", kActResetFw},   {"xc", kActResetCve},
-                    {"n", kActResetNo},     {"oc", kActOtaCheck},    {"ou", kActOtaAsk},    {"xu", kActOtaInstall}};
+                    {"n", kActResetNo},     {"oc", kActOtaAsk},    {"ou", kActOtaAsk},    {"xu", kActOtaInstall}};
         for (const auto &a : kAdm) {
             if (!strcmp(v, a.v)) {
                 *act = a.act;

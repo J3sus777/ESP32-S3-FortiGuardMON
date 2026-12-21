@@ -124,7 +124,6 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 <div class="row"><span>Причина запуску</span><span id="reset"></span></div>
 <div class="row"><span>Прошивка</span><span id="fw"></span></div>
 <button class="btn sec" id="restart">Перезавантажити</button>
-<button class="btn sec" id="otachk">Перевірити оновлення</button>
 <button class="btn sec" id="otabtn">Оновитись</button>
 <div class="msg" id="svm"></div>
 </div>
@@ -857,7 +856,7 @@ $('pinrst').onclick=async()=>{
 $('logout').onclick=async()=>{try{await api('/api/logout',{});}catch(x){}location.href='/';};
 // Оновлення з GitHub. Стан: 1 — перевірка, 2 — найновіша, 3 — є новіша, 4 — завантаження, 5 — встановлено, 6 — помилка
 async function otaRun(url,data){
- const bs=[$('otachk'),$('otabtn')];bs.forEach(b=>b.disabled=true);
+ const bs=[$('otabtn')];bs.forEach(b=>b.disabled=true);
  try{
   const j=await api(url,data);
   if(!j.ok){msg('svm',j.error,false);return;}
@@ -867,12 +866,11 @@ async function otaRun(url,data){
    if(o.state===1){msg('svm',o.msg,true);continue;}
    if(o.state===4){msg('svm',o.msg+' '+o.progress+'%',true);continue;}
    if(o.state===5){msg('svm',o.msg+' Оновіть сторінку за ~30 с',true);break;}
-   msg('svm',o.state===3?o.msg+' — натисніть «Оновитись»':o.msg,o.state===2||o.state===3);break;
+   msg('svm',o.msg,o.state===2||o.state===3);break;
   }
  }catch(x){}
  finally{bs.forEach(b=>b.disabled=false);}
 }
-$('otachk').onclick=()=>otaRun('/api/ota/check',{});
 $('otabtn').onclick=async()=>{
  const p=await askPw('Перевірити наявність нової версії на GitHub і встановити її? Після встановлення пристрій перезапуститься.','svm');
  if(p!==null)otaRun('/api/ota',{password:p});};

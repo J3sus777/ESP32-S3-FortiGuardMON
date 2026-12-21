@@ -1929,7 +1929,7 @@ static bool rep_build(bool minor, bool sched)
             for (int i = 0; i < n; i++) {
                 cnt[all[i].sev <= 4 ? all[i].sev : 0]++;
             }
-            snprintf(blk, cfg::kTgMsgSize, "\n<b>%s %s</b> — оголошень: %d (🔴 %d · 🟠 %d · 🟡 %d · 🟢 %d)\n", kPsName[p], vesc, n,
+            snprintf(blk, cfg::kTgMsgSize, "\n<b>%s %s</b> — вразливостей: %d (🔴 %d · 🟠 %d · 🟡 %d · 🟢 %d)\n", kPsName[p], vesc, n,
                      cnt[4], cnt[3], cnt[2], cnt[1]);
             if (partial) {
                 util_append(blk, cfg::kTgMsgSize, "⚠️ <i>Частину даних отримати не вдалося — перелік може бути неповним</i>\n");
