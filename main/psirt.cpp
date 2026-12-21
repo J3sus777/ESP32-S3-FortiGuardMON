@@ -618,19 +618,53 @@ static void fmt_affected(const char *src, char *out, size_t size)
     snprintf(out, size, "%s %s", name, p);
 }
 
-// false — це не CSAF (не JSON або немає product_tree / vulnerabilities): змінився формат
-static bool parse_csaf(const char *json, Advisory *a)
+// CVE-… із тексту (заголовок CSAF-заготовки) — у a->cves, без повторів
+static void cves_from_text(const char *t, Advisory *a)
+{
+    for (const char *p = t ? strstr(t, "CVE-") : nullptr; p; p = strstr(p + 4, "CVE-")) {
+        size_t l = 4;
+        while (isdigit(static_cast<unsigned char>(p[l])) || (p[l] == '-' && l == 8)) {
+            l++;
+        }
+        if (l < 13 || l > 24) {   // CVE-РРРР-NNNN… (щонайменше 4 цифри номера)
+            continue;
+        }
+        char cve[25];
+        memcpy(cve, p, l);
+        cve[l] = '\0';
+        if (!strstr(a->cves, cve)) {
+            util_append(a->cves, sizeof(a->cves), "%s%s", a->cves[0] ? ", " : "", cve);
+        }
+    }
+}
+
+// Результат parse_csaf
+enum CsafRes { kCsafBad, kCsafEmpty, kCsafOk };
+
+// kCsafBad — це не CSAF (не JSON, немає document або product_tree / vulnerabilities невідомого вигляду): змінився
+// формат. kCsafEmpty — коректна заготовка без жодної вразливості (Fortinet так публікує оголошення про сторонні
+// вразливості: є document і порожнє product_tree, немає vulnerabilities) — продукти визначаються за текстом стрічки
+static CsafRes parse_csaf(const char *json, Advisory *a)
 {
     cJSON *root = cJSON_Parse(json);
     if (!root) {
         ESP_LOGW(TAG, "CSAF не розібрано");
-        return false;
+        return kCsafBad;
     }
-    if (!cJSON_IsObject(cJSON_GetObjectItem(root, "product_tree")) ||
-        !cJSON_IsArray(cJSON_GetObjectItem(root, "vulnerabilities"))) {
+    const cJSON *doc = cJSON_GetObjectItem(root, "document");
+    const cJSON *tree = cJSON_GetObjectItem(root, "product_tree");
+    const cJSON *vulns = cJSON_GetObjectItem(root, "vulnerabilities");
+    if (cJSON_IsObject(doc) && (!tree || cJSON_IsObject(tree)) &&
+        (!vulns || (cJSON_IsArray(vulns) && cJSON_GetArraySize(vulns) == 0))) {
+        const cJSON *title = cJSON_GetObjectItem(doc, "title");
+        cves_from_text(cJSON_IsString(title) ? title->valuestring : nullptr, a);
+        cJSON_Delete(root);
+        return kCsafEmpty;
+    }
+    if (!cJSON_IsObject(tree) || !cJSON_IsArray(vulns)) {
         ESP_LOGW(TAG, "CSAF без product_tree або vulnerabilities");
         cJSON_Delete(root);
-        return false;
+        return kCsafBad;
     }
     a->mask = tree_mask(cJSON_GetObjectItem(root, "product_tree"), &a->fc_plat);
     // Оголошення буває про десятки продуктів (OpenSSH…) з різними CVSS — беремо лише вразливості, що стосуються
@@ -729,13 +763,26 @@ static bool parse_csaf(const char *json, Advisory *a)
         }
     }
     cJSON_Delete(root);
-    return true;
+    return kCsafOk;
 }
 
 // Коли востаннє завантажували CSAF (esp_timer, мс; 0 — після запуску ще ні) — для перевірки джерела, див. psirt_run
 static int64_t s_csaf_ms = 0;
 
-// 1 — розібрано, 0 — CSAF недоступний (рішення за текстом стрічки)
+// Продукти за назвою й описом оголошення у стрічці (коли CSAF недоступний або без переліку вразливостей)
+static void text_mask(const PsItem &it, Advisory *a)
+{
+    for (int p = 0; p < kProductCount; p++) {
+        // FortiClient: будь-яке "FortiClient…" (FortiClientEMS тощо) — платформа невідома
+        bool hit = p == kFortiClient ? (strstr(it.title, kProducts[p].csaf) || strstr(it.desc, kProducts[p].csaf))
+                                       : (text_mentions(it.title, kProducts[p].csaf) || text_mentions(it.desc, kProducts[p].csaf));
+        if (hit) {
+            a->mask |= static_cast<uint16_t>(1u << p);
+        }
+    }
+}
+
+// 1 — розібрано (або CSAF без переліку вразливостей: продукти за текстом), 0 — CSAF недоступний (рішення за текстом стрічки)
 static int analyze(const PsItem &it, Advisory *a)
 {
     memset(a, 0, sizeof(*a));
@@ -751,7 +798,17 @@ static int analyze(const PsItem &it, Advisory *a)
             snprintf(he, sizeof(he), "%s: %s", it.id, err[0] ? err : "не завантажено");
             health_report(kSrcCsaf, false, he);
         }
-        if (json && !parse_csaf(json, a)) {
+        const CsafRes res = json ? parse_csaf(json, a) : kCsafBad;
+        if (json && res == kCsafEmpty) {
+            // Заготовка без вразливостей: джерело працює, продукти — за текстом стрічки (без повторних завантажень)
+            free(json);
+            health_report(kSrcCsaf, true, nullptr);
+            text_mask(it, a);
+            ESP_LOGI(TAG, "%s: CSAF без переліку вразливостей (%u Б) — продукти за текстом стрічки (0x%x), %s", it.id,
+                     (unsigned)len, a->mask, a->cves[0] ? a->cves : "CVE немає");
+            return 1;
+        }
+        if (json && res == kCsafBad) {
             // Раніше таке оголошення мовчки вважалося «не про наші продукти»; тепер — як недоступний CSAF:
             // повтор під час наступних перевірок, далі рішення за текстом стрічки
             free(json);
@@ -779,14 +836,7 @@ static int analyze(const PsItem &it, Advisory *a)
         }
         ESP_LOGW(TAG, "%s: CSAF не завантажено: %s", it.id, err);
     }
-    for (int p = 0; p < kProductCount; p++) {
-        // FortiClient: будь-яке "FortiClient…" (FortiClientEMS тощо) — платформа невідома
-        bool hit = p == kFortiClient ? (strstr(it.title, kProducts[p].csaf) || strstr(it.desc, kProducts[p].csaf))
-                                       : (text_mentions(it.title, kProducts[p].csaf) || text_mentions(it.desc, kProducts[p].csaf));
-        if (hit) {
-            a->mask |= static_cast<uint16_t>(1u << p);
-        }
-    }
+    text_mask(it, a);
     return 0;
 }
 
