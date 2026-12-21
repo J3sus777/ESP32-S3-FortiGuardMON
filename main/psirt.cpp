@@ -17,6 +17,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include "auth.h"
 #include "config.h"
 #include "fortios.h"
 #include "health.h"
@@ -1857,7 +1858,8 @@ static int rep_collect(int p, uint8_t plat, const char *ver, ListScan *s, Recent
 
 static void rep_send(const char *text, uint8_t kb = 0)
 {
-    telegram_send_kb(s_rep_chat[0] ? s_rep_chat : nullptr, kTgAll, text, kb, true);   // видалиться через 30 хв
+    // У спільний чат — лише коли задано пароль звіту (без нього звіт у групі недоступний); видалиться через 30 хв
+    telegram_send_kb(s_rep_chat[0] ? s_rep_chat : nullptr, auth_has_reppw() ? kTgAll : kTgOwner, text, kb, true);
     vTaskDelay(pdMS_TO_TICKS(1500));   // не переповнити чергу Telegram
 }
 
@@ -2544,7 +2546,9 @@ void report_status_text(char *buf, size_t size, bool brief)
              "Стан: %s%s\n"
              "Періодичність: %s\n"
              "Останній звіт: %s\n"
-             "Наступний плановий звіт: %s\n",
+             "Наступний плановий звіт: %s\n"
+             "У спільний чат: %s\n",
              on ? "Налаштовано" : "Не налаштовано", s_rep_busy ? " · формується…" : "", freq, last,
-             rs.freq != kRepOff ? next : "—");
+             rs.freq != kRepOff ? next : "—",
+             auth_has_reppw() ? "надсилається (з паролем звіту)" : "⚠️ не надсилається — не задано пароль звіту");
 }

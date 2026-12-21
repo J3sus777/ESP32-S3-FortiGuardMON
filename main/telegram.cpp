@@ -260,6 +260,8 @@ enum TgKeyboard : uint8_t {
     kKbResetFw,     // підтвердження «Обнулити Firmware»
     kKbResetCve,    // підтвердження «Обнулити CVE»
     kKbOtaConfirm,  // підтвердження «Оновитись»
+    kKbClearGroup,  // підтвердження «Очистити груповий чат»
+    kKbClearAdmin,  // підтвердження «Очистити адмін чат»
     kKbCveSev = 32, // + продукт (PsProduct): «Останні 5 Critical / High / Medium / Low» під вразливостями продукту
 };
 
@@ -342,6 +344,11 @@ static void add_keyboard(cJSON *root, int kb)
         row = kb_row(rows);
         kb_button(row, "🗑 Обнулити Firmware", "a:rf");
         kb_button(row, "🗑 Обнулити CVE", "a:rc");
+        row = kb_row(rows);
+        if (s_tg.group_id[0]) {
+            kb_button(row, "🧹 Очистити груповий чат", "a:cg");
+        }
+        kb_button(row, "🧹 Очистити адмін чат", "a:ca");
         // Вмикач — за поточним станом
         if (web_server_enabled()) {
             kb_button(kb_row(rows), "🔒 Вимкнути веб-інтерфейс", "a:w0");
@@ -364,10 +371,20 @@ static void add_keyboard(cJSON *root, int kb)
         kb_button(row, "✖️ Скасувати", "a:n");
         break;
     }
+    case kKbClearGroup:
+    case kKbClearAdmin: {
+        cJSON *row = kb_row(rows);
+        kb_button(row, "✅ Так, очистити", kb == kKbClearGroup ? "a:xg" : "a:xa");
+        kb_button(row, "✖️ Скасувати", "a:n");
+        break;
+    }
     default:
         break;
     }
 }
+static void note_msg_id(const char *chat, int64_t id);
+static int64_t sent_message_id();
+
 static int send_text(const char *chat_id, const char *text, int kb = kKbNone)
 {
     cJSON *root = cJSON_CreateObject();
@@ -393,6 +410,8 @@ static int send_text(const char *chat_id, const char *text, int kb = kKbNone)
     int status = http_call("sendMessage", s_tx);
     if (status != 200) {
         ESP_LOGW(TAG, "sendMessage(%s) -> HTTP %d %.200s", chat_id, status, s_rx);
+    } else {
+        note_msg_id(chat_id, sent_message_id());
     }
     return status;
 }
@@ -470,8 +489,6 @@ static void temp_load()
     s_temp_loaded = true;
 }
 
-static int64_t sent_message_id();
-
 // Запам'ятати щойно надіслане повідомлення (message_id — з відповіді sendMessage у s_rx)
 static void temp_add_last(const char *chat)
 {
@@ -531,6 +548,130 @@ static void temp_tick()
     if (changed) {
         temp_save();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Очищення чату (кнопки під /System). Бот не отримує списку повідомлень, тож перебирає останні kClearSpanIds
+// message_id від найбільшого побаченого: deleteMessages по 100 (відсутні Telegram пропускає); не вдалося — по одному.
+// Працює крок за кроком у циклі задачі, щоб бот і далі відповідав. Telegram: у приватному чаті й без прав адміна
+// видаляються лише повідомлення до 48 год; в групі чужі — лише якщо бот адмін з правом видаляти
+// ---------------------------------------------------------------------------
+static int64_t s_max_id_owner = 0;
+static int64_t s_max_id_group = 0;
+static char s_bot_id[24];
+
+static void note_msg_id(const char *chat, int64_t id)
+{
+    if (id <= 0) {
+        return;
+    }
+    if (s_tg.chat_id[0] && !strcmp(chat, s_tg.chat_id) && id > s_max_id_owner) {
+        s_max_id_owner = id;
+    } else if (s_tg.group_id[0] && !strcmp(chat, s_tg.group_id) && id > s_max_id_group) {
+        s_max_id_group = id;
+    }
+}
+
+struct ClearJob {
+    bool active;
+    bool group;
+    char chat[cfg::kChatIdMaxLen + 1];
+    char reply[cfg::kChatIdMaxLen + 1];
+    int64_t lo;
+    int64_t cur;        // наступний (найбільший) id ще не оброблений
+    int64_t single_to;  // > 0 — пакет не видалився цілим: по одному до цього id (включно, вниз)
+    bool admin;         // бот — адмін групи з правом видаляти
+};
+static ClearJob s_clear;
+
+static void send_temp(const char *chat, const char *text);
+
+static void clear_step()
+{
+    if (!s_clear.active) {
+        return;
+    }
+    char body[1100];
+    if (s_clear.single_to > 0) {
+        // По одному, до 10 за крок
+        for (int k = 0; k < 10 && s_clear.cur >= s_clear.single_to; k++, s_clear.cur--) {
+            snprintf(body, sizeof(body), "{\"chat_id\":%s,\"message_id\":%lld}", s_clear.chat, (long long)s_clear.cur);
+            http_call("deleteMessage", body);
+        }
+        if (s_clear.cur < s_clear.single_to) {
+            s_clear.single_to = 0;
+        }
+    } else if (s_clear.cur >= s_clear.lo) {
+        const int64_t from = s_clear.cur - 99 > s_clear.lo ? s_clear.cur - 99 : s_clear.lo;
+        int o = snprintf(body, sizeof(body), "{\"chat_id\":%s,\"message_ids\":[", s_clear.chat);
+        for (int64_t id = s_clear.cur; id >= from && o > 0 && o < static_cast<int>(sizeof(body)) - 24; id--) {
+            o += snprintf(body + o, sizeof(body) - o, "%s%lld", id == s_clear.cur ? "" : ",", (long long)id);
+        }
+        snprintf(body + o, sizeof(body) - o, "]}");
+        const int st = http_call("deleteMessages", body);
+        if (st == 200) {
+            s_clear.cur = from - 1;
+        } else {
+            ESP_LOGW(TAG, "deleteMessages %lld…%lld -> HTTP %d, далі по одному", (long long)from, (long long)s_clear.cur, st);
+            s_clear.single_to = from;
+        }
+    }
+    if (s_clear.single_to == 0 && s_clear.cur < s_clear.lo) {
+        s_clear.active = false;
+        // Тимчасові повідомлення цього чату вже видалено — забути
+        for (size_t i = 0; i < s_temp_n;) {
+            if (!strcmp(s_temp[i].chat, s_clear.chat)) {
+                memmove(&s_temp[i], &s_temp[i + 1], (s_temp_n - i - 1) * sizeof(TempMsg));
+                s_temp_n--;
+            } else {
+                i++;
+            }
+        }
+        temp_save();
+        char text[400];
+        snprintf(text, sizeof(text), "🧹 <b>%s очищено</b>\nВидалено повідомлення, які Telegram дозволяє видалити боту%s.",
+                 s_clear.group ? "Груповий чат" : "Адмін чат",
+                 s_clear.group ? (s_clear.admin ? "" : ", — лише повідомлення бота: щоб видаляти й чужі, зробіть бота "
+                                                      "адміністратором групи з правом видаляти повідомлення")
+                               : " (не старші 48 год)");
+        ESP_LOGI(TAG, "Очищення чату %s завершено", s_clear.chat);
+        send_temp(s_clear.reply, text);
+    }
+}
+
+// Почати очищення; false — уже триває або чат невідомий
+static bool clear_start(bool group, const char *reply_chat, char *buf, size_t size)
+{
+    if (s_clear.active) {
+        snprintf(buf, size, "⏳ Очищення вже триває — зачекайте.");
+        return false;
+    }
+    const char *chat = group ? s_tg.group_id : s_tg.chat_id;
+    const int64_t hi = group ? s_max_id_group : s_max_id_owner;
+    if (!chat[0] || hi <= 0) {
+        snprintf(buf, size, "❌ Не вдалося очистити, причина: %s.", !chat[0] ? "груповий чат не задано"
+                                                                           : "бот ще не бачив повідомлень цього чату");
+        return false;
+    }
+    s_clear = {};
+    s_clear.group = group;
+    util_copy(s_clear.chat, sizeof(s_clear.chat), chat);
+    util_copy(s_clear.reply, sizeof(s_clear.reply), reply_chat);
+    s_clear.cur = hi;
+    s_clear.lo = hi - cfg::kClearSpanIds + 1 > 1 ? hi - cfg::kClearSpanIds + 1 : 1;
+    s_clear.admin = false;
+    if (group && s_bot_id[0]) {
+        char q[96];
+        snprintf(q, sizeof(q), "getChatMember?chat_id=%s&user_id=%s", chat, s_bot_id);
+        if (http_call(q, nullptr) == 200) {
+            s_clear.admin = strstr(s_rx, "\"status\":\"creator\"") ||
+                            (strstr(s_rx, "\"status\":\"administrator\"") && strstr(s_rx, "\"can_delete_messages\":true"));
+        }
+    }
+    s_clear.active = true;
+    ESP_LOGI(TAG, "Очищення чату %s: id %lld…%lld (бот адмін: %d)", chat, (long long)s_clear.lo, (long long)hi, s_clear.admin);
+    buf[0] = '\0';   // результат надішле clear_step()
+    return true;
 }
 
 static bool deliver(TgMsg &m)
@@ -618,6 +759,8 @@ enum TgAct : uint8_t {
     kActResetNo,     // обнулення / оновлення скасовано
     kActOtaAsk,      // кнопка «Оновитись» → підтвердження
     kActOtaInstall,  // підтверджено: оновити прошивку з GitHub
+    kActClearAsk,    // «Очистити груповий / адмін чат» → підтвердження (arg: 0 — група, 1 — адмін чат)
+    kActClear,       // підтверджено: очистити
     kActLatest,      // актуальні релізи продукту (arg — FwGroup)
     kActRecent,      // останні вразливості продукту (arg — PsProduct)
 };
@@ -684,6 +827,8 @@ static bool act_owner_only(TgAct a)
     case kActOtaInstall:
     case kActFwFilter:
     case kActCveFilter:
+    case kActClearAsk:
+    case kActClear:
         return true;
     default:
         return false;
@@ -1226,6 +1371,20 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
     case kActResetNo:
         snprintf(buf, size, "Скасовано");
         return kKbNone;
+    case kActClearAsk:
+        if (arg == 1) {
+            snprintf(buf, size,
+                     "⚠️ <b>Очистити адмін чат?</b>\nБот видалить останні повідомлення цього чату з ботом — свої й ваші "
+                     "(Telegram дозволяє лише не старші 48 год).");
+        } else {
+            snprintf(buf, size,
+                     "⚠️ <b>Очистити груповий чат?</b>\nБот видалить останні повідомлення групи. Чужі повідомлення — лише "
+                     "якщо бот адміністратор групи з правом видаляти повідомлення, інакше — тільки свої.");
+        }
+        return arg == 1 ? kKbClearAdmin : kKbClearGroup;
+    case kActClear:
+        clear_start(arg == 0, c.chat, buf, size);
+        return kKbNone;
     case kActOtaAsk:
         snprintf(buf, size,
                  "⚠️ <b>Оновитись?</b>\nПлата перевірить наявність нової версії на GitHub, встановить її і "
@@ -1490,10 +1649,14 @@ static bool parse_callback(const char *data, TgAct *act, int *arg)
             TgAct act;
         } kAdm[] = {{"f", kActCheckFw},     {"c", kActCheckCve},     {"w0", kActWebOffNow}, {"w1", kActWebOnNow},
                     {"rf", kActResetFwAsk}, {"rc", kActResetCveAsk}, {"xf", kActResetFw},   {"xc", kActResetCve},
-                    {"n", kActResetNo},     {"oc", kActOtaAsk},    {"ou", kActOtaAsk},    {"xu", kActOtaInstall}};
+                    {"n", kActResetNo},     {"oc", kActOtaAsk},    {"ou", kActOtaAsk},    {"xu", kActOtaInstall},
+                    {"cg", kActClearAsk},   {"ca", kActClearAsk},    {"xg", kActClear},     {"xa", kActClear}};
         for (const auto &a : kAdm) {
             if (!strcmp(v, a.v)) {
                 *act = a.act;
+                if (act[0] == kActClearAsk || act[0] == kActClear) {
+                    *arg = v[1] == 'a' ? 1 : 0;   // cg/xg — група, ca/xa — адмін чат
+                }
                 return true;
             }
         }
@@ -1609,7 +1772,7 @@ static void handle_callback(const char *chat, const char *id, const char *data, 
     if (act == kActWebOffNow || act == kActWebOnNow) {
         remember_panel(chat, msg_id);   // кнопку натиснуто в цій панелі — її й оновити
     }
-    if (act == kActResetFw || act == kActResetCve || act == kActResetNo || act == kActOtaInstall) {
+    if (act == kActResetFw || act == kActResetCve || act == kActResetNo || act == kActOtaInstall || act == kActClear) {
         remove_keyboard(chat, msg_id);   // щоб не підтвердити двічі
     }
     const TgCtx c = {chat, msg_id, sender_owner, from};
@@ -1664,6 +1827,9 @@ static void process_updates()
                 snprintf(cfrom, sizeof(cfrom), "%lld", (long long)cfid->valuedouble);
             }
             cJSON *cmid = cJSON_GetObjectItem(cJSON_GetObjectItem(cb, "message"), "message_id");
+            if (cJSON_IsNumber(cmid)) {
+                note_msg_id(cchat, static_cast<int64_t>(cmid->valuedouble));
+            }
             handle_callback(cchat, cbid->valuestring, cbdata->valuestring,
                             s_tg.chat_id[0] && !strcmp(cfrom, s_tg.chat_id),
                             cJSON_IsNumber(cmid) ? static_cast<int64_t>(cmid->valuedouble) : 0, cfrom);
@@ -1694,6 +1860,7 @@ static void process_updates()
         const bool sender_owner = s_tg.chat_id[0] && !strcmp(from_s, s_tg.chat_id);
         cJSON *mid = cJSON_GetObjectItem(msg, "message_id");
         const int64_t msg_id = cJSON_IsNumber(mid) ? static_cast<int64_t>(mid->valuedouble) : 0;
+        note_msg_id(chat_s, msg_id);
         if (txt->valuestring[0] != '/') {
             // Відповідь з PIN-кодом: лише власник, лише цифри, у тому чаті, де чекаємо
             if (s_pend.kind != kPinNone && sender_owner && all_digits(txt->valuestring) && !strcmp(s_pend.chat, chat_s)) {
@@ -1720,6 +1887,10 @@ static void poll_commands()
         // Після запуску — пропускаємо старі команди
         if (!s_bot_name[0] && http_call("getMe", nullptr) == 200) {
             json_str_field("username", s_bot_name, sizeof(s_bot_name));
+            const char *bi = strstr(s_rx, "\"id\":");
+            if (bi) {
+                snprintf(s_bot_id, sizeof(s_bot_id), "%lld", strtoll(bi + 5, nullptr, 10));
+            }
             ESP_LOGI(TAG, "Бот @%s", s_bot_name);
         }
         if (!s_commands_set) {
@@ -1918,6 +2089,7 @@ static void telegram_task(void *)
             refresh_panel();
         }
         temp_tick();
+        clear_step();
         if (s_check_req.exchange(false)) {
             do_check();
         }

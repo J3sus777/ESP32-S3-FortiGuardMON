@@ -177,7 +177,9 @@ constexpr uint32_t kRepPwTtlSec = 120;                 // скільки бот 
 constexpr uint32_t kRepSessionSec = 10 * 60;           // кнопки звіту діють стільки після пароля (для того, хто ввів)
 // Повідомлення зі звітом (плановий, на запит, відповідь на /report) бот видаляє через стільки — і в групі, і у власника
 constexpr int64_t kTempMsgTtlSec = 30 * 60;
-constexpr size_t kTempMsgMax = 32;                     // скільки повідомлень чекають на видалення (NVS "tg_tmp")
+constexpr size_t kTempMsgMax = 32;
+// «Очистити груповий / адмін чат» під /System: скільки останніх message_id чату перебрати (deleteMessages по 100)
+constexpr int64_t kClearSpanIds = 500;                     // скільки повідомлень чекають на видалення (NVS "tg_tmp")
 constexpr uint32_t kLoginAlertRepeatSec = 15 * 60;
 constexpr uint32_t kSessionTtlSec = 24 * 3600;
 constexpr size_t kMaxSessions = 4;
