@@ -150,7 +150,7 @@ static bool fetch_latest(char *tag, size_t tag_size, char *url, size_t url_size,
     b.buf[0] = '\0';
     notes[0] = '\0';
     char api[160];
-    snprintf(api, sizeof(api), "https://api.github.com/repos/%s/releases/latest", cfg::kOtaRepo);
+    snprintf(api, sizeof(api), cfg::kOtaApiFmt, cfg::kOtaRepo);
     char err[64] = "";
     int st = https_get(api, body_cb, &b, err, sizeof(err));
     bool ok = false;

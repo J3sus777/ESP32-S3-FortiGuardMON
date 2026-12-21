@@ -17,7 +17,7 @@ static void button_task(void *)
 {
     int64_t pressed_ms = -1;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(50));
+        vTaskDelay(pdMS_TO_TICKS(cfg::kButtonPollMs));
         bool down = gpio_get_level(cfg::kBootButtonPin) == 0;
         int64_t now = esp_timer_get_time() / 1000;
         if (!down) {
@@ -46,5 +46,5 @@ void button_start()
     io.mode = GPIO_MODE_INPUT;
     io.pull_up_en = GPIO_PULLUP_ENABLE;
     gpio_config(&io);
-    xTaskCreate(button_task, "button", 3072, nullptr, 5, nullptr);
+    xTaskCreate(button_task, "button", cfg::kButtonTaskStack, nullptr, cfg::kButtonTaskPrio, nullptr);
 }

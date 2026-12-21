@@ -1365,7 +1365,7 @@ static void do_test()
     char now_s[24];
     util_fmt_datetime(time_now(), now_s, sizeof(now_s));
     snprintf(text, sizeof(text),
-             "✅ <b>Тестове повідомлення</b>\n%s на зв'язку (%s).\nСповіщення про нові релізи FortiOS надходитимуть сюди.",
+             "✅ <b>Тестове повідомлення</b>\n%s на зв'язку (%s).",
              cfg::kDeviceName, now_s);
     bool ok = send_text(s_tg.chat_id, text) == 200;
     if (s_tg.group_id[0]) {

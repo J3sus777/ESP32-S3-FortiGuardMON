@@ -227,7 +227,7 @@ static void ap_start(const char *reason)
     }
     if (!s_dns_started) {
         s_dns_started = true;
-        xTaskCreate(dns_task, "dns", 3072, nullptr, 2, nullptr);
+        xTaskCreate(dns_task, "dns", cfg::kDnsTaskStack, nullptr, cfg::kDnsTaskPrio, nullptr);
     }
     s_ap_clients = 0;
     s_ap_start_ms = now_ms();
@@ -342,7 +342,7 @@ void net_start()
         ESP_LOGW(TAG, "Мережу Wi-Fi ще не задано");
         ap_start("мережу Wi-Fi не задано");
     }
-    xTaskCreate(net_task, "net", 4096, nullptr, 5, nullptr);
+    xTaskCreate(net_task, "net", cfg::kNetTaskStack, nullptr, cfg::kNetTaskPrio, nullptr);
 }
 
 void net_get_ip(char *buf, size_t size)

@@ -23,6 +23,11 @@ constexpr uint8_t kLedBrightness = 40;                 // 0–255 (зелени�
 constexpr uint32_t kLedBlinkMs = 500;                  // період мерехтіння (увімк./вимк.)
 constexpr uint32_t kLedResetBlinkMs = 100;             // швидке мерехтіння під час повного скидання
 constexpr uint32_t kResetBlinkShowMs = 2000;           // скільки показувати його перед перезапуском
+constexpr uint32_t kButtonPollMs = 50;                 // опитування кнопки BOOT
+constexpr uint32_t kButtonTaskStack = 3072;
+constexpr int kButtonTaskPrio = 5;
+constexpr uint32_t kLedTaskStack = 3072;
+constexpr int kLedTaskPrio = 2;
 
 // ---------------- FortiOS ----------------
 // Стрічка Fortinet «Firmware Updates» (усі продукти, ~100 останніх записів, ~50 КБ)
@@ -66,6 +71,9 @@ constexpr const char *kUpgradeToolUrl = "https://docs.fortinet.com/upgrade-tool/
 constexpr const char *kCompatToolUrl = "https://docs.fortinet.com/compatibility-tool/fortimanager/fortigate?";
 // FortiLink Compatibility: адреса за замовчуванням; актуальна береться зі сторінки продукту (kFswDocsUrl)
 constexpr const char *kFortiLinkCompatUrl = "https://docs.fortinet.com/document/fortiswitch/8.0.1/fortilink-compatibility";
+constexpr const char *kDocsBaseUrl = "https://docs.fortinet.com";   // + шлях (/document/…) зі сторінки docs
+// FortiLink Compatibility версії X.Y.Z, знайденої на сторінці продукту FortiSwitch
+constexpr const char *kFortiLinkCompatFmt = "https://docs.fortinet.com/document/fortiswitch/%d.%d.%d/fortilink-compatibility";
 constexpr const char *kFwDownloadUrl = "https://support.fortinet.com/EndUser/FirmwareImages.aspx";
 constexpr uint32_t kFosIntervalDefaultMin = 1440;      // перевірка релізів за замовчуванням — раз на добу
 constexpr uint32_t kPsirtIntervalDefaultMin = 60;      // перевірка вразливостей — окремо, щогодини
@@ -115,6 +123,8 @@ constexpr size_t kPsirtRecentMax = 5;                  // останні ого�
 constexpr size_t kPsirtSeedScan = 40;                  // перший запуск: скільки CSAF переглянути для «останніх»
 constexpr int kPsirtMaxNotifyPerCheck = 5;             // більше за раз — одним зведеним повідомленням
 constexpr const char *kPsirtListUrl = "https://fortiguard.fortinet.com/psirt?product=";   // список оголошень продукту
+constexpr const char *kPsirtArticleUrl = "https://fortiguard.fortinet.com/psirt/";   // + FG-IR-yy-nnn
+constexpr const char *kPsirtCsafPrefix = "https://filestore.fortinet.com/fortiguard/psirt/csaf_";   // посилання на CSAF у статті
 constexpr uint32_t kPsirtListEveryMs = 12UL * 3600 * 1000;   // доповнення «останніх» зі списку — не частіше
 constexpr int kPsirtCsafRetries = 3;                   // CSAF не завантажується — після стількох перевірок вирішуємо за текстом
 
@@ -166,6 +176,10 @@ constexpr uint32_t kWifiRetryMs = 15000;
 constexpr uint32_t kWifiRetryApMs = 30000;
 constexpr uint32_t kWifiFallbackMs = 3 * 60 * 1000;    // не підключилися після запуску — точка доступу
 constexpr int kScanMaxNetworks = 15;
+constexpr uint32_t kNetTaskStack = 4096;              // нагляд за Wi-Fi і точкою доступу
+constexpr int kNetTaskPrio = 5;
+constexpr uint32_t kDnsTaskStack = 3072;              // captive DNS
+constexpr int kDnsTaskPrio = 2;
 constexpr size_t kScanJsonSize = 2048;
 
 // ---------------- Точка доступу для налаштування ----------------
@@ -185,6 +199,7 @@ constexpr int kMinValidYear = 2025;
 
 // ---------------- Оновлення прошивки (GitHub Releases) ----------------
 constexpr const char *kOtaRepo = "J3sus777/ESP32-S3-FortiGuardMON";   // публічний репозиторій з випусками
+constexpr const char *kOtaApiFmt = "https://api.github.com/repos/%s/releases/latest";   // %s — kOtaRepo
 constexpr const char *kOtaAsset = "fortiguard.bin";    // файл прошивки у випуску
 constexpr size_t kOtaJsonMax = 64 * 1024;              // відповідь api.github.com (releases/latest)
 constexpr size_t kOtaUrlMax = 512;

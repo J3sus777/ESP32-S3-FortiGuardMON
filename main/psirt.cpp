@@ -29,7 +29,7 @@
 
 static const char *TAG = "psirt";
 
-constexpr const char *kArticlePrefix = "https://fortiguard.fortinet.com/psirt/";
+constexpr const char *kArticlePrefix = cfg::kPsirtArticleUrl;
 
 // Назви продуктів у CSAF і для повідомлень. FortiClient у CSAF — окремо для кожної платформи
 static const char *const kCsafName[kPsCount] = {"FortiOS", "FortiSwitch", "FortiClient", "FortiAuthenticator",
@@ -1201,7 +1201,7 @@ struct CsafLinkScan {
 
 static bool csaf_link_chunk(const char *d, size_t n, void *ctx)
 {
-    static const char kPre[] = "https://filestore.fortinet.com/fortiguard/psirt/csaf_";
+    const char *kPre = cfg::kPsirtCsafPrefix;
     CsafLinkScan *s = static_cast<CsafLinkScan *>(ctx);
     while (n) {
         size_t room = sizeof(s->buf) - 1 - s->len;

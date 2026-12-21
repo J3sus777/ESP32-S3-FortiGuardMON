@@ -458,7 +458,7 @@ static void load_state()
         s_docs_seeded[p] = kProd[p].docs_seed_key && storage_get_u32(kProd[p].docs_seed_key, &v) == ESP_OK && v;
     }
     if (storage_get_str("fsw_flc", s_flc_url, sizeof(s_flc_url)) != ESP_OK ||
-        strncmp(s_flc_url, "https://docs.fortinet.com/", 26) != 0) {
+        strncmp(s_flc_url, cfg::kDocsBaseUrl, strlen(cfg::kDocsBaseUrl)) != 0 || s_flc_url[strlen(cfg::kDocsBaseUrl)] != '/') {
         util_copy(s_flc_url, sizeof(s_flc_url), cfg::kFortiLinkCompatUrl);
     }
     size_t len = cfg::kFosKnownMax * sizeof(uint32_t);
@@ -544,6 +544,10 @@ bool fortios_save_settings(const FosSettings &in, char *err, size_t err_size)
     }
     if (in.stale_months > cfg::kStaleMonthsMax) {
         snprintf(err, err_size, "Застарілість — від 0 до %u місяців", (unsigned)cfg::kStaleMonthsMax);
+        return false;
+    }
+    if (in.fct && !(in.fct_plat & kFctPlatAll)) {
+        snprintf(err, err_size, "Виберіть хоча б одну платформу FortiClient");
         return false;
     }
     Branch br[cfg::kFosMaxBranches];
@@ -948,7 +952,7 @@ static void update_flc()
         s_flc_checked_ms = mono_ms();
     } else {
         char url[sizeof(s_flc_url)];
-        snprintf(url, sizeof(url), "https://docs.fortinet.com/document/fortiswitch/%d.%d.%d/fortilink-compatibility",
+        snprintf(url, sizeof(url), cfg::kFortiLinkCompatFmt,
                  s->flc.maj, s->flc.min, s->flc.pat);
         bool changed;
         {
@@ -1498,7 +1502,7 @@ static int64_t fetch_rn_date(int prod, const char *ver)
     } else {
         if (s->cl[0]) {
             char cu[240];
-            snprintf(cu, sizeof(cu), "https://docs.fortinet.com%s", s->cl);
+            snprintf(cu, sizeof(cu), "%s%s", cfg::kDocsBaseUrl, s->cl);
             ts = fetch_changelog(cu, prod, ver);
         }
         if (!ts && s->pdf_ts) {

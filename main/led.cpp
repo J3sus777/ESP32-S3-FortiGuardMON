@@ -59,5 +59,5 @@ void led_start()
         return;
     }
     led_strip_clear(s_strip);
-    xTaskCreate(led_task, "led", 3072, nullptr, 2, nullptr);
+    xTaskCreate(led_task, "led", cfg::kLedTaskStack, nullptr, cfg::kLedTaskPrio, nullptr);
 }
