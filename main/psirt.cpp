@@ -2353,7 +2353,9 @@ static uint32_t rep_key(uint8_t freq, time_t target)
 }
 
 // Звіт сформовано і всі частини оброблено (під Guard): rep_ts / rep_key — лише якщо дані отримано і Telegram
-// підтвердив доставку всіх частин; інакше плановий — повтор через kRepRetryMs
+// підтвердив доставку всіх частин. Плановий: дані не отримано або частину не поставлено в чергу — повтор через
+// kRepRetryMs; усі частини оброблено, але Telegram остаточно відмовив (403, chat not found…) — період закрито без
+// повтору (rep_key зберігається, rep_ts — ні: повтор не допоміг би або продублював би вже доставлені частини)
 static void rep_finish_locked()
 {
     if (!s_rd.await || !s_rd.built || s_rd.done < s_rd.parts) {
@@ -2371,9 +2373,15 @@ static void rep_finish_locked()
         }
         s_rep_retry_ms = 0;
         ESP_LOGI(TAG, "Звіт вразливостей доставлено (частин: %d)", s_rd.parts);
+    } else if (s_rd.sched && s_rd.build_ok && !s_rd.enq_fail) {
+        s_rep_last_key = rep_key(s_rep.freq, rep_target(s_rep, static_cast<time_t>(time_now()), 0));
+        storage_set_u32("rep_key", s_rep_last_key);
+        s_rep_retry_ms = 0;
+        ESP_LOGW(TAG, "Плановий звіт не доставлено (Telegram відмовив остаточно, доставлено частин: %d з %d) — до "
+                      "наступного періоду", s_rd.ok, s_rd.parts);
     } else if (s_rd.sched) {
         s_rep_retry_ms = esp_timer_get_time() / 1000 + cfg::kRepRetryMs;
-        ESP_LOGW(TAG, "Плановий звіт %s — повтор за %u хв", s_rd.build_ok ? "не доставлено" : "не вдався",
+        ESP_LOGW(TAG, "Плановий звіт %s — повтор за %u хв", s_rd.build_ok ? "не поставлено в чергу" : "не вдався",
                  (unsigned)(cfg::kRepRetryMs / 60000));
     } else if (!delivered) {
         ESP_LOGW(TAG, "Звіт вразливостей не доставлено (доставлено частин: %d з %d)", s_rd.ok, s_rd.parts);
@@ -2722,8 +2730,9 @@ void report_tick()
     if (awaiting) {
         return;
     }
-    if (r.freq == kRepOff || !time_is_synced() || !g_have_ip || s_rep_busy || !auth_has_reppw()) {
-        return;   // без пароля звіту плановий звіт не надсилається
+    if (r.freq == kRepOff || !time_is_synced() || !g_have_ip || s_rep_busy || !auth_has_reppw() ||
+        !telegram_configured()) {
+        return;   // без пароля звіту або без Telegram плановий звіт не формується
     }
     if (s_rep_retry_ms && esp_timer_get_time() / 1000 < s_rep_retry_ms) {
         return;
