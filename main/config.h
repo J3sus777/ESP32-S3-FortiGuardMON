@@ -214,7 +214,7 @@ constexpr size_t kPwMaxLen = 64;
 constexpr uint32_t kPbkdf2Iterations = 10000;          // PBKDF2-HMAC-SHA256
 constexpr int kMaxLoginFails = 5;
 constexpr uint32_t kLoginLockSec = 5 * 60;
-// PIN-код для /weboff і /webon у Telegram (зберігається лише як PBKDF2-хеш)
+// PIN-код для /system у Telegram (зберігається лише як PBKDF2-хеш)
 constexpr size_t kPinMinLen = 4;
 constexpr size_t kPinMaxLen = 8;                       // лише цифри
 constexpr int kPinMaxFails = 3;                        // невірних спроб поспіль — блокування
@@ -242,7 +242,7 @@ constexpr const char *kCsrfHeader = "X-FG";
 // Сторінка позначає цим заголовком запит, перед яким користувач щось робив (клік, клавіша, прокрутка);
 // автоматичне опитування стану без нього активністю не вважається
 constexpr const char *kActivityHeader = "X-FG-Act";
-// Веб-інтерфейс вимикається сам після стількох секунд бездіяльності (сповіщення власнику, /webon — увімкнути)
+// Веб-інтерфейс вимикається сам після стількох секунд бездіяльності (сповіщення власнику; увімкнути — /system)
 constexpr int64_t kWebIdleOffSec = 60 * 60;
 
 // ---------------- Wi-Fi ----------------

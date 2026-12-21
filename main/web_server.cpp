@@ -1189,7 +1189,7 @@ static esp_err_t h_ap_post(httpd_req_t *req)
 }
 
 // ---------------------------------------------------------------------------
-// PIN-код для /weboff і /webon: стан, збереження, скидання (сам PIN не повертається)
+// PIN-код для /system у Telegram: стан, збереження, скидання (сам PIN не повертається)
 // Скидання налаштувань Telegram: токен, Chat ID, Group ID
 static esp_err_t h_tg_reset(httpd_req_t *req)
 {
@@ -1418,7 +1418,7 @@ esp_err_t web_server_start()
     net_get_ssid(ssid, sizeof(ssid));
     // Без збереженої мережі веб-інтерфейс потрібен для налаштування — вмикаємо завжди
     if (storage_get_u32("web_off", &off) == ESP_OK && off && ssid[0]) {
-        ESP_LOGW(TAG, "Веб-інтерфейс вимкнено (/webon у Telegram — увімкнути)");
+        ESP_LOGW(TAG, "Веб-інтерфейс вимкнено (увімкнути — /system у Telegram)");
         return ESP_OK;
     }
     xSemaphoreTake(s_web_mtx, portMAX_DELAY);
@@ -1462,7 +1462,7 @@ void web_server_idle_tick()
         return;
     }
     // Не вимикати, якщо потім не буде як увімкнути: без збереженої мережі чи з точкою доступу веб-інтерфейс
-    // потрібен для налаштування, а /webon вимагає Telegram і PIN-код
+    // потрібен для налаштування, а увімкнути його можна лише з /system (Telegram і PIN-код)
     char ssid[cfg::kSsidMaxLen + 1];
     net_get_ssid(ssid, sizeof(ssid));
     if (!ssid[0] || net_ap_active() || !telegram_configured() || !auth_has_pin()) {
@@ -1482,7 +1482,7 @@ void web_server_idle_tick()
     char text[256];
     snprintf(text, sizeof(text),
              "🔒 <b>Веб-інтерфейс вимкнено</b>\nНіхто не користувався ним %u хв.\n"
-             "Увімкнути — /webon або /system → «🔓 Увімкнути веб-інтерфейс».",
+             "Увімкнути — /system → «🔓 Увімкнути веб-інтерфейс».",
              (unsigned)(cfg::kWebIdleOffSec / 60));
     telegram_send(text, kTgOwner);
     telegram_web_state_changed();

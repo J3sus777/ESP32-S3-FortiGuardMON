@@ -1234,11 +1234,8 @@ enum TgAct : uint8_t {
     kActRepFilter,   // кнопка «Report фільтр» під /System
     kActReport,      // сформувати звіт Critical/High
     kActReportLow,   // сформувати звіт Medium/Low
-    kActCheckFw,     // ручна перевірка релізів (власник)
-    kActCheckCve,    // ручна перевірка вразливостей (власник)
-    kActWebOff,      // PIN-код (власник)
-    kActWebOn,       // PIN-код (власник)
-    kActCancel,      // скасувати очікування PIN-коду (власник)
+    kActCheckFw,     // кнопка під /System: ручна перевірка релізів (власник)
+    kActCheckCve,    // кнопка під /System: ручна перевірка вразливостей (власник)
     kActWebOffNow,   // кнопка під /System: вимкнути веб без повторного PIN-коду (сесія)
     kActWebOnNow,    // кнопка під /System: увімкнути веб
     kActResetFwAsk,  // кнопка «Обнулити Firmware» → підтвердження
@@ -1281,12 +1278,6 @@ static const TgCmd kCmds[] = {
     {"system", "System", kActSystem, kMenuOwner, "Загальний стан пристрою та керування",
      "загальний стан пристрою та керування"},
     {"info", "info", kActHelp, kMenuAll, "Довідка", "довідка"},
-    // Без меню (те саме — кнопками під /System); лише власник
-    {"checkfirmware", nullptr, kActCheckFw, kMenuHidden, nullptr, nullptr},
-    {"checkcve", nullptr, kActCheckCve, kMenuHidden, nullptr, nullptr},
-    {"weboff", nullptr, kActWebOff, kMenuHidden, nullptr, nullptr},
-    {"webon", nullptr, kActWebOn, kMenuHidden, nullptr, nullptr},
-    {"cancel", nullptr, kActCancel, kMenuHidden, nullptr, nullptr},
     // Старі назви — для звички й старих повідомлень
     {"help", nullptr, kActHelp, kMenuHidden, nullptr, nullptr},
     {"start", nullptr, kActHelp, kMenuHidden, nullptr, nullptr},
@@ -1305,9 +1296,6 @@ static bool act_owner_only(TgAct a)
     case kActSystem:
     case kActCheckFw:
     case kActCheckCve:
-    case kActWebOff:
-    case kActWebOn:
-    case kActCancel:
     case kActWebOffNow:
     case kActWebOnNow:
     case kActResetFwAsk:
@@ -1435,7 +1423,7 @@ static void appendf(char *buf, size_t size, size_t *o, const char *fmt, ...)
     }
 }
 
-// owner — чат власника (з /System і переліком команд без меню); у групі — лише спільні команди
+// owner — чат власника (ще й /System); у групі — лише спільні команди
 static void build_help(char *buf, size_t size, bool owner)
 {
     size_t o = 0;
@@ -1458,19 +1446,13 @@ static void build_help(char *buf, size_t size, bool owner)
             appendf(buf, size, &o, "/%s — %s%s\n", c.label, c.help, &c == last ? "" : ";");
         }
     }
-    appendf(buf, size, &o,
-            "\nАктуальні релізи окремого продукту — кнопками під /Firmware, останні вразливості — кнопками під /CVE\n");
-    if (owner) {
-        appendf(buf, size, &o, "\n<b>Команди</b>\nКерування (кнопки під /System): /checkfirmware, /checkcve, /weboff, "
-                               "/webon, /cancel\n");
-    }
     appendf(buf, size, &o, "\n📦 <a href=\"https://github.com/%s\">Репозиторій проєкту на GitHub</a>\n", cfg::kOtaRepo);
     if (o > 0 && buf[o - 1] == '\n') {
         buf[o - 1] = '\0';
     }
 }
 // ---------------------------------------------------------------------------
-// Команди з PIN-кодом (/system, /weboff, /webon): лише власник; бот просить PIN-код у відповідь (force_reply),
+// Команда з PIN-кодом (/system): лише власник; бот просить PIN-код у відповідь (force_reply),
 // чекає kPinTtlSec; kPinMaxFails невірних поспіль — блокування kPinLockSec, команди мовчки ігноруються
 // ---------------------------------------------------------------------------
 enum PinKind : uint8_t { kPinNone = 0, kPinWebOff, kPinWebOn, kPinSystem };
@@ -1513,7 +1495,7 @@ static void ask_pin(const char *chat, int64_t reply_to, uint8_t kind)
     util_copy(s_pend.chat, sizeof(s_pend.chat), chat);
     s_pend.expires_us = esp_timer_get_time() + static_cast<int64_t>(cfg::kPinTtlSec) * 1000000;
     char text[256];
-    snprintf(text, sizeof(text), "🔐 %s\n\nВведіть PIN-код у відповідь на це повідомлення (протягом %u хв). Скасувати — /cancel",
+    snprintf(text, sizeof(text), "🔐 %s\n\nВведіть PIN-код у відповідь на це повідомлення (протягом %u хв).",
              pin_what(kind), (unsigned)(cfg::kPinTtlSec / 60));
     cJSON *root = cJSON_CreateObject();
     if (!root) {
@@ -1584,7 +1566,7 @@ static void web_apply(uint8_t kind, char *buf, size_t size)
     if (on) {
         snprintf(buf, size, "%s", was ? "✅ Веб-інтерфейс уже увімкнено" : "✅ Веб-інтерфейс увімкнено");
     } else {
-        snprintf(buf, size, "%s\nУвімкнути — /webon", was ? "🔒 Веб-інтерфейс вимкнено" : "🔒 Веб-інтерфейс уже вимкнено");
+        snprintf(buf, size, "%s\nУвімкнути — /system → «🔓 Увімкнути веб-інтерфейс»", was ? "🔒 Веб-інтерфейс вимкнено" : "🔒 Веб-інтерфейс уже вимкнено");
     }
 }
 
@@ -1684,7 +1666,7 @@ static void handle_pin(const char *chat, const char *pin, int64_t msg_id)
     int left = 0;
     AuthResult r = auth_check_pin(pin, &lock_s, &just_locked, &left);
     if (r == AuthResult::Wrong) {
-        snprintf(buf, sizeof(buf), "❌ Невірний PIN-код. Залишилось спроб: %d. Скасувати — /cancel", left);
+        snprintf(buf, sizeof(buf), "❌ Невірний PIN-код. Залишилось спроб: %d.", left);
         send_text(chat, buf);
         return;
     }
@@ -1692,7 +1674,7 @@ static void handle_pin(const char *chat, const char *pin, int64_t msg_id)
     if (r == AuthResult::Locked) {
         if (just_locked) {
             snprintf(buf, sizeof(buf),
-                     "🔒 <b>Захист адмін-команд</b>\n\n%d невірні PIN-коди поспіль (%s). Команди /system, /weboff та /webon "
+                     "🔒 <b>Захист адмін-команд</b>\n\n%d невірні PIN-коди поспіль (%s). Команду /system "
                      "заблоковано на %u хв — бот на них не відповідатиме.\n\n"
                      "Якщо це були не ви — змініть PIN-код у веб-інтерфейсі (вкладка «Безпека»).",
                      cfg::kPinMaxFails, pin_what(p.kind), (unsigned)(cfg::kPinLockSec / 60));
@@ -1756,10 +1738,10 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
     if (act_owner_only(act) && !c.sender_owner) {
         if (act == kActCheckFw || act == kActCheckCve) {
             snprintf(buf, size, "🔒 Ручна перевірка доступна лише власнику бота");
-        } else if (act == kActWebOff || act == kActWebOn || act == kActSystem) {
+        } else if (act == kActSystem) {
             snprintf(buf, size, "🔒 Ця команда лише для власника");
         }
-        return kKbNone;   // чужі /cancel — мовчки
+        return kKbNone;   // чужі натискання адмін-кнопок — мовчки
     }
     switch (act) {
     case kActHelp:
@@ -1826,29 +1808,6 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
         }
         return kKbNone;
     }
-    case kActWebOff:
-    case kActWebOn: {
-        // PIN-код — окремим повідомленням у відповідь на запит бота
-        const uint8_t kind = act == kActWebOn ? kPinWebOn : kPinWebOff;
-        if (auth_pin_locked(nullptr)) {
-            // після kPinMaxFails невірних PIN-кодів — мовчки
-        } else if (!auth_has_pin()) {
-            snprintf(buf, size,
-                     "❌ %s, причина: PIN-код не задано.\n\nЗадайте його у веб-інтерфейсі: вкладка «Безпека» → «PIN-код для Telegram».",
-                     pin_fail(kind));
-        } else {
-            ask_pin(c.chat, c.msg_id, kind);
-        }
-        return kKbNone;
-    }
-    case kActCancel:
-        if (s_pend.kind != kPinNone) {
-            snprintf(buf, size, "%s, причина: скасовано власником.", pin_fail(s_pend.kind));
-            s_pend.kind = kPinNone;
-        } else {
-            snprintf(buf, size, "Немає команди, що чекає PIN-код");
-        }
-        return kKbNone;
     case kActWebOffNow:
     case kActWebOnNow:
         web_apply(act == kActWebOnNow ? kPinWebOn : kPinWebOff, buf, size);
