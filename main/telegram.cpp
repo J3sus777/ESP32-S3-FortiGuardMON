@@ -58,6 +58,7 @@ static char s_url[200];
 static char s_bot_name[48];
 static bool s_commands_set = false;
 static int64_t s_offset = 0;
+static int s_upd_limit = cfg::kTgUpdatesLimit;   // 1 — після обрізаної відповіді: забирати по одному оновленню
 static bool s_offset_synced = false;
 
 static std::atomic<bool> s_test_req{false};
@@ -1778,8 +1779,17 @@ static void handle_callback(const char *chat, const char *id, const char *data, 
 static void process_updates()
 {
     cJSON *root = cJSON_Parse(s_rx);
+    if (!root && s_rx_trunc && s_upd_limit > 1) {
+        // Не вмістилася пачка — забрати ті самі оновлення по одному, нічого не пропускаючи
+        ESP_LOGW(TAG, "Відповідь getUpdates обрізана — далі по одному оновленню");
+        s_upd_limit = 1;
+        return;
+    }
+    if (root) {
+        s_upd_limit = cfg::kTgUpdatesLimit;
+    }
     if (!root) {
-        ESP_LOGW(TAG, "Відповідь getUpdates не розібрано (обрізана: %d)", s_rx_trunc);
+        ESP_LOGW(TAG, "Відповідь getUpdates не розібрано (обрізана: %d) — оновлення пропущено", s_rx_trunc);
         // Пропускаємо пачку, щоб не застрягти на ній
         const char *p = s_rx;
         while ((p = strstr(p, "\"update_id\":")) != nullptr) {
@@ -1900,7 +1910,7 @@ static void poll_commands()
     char q[160];
     snprintf(q, sizeof(q),
              "getUpdates?offset=%" PRId64 "&timeout=0&limit=%d&allowed_updates=%%5B%%22message%%22%%2C%%22callback_query%%22%%5D", s_offset,
-             cfg::kTgUpdatesLimit);
+             s_upd_limit);
     int st = http_call(q, nullptr);
     if (st == 200) {
         process_updates();

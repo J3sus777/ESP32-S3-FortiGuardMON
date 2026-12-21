@@ -145,7 +145,9 @@ constexpr const char *kTgHost = "https://api.telegram.org";
 constexpr uint32_t kTgPollMs = 5000;                   // опитування команд
 constexpr uint32_t kTgRetryMs = 30000;                 // повтор невдалого надсилання
 constexpr int kTgHttpTimeoutMs = 10000;
-constexpr size_t kTgRxBufSize = 8192;
+// Відповідь Telegram (PSRAM). Натискання кнопки приходить разом із повним повідомленням, під яким вона стоїть
+// (звіт — до 7 КБ тексту + entities посилань), тож 8 КБ не вистачало і пачку оновлень доводилося пропускати
+constexpr size_t kTgRxBufSize = 64 * 1024;
 constexpr size_t kTgTxBufSize = 12288;
 // Байтів HTML (кирилиця — 2 байти, теги й адреси посилань Telegram не рахує); ліміт Telegram — 4096 видимих символів
 constexpr size_t kTgMsgSize = 7168;
