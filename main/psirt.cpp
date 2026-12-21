@@ -172,6 +172,80 @@ static void known_add(uint32_t h)
     s_known[s_known_n++] = h;
 }
 
+// Оголошення «в дорозі»: поставлено в чергу Telegram, доставку ще не підтверджено (під Guard). Відомим запис стає лише
+// в колбеку psirt_tg_done — після перезапуску посеред доставки наступна перевірка знайде його у стрічці знову
+static uint32_t s_inflight[cfg::kPsirtInflightMax];
+static size_t s_inflight_n = 0;
+
+static bool inflight_has(uint32_t h)
+{
+    for (size_t i = 0; i < s_inflight_n; i++) {
+        if (s_inflight[i] == h) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void inflight_del(uint32_t h)
+{
+    for (size_t i = 0; i < s_inflight_n; i++) {
+        if (s_inflight[i] == h) {
+            s_inflight[i] = s_inflight[--s_inflight_n];
+            return;
+        }
+    }
+}
+
+// Колбек Telegram: сповіщення оброблено (доставлено або остаточна помилка) — записи відомі в будь-якому разі,
+// інакше повтори щогодини були б нескінченні
+static void psirt_tg_done(uint8_t origin, const uint32_t *refs, size_t n, bool delivered)
+{
+    (void)origin;
+    Guard g;
+    for (size_t i = 0; i < n; i++) {
+        inflight_del(refs[i]);
+        known_add(refs[i]);
+    }
+    storage_set_blob("ps_known", s_known, s_known_n * sizeof(uint32_t));
+    if (delivered) {
+        ESP_LOGI(TAG, "Сповіщення доставлено (оголошень: %u)", (unsigned)n);
+    } else {
+        ESP_LOGW(TAG, "Сповіщення не доставлено (оголошень: %u) — позначено відомими", (unsigned)n);
+    }
+}
+
+// Поставити сповіщення в чергу Telegram (чекати місця до kTgEnqueueWaitMs); refs — «в дорозі» до колбека.
+// false — черга (або множина «в дорозі») повна: нічого не позначено
+static bool ps_enqueue(const char *text, const uint32_t *refs, size_t n)
+{
+    {
+        Guard g;
+        if (s_inflight_n + n > cfg::kPsirtInflightMax) {
+            ESP_LOGW(TAG, "В дорозі вже %u сповіщень — решту наступного разу", (unsigned)s_inflight_n);
+            return false;
+        }
+        for (size_t i = 0; i < n; i++) {   // до постановки: колбек може спрацювати раніше, ніж ми повернемося
+            s_inflight[s_inflight_n++] = refs[i];
+        }
+    }
+    TgSendOpts o;
+    o.html = text;
+    o.targets = kTgAll;
+    o.wait_ms = cfg::kTgEnqueueWaitMs;
+    o.origin = kTgOrigPsirt;
+    o.refs = refs;
+    o.nrefs = n;
+    if (telegram_send_ex(o)) {
+        return true;
+    }
+    Guard g;
+    for (size_t i = 0; i < n; i++) {
+        inflight_del(refs[i]);
+    }
+    return false;
+}
+
 static void save_state()
 {
     storage_set_blob("ps_known", s_known, s_known_n * sizeof(uint32_t));
@@ -1130,6 +1204,26 @@ static void csaf_fail_clear(uint32_t h)
     }
 }
 
+// Зведення «Ще нові вразливості (N)» (idx — номери в items, cvss — рівень кожного). Повертає, скільки оголошень
+// поставлено в чергу; решта лишається невідомою — наступна перевірка
+static int send_overflow(const PsItem *items, const int *idx, const int16_t *cvss, int n, char *text)
+{
+    uint32_t refs[cfg::kPsirtMaxItems];
+    int nr = 0;
+    snprintf(text, cfg::kTgMsgSize, "🚨 <b>Ще нові вразливості (%d)</b>\n\n", n);
+    for (int k = 0; k < n; k++) {
+        const PsItem &it = items[idx[k]];
+        char t[220];
+        util_html_escape(t, sizeof(t), it.title);
+        const size_t before = strlen(text);
+        util_append(text, cfg::kTgMsgSize, "• %s <a href=\"%s\">%s</a> — %s\n", sev_emoji(cvss[k]), it.link, it.id, t);
+        if (strlen(text) != before) {
+            refs[nr++] = it.hash;
+        }
+    }
+    return ps_enqueue(text, refs, nr) ? nr : 0;
+}
+
 int psirt_run(char *summary, size_t size)
 {
     summary[0] = '\0';
@@ -1259,20 +1353,24 @@ int psirt_run(char *summary, size_t size)
         return 1;
     }
 
-    // Нові оголошення — від старішого до новішого
+    // Нові оголошення — від старішого до новішого. Відомим запис стає, лише коли Telegram підтвердив доставку
+    // (psirt_tg_done); поки сповіщення в дорозі — не аналізуємо його вдруге
+    const bool tg_ok = telegram_configured();
     int new_n = 0;
     int notified = 0;
     int fortios_n = 0;   // нових оголошень про відстежувані продукти
-    char overflow[1200] = "";   // зведення, якщо нових забагато
-    int overflow_n = 0;
-    for (int i = n - 1; i >= 0; i--) {
+    int ov_idx[cfg::kPsirtMaxItems];     // решта (понад kPsirtMaxNotifyPerCheck) — зведенням
+    int16_t ov_cvss[cfg::kPsirtMaxItems];
+    int ov_n = 0;
+    bool queue_full = false;
+    for (int i = n - 1; i >= 0 && !queue_full; i--) {
         const PsItem &it = items[i];
-        bool known;
+        bool skip;
         {
             Guard g;
-            known = known_has(it.hash);
+            skip = known_has(it.hash) || inflight_has(it.hash);
         }
-        if (known) {
+        if (skip) {
             continue;
         }
         int ok = analyze(it, adv);
@@ -1290,35 +1388,37 @@ int psirt_run(char *summary, size_t size)
         bool wanted = cvss_ok && hit;
         ESP_LOGI(TAG, "Нове оголошення %s «%s»: %s", it.id, it.title,
                  !adv->mask ? "не відстежуваний продукт" : (wanted ? "сповіщення" : "не за фільтром"));
+        if (wanted && !tg_ok) {
+            ESP_LOGW(TAG, "Telegram не налаштовано — %s позначено відомим без сповіщення", it.id);
+        }
         {
             Guard g;
-            recent_add_all(it, *adv);
-            known_add(it.hash);
+            recent_add_all(it, *adv);   // «останні» — лише для показу (без повторів за id)
+            if (!wanted || !tg_ok) {
+                known_add(it.hash);
+            }
         }
         if (adv->mask) {
             fortios_n++;
         }
-        if (!wanted) {
+        if (!wanted || !tg_ok) {
             continue;
         }
         if (notified < cfg::kPsirtMaxNotifyPerCheck) {
             build_text(it, *adv, false, text, cfg::kTgMsgSize);
-            telegram_send(text, kTgAll);
-            notified++;
+            if (ps_enqueue(text, &it.hash, 1)) {
+                notified++;
+            } else {
+                queue_full = true;   // решту нових — наступна перевірка
+                ESP_LOGW(TAG, "Черга Telegram повна — %s і решту нових оголошень перевірю наступного разу", it.id);
+            }
         } else {
-            char line[480];
-            char t[220];
-            util_html_escape(t, sizeof(t), it.title);
-            snprintf(line, sizeof(line), "• %s <a href=\"%s\">%s</a> — %s\n", sev_emoji(cvss), it.link, it.id, t);
-            util_append(overflow, sizeof(overflow), "%s", line);
-            overflow_n++;
+            ov_idx[ov_n] = i;
+            ov_cvss[ov_n] = static_cast<int16_t>(cvss);
+            ov_n++;
         }
     }
-    if (overflow_n) {
-        snprintf(text, cfg::kTgMsgSize, "🚨 <b>Ще нові вразливості (%d)</b>\n\n%s",
-                 overflow_n, overflow);
-        telegram_send(text, kTgAll);
-    }
+    const int ov_queued = ov_n ? send_overflow(items, ov_idx, ov_cvss, ov_n, text) : 0;
     {
         Guard g;
         if (new_n) {
@@ -1328,9 +1428,12 @@ int psirt_run(char *summary, size_t size)
     free(items);
     free(adv);
     free(text);
-    int sent = notified + overflow_n;
-    if (sent) {
-        snprintf(summary, size, "Вразливості: нових — %d, сповіщення надіслано", sent);
+    const int queued = notified + ov_queued;
+    if (queued) {
+        snprintf(summary, size, "Вразливості: нових — %d, поставлено в чергу сповіщень: %d%s", new_n, queued,
+                 queue_full || ov_queued < ov_n ? " (решта — наступного разу)" : "");
+    } else if (queue_full) {
+        snprintf(summary, size, "Вразливості: нових — %d, черга Telegram повна — сповіщення наступного разу", new_n);
     } else if (fortios_n) {
         snprintf(summary, size, "Вразливості: нових за вашими фільтрами немає (поза фільтром: %d)", fortios_n);
     } else {
@@ -1541,6 +1644,7 @@ void psirt_init()
 {
     s_mtx = xSemaphoreCreateMutex();
     configASSERT(s_mtx);
+    telegram_set_done_cb(kTgOrigPsirt, psirt_tg_done);
     report_load();
     s_known = static_cast<uint32_t *>(ps_alloc(cfg::kPsirtKnownMax * sizeof(uint32_t)));
     configASSERT(s_known);
@@ -1778,9 +1882,15 @@ static int rep_collect_cached(int p, uint8_t plat, const char *ver, ListScan *s,
 
 static void rep_send(const char *text, uint8_t kb = 0)
 {
-    // Звіт формується лише з паролем звіту (rep_start); видалиться через 30 хв
-    telegram_send_kb(s_rep_chat[0] ? s_rep_chat : nullptr, kTgAll, text, kb, true);
-    vTaskDelay(pdMS_TO_TICKS(1500));   // не переповнити чергу Telegram
+    // Звіт формується лише з паролем звіту (rep_start); видалиться через 30 хв. Повна черга — чекати місця
+    TgSendOpts o;
+    o.chat = s_rep_chat[0] ? s_rep_chat : nullptr;
+    o.targets = kTgAll;
+    o.html = text;
+    o.kb = kb;
+    o.temp = true;
+    o.wait_ms = cfg::kTgEnqueueWaitMs;
+    telegram_send_ex(o);
 }
 
 // Дописати блок у повідомлення; не вміщується — надіслати накопичене і почати нове

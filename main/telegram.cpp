@@ -624,36 +624,66 @@ struct TgMsg {
     TgDeliv d[2];                        // стан доставки: [0] — власник (або chat), [1] — група
     int64_t enq_ms;                      // коли поставлено в чергу (mono_ms)
     char *text;                          // у PSRAM, звільняє задача
+    uint32_t *refs;                      // посилання на записи (PSRAM) — для колбека завершення
+    uint16_t nrefs;
+    uint8_t origin;                      // TgOrigin
 };
 
-static bool enqueue(const char *chat, uint8_t targets, const char *html, uint8_t kb = kKbNone, bool temp = false)
+static TgDoneCb s_done_cb[kTgOrigCount];
+static std::atomic<uint32_t> s_dropped{0};   // відкинуто (черга повна, wait_ms = 0) з моменту запуску
+
+void telegram_set_done_cb(uint8_t origin, TgDoneCb cb)
 {
-    if (!s_queue) {
+    if (origin < kTgOrigCount) {
+        s_done_cb[origin] = cb;
+    }
+}
+
+bool telegram_send_ex(const TgSendOpts &o)
+{
+    if (!s_queue || !o.html) {
+        return false;
+    }
+    if (!telegram_configured()) {
+        ESP_LOGD(TAG, "Telegram не налаштовано — повідомлення не ставиться в чергу");
         return false;
     }
     TgMsg m = {};
-    util_copy(m.chat, sizeof(m.chat), chat ? chat : "");
-    m.targets = chat && chat[0] ? kTgOwner : targets;   // конкретний чат — біт kTgOwner як позначка «оброблено»
-    m.kb = kb;
-    m.temp = temp ? 1 : 0;
+    util_copy(m.chat, sizeof(m.chat), o.chat ? o.chat : "");
+    m.targets = o.chat && o.chat[0] ? kTgOwner : o.targets;   // конкретний чат — біт kTgOwner як позначка «оброблено»
+    m.kb = o.kb == kTgKbReportLow ? kKbReportLow : kKbNone;   // публічні kTgKb… -> TgKeyboard
+    m.temp = o.temp ? 1 : 0;
+    m.origin = o.origin < kTgOrigCount ? o.origin : static_cast<uint8_t>(kTgOrigNone);
     m.enq_ms = mono_ms();
-    size_t len = strnlen(html, cfg::kTgMsgSize - 1);
+    size_t len = strnlen(o.html, cfg::kTgMsgSize - 1);
     m.text = static_cast<char *>(ps_alloc(len + 1));
     if (!m.text) {
         return false;
     }
-    memcpy(m.text, html, len);
+    memcpy(m.text, o.html, len);
     m.text[len] = '\0';
-    if (xQueueSend(s_queue, &m, 0) != pdTRUE) {
-        TgMsg old;
-        if (xQueueReceive(s_queue, &old, 0) == pdTRUE) {
-            ESP_LOGW(TAG, "Черга повна — найстаріше повідомлення відкинуто");
-            free(old.text);
-        }
-        if (xQueueSend(s_queue, &m, 0) != pdTRUE) {
+    if (o.refs && o.nrefs) {
+        const size_t n = o.nrefs < UINT16_MAX ? o.nrefs : UINT16_MAX;
+        m.refs = static_cast<uint32_t *>(ps_alloc(n * sizeof(uint32_t)));
+        if (!m.refs) {
             free(m.text);
             return false;
         }
+        memcpy(m.refs, o.refs, n * sizeof(uint32_t));
+        m.nrefs = static_cast<uint16_t>(n);
+    }
+    // Повна черга: нічого не викидаємо — сповіщення чекає місця (wait_ms), решта повертає false
+    if (xQueueSend(s_queue, &m, o.wait_ms ? pdMS_TO_TICKS(o.wait_ms) : 0) != pdTRUE) {
+        free(m.text);
+        free(m.refs);
+        if (!o.wait_ms) {
+            s_dropped++;
+            ESP_LOGW(TAG, "Черга повна — повідомлення відкинуто (усього з запуску: %u)", (unsigned)s_dropped.load());
+        } else {
+            ESP_LOGW(TAG, "Черга повна %u с — сповіщення не поставлено, наступна перевірка спробує знову",
+                     (unsigned)(o.wait_ms / 1000));
+        }
+        return false;
     }
     if (s_task) {
         xTaskNotifyGive(s_task);
@@ -661,11 +691,22 @@ static bool enqueue(const char *chat, uint8_t targets, const char *html, uint8_t
     return true;
 }
 
+static bool enqueue(const char *chat, uint8_t targets, const char *html, uint8_t kb = kKbNone, bool temp = false)
+{
+    TgSendOpts o;
+    o.chat = chat;
+    o.targets = targets;
+    o.html = html;
+    o.kb = kb;
+    o.temp = temp;
+    return telegram_send_ex(o);
+}
+
 bool telegram_send(const char *html, uint8_t targets) { return enqueue(nullptr, targets, html); }
 bool telegram_send_chat(const char *chat_id, const char *html) { return enqueue(chat_id, 0, html); }
 bool telegram_send_kb(const char *chat_id, uint8_t targets, const char *html, uint8_t kb, bool temp)
 {
-    return enqueue(chat_id, chat_id ? 0 : targets, html, kb == kTgKbReportLow ? kKbReportLow : kKbNone, temp);
+    return enqueue(chat_id, chat_id ? 0 : targets, html, kb, temp);
 }
 
 // true — повідомлення оброблено (доставлено або остаточно відхилено)
@@ -1038,11 +1079,20 @@ static int64_t deliver_step(TgMsg &m)
     return 0;
 }
 
-// Повідомлення оброблено — звільнити
+// Повідомлення оброблено для всіх адресатів: колбек джерела (записи — відомі), звільнити
 static void msg_done(TgMsg &m)
 {
+    const bool delivered = m.ok != 0;
+    if (!delivered) {
+        ESP_LOGW(TAG, "Повідомлення не доставлено жодному адресату (джерело %u)", (unsigned)m.origin);
+    }
+    if (m.origin != kTgOrigNone && m.origin < kTgOrigCount && s_done_cb[m.origin]) {
+        s_done_cb[m.origin](m.origin, m.refs, m.nrefs, delivered);
+    }
     free(m.text);
+    free(m.refs);
     m.text = nullptr;
+    m.refs = nullptr;
 }
 
 // ---------------------------------------------------------------------------
@@ -2564,6 +2614,15 @@ static void telegram_task(void *)
             }
             if (s_test_req.exchange(false)) {
                 s_test_result = static_cast<int>(TgResult::Fail);
+            }
+            // Налаштування скинуто: те, що лишилося в черзі, — «не доставлено» (джерела позначать записи відомими, щоб
+            // після нового налаштування не прийшла лавина старих сповіщень)
+            if (has_cur) {
+                msg_done(cur);
+                has_cur = false;
+            }
+            while (xQueueReceive(s_queue, &cur, 0) == pdTRUE) {
+                msg_done(cur);
             }
             if (s_check_req.exchange(false)) {
                 check_done(false, "токен або Chat ID не задано");

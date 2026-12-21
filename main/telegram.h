@@ -28,13 +28,45 @@ esp_err_t telegram_save_settings(const TelegramSettings &in);
 esp_err_t telegram_clear_settings();
 bool telegram_configured();
 
-// Текст у форматі HTML Telegram. targets — kTgOwner/kTgGroup; чат без групи — лише власнику
+constexpr uint8_t kTgKbReportLow = 1;   // кнопка «Report (Medium/Low)» під повідомленням
+
+// Джерело повідомлення — для колбека завершення доставки
+enum TgOrigin : uint8_t {
+    kTgOrigNone = 0,   // без колбека (службові, відповіді)
+    kTgOrigPsirt,      // сповіщення про вразливості (refs — хеші FG-IR)
+    kTgOrigFw,         // сповіщення про релізи (refs — хеші записів стрічки)
+    kTgOrigRn,         // «Опубліковано Release Notes» (refs — хеш продукту й версії)
+    kTgOrigReport,     // частина звіту вразливостей (refs — номер звіту)
+    kTgOrigTest,       // тестова пачка (CONFIG_FG_TEST_HOOKS)
+    kTgOrigCount,
+};
+
+struct TgSendOpts {
+    const char *chat = nullptr;      // конкретний чат; nullptr — за targets
+    uint8_t targets = kTgAll;        // kTgOwner / kTgGroup; без групи — лише власнику
+    const char *html = nullptr;      // текст у форматі HTML Telegram
+    uint8_t kb = 0;                  // kTgKb…
+    bool temp = false;               // звіт: бот видалить повідомлення через cfg::kTempMsgTtlSec
+    uint32_t wait_ms = 0;            // > 0 — чекати місця в черзі до стількох мс; 0 — черга повна → false
+    uint8_t origin = kTgOrigNone;    // TgOrigin
+    const uint32_t *refs = nullptr;  // посилання на записи (копіюються), передаються в колбек
+    size_t nrefs = 0;
+};
+
+// Поставити повідомлення в чергу. false — Telegram не налаштовано або черга повна (з wait_ms = 0 — ще й лічильник
+// «відкинуто»)
+bool telegram_send_ex(const TgSendOpts &o);
+// Колбек завершення: повідомлення оброблено для всіх адресатів — кожному доставлено (200) або остаточна помилка після
+// повторів. delivered — доставлено хоча б одному адресату. Викликається із задачі telegram: лише короткі дії (м'ютекс
+// модуля, стан, один blob у NVS). Тимчасові помилки колбек не викликають — повідомлення чекає в черзі
+typedef void (*TgDoneCb)(uint8_t origin, const uint32_t *refs, size_t n, bool delivered);
+void telegram_set_done_cb(uint8_t origin, TgDoneCb cb);
+
+// Обгортки (без колбека, не чекають місця в черзі)
 bool telegram_send(const char *html, uint8_t targets);
 // Відповідь у конкретний чат (наприклад, на команду)
 bool telegram_send_chat(const char *chat_id, const char *html);
 // Те саме з кнопкою під повідомленням (chat_id = nullptr — за targets)
-constexpr uint8_t kTgKbReportLow = 1;   // «Report (Medium/Low)»
-// temp — повідомлення зі звітом: бот видалить його через cfg::kTempMsgTtlSec
 bool telegram_send_kb(const char *chat_id, uint8_t targets, const char *html, uint8_t kb, bool temp = false);
 
 // Веб-інтерфейс увімкнено / вимкнено — оновити останню панель /system (кнопка «Вимкнути / Увімкнути»)

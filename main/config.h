@@ -144,6 +144,8 @@ constexpr const char *kPsirtArticleUrl = "https://fortiguard.fortinet.com/psirt/
 constexpr const char *kPsirtCsafPrefix = "https://filestore.fortinet.com/fortiguard/psirt/csaf_";   // посилання на CSAF у статті
 constexpr uint32_t kPsirtListEveryMs = 12UL * 3600 * 1000;   // доповнення «останніх» зі списку — не частіше
 constexpr int kPsirtCsafRetries = 3;
+// Оголошення «в дорозі»: поставлено в чергу Telegram, доставку ще не підтверджено (відомим стане після підтвердження)
+constexpr size_t kPsirtInflightMax = 64;
 // Кнопки «Останні 5 Critical / High / Medium / Low» під вразливостями продукту: перша сторінка списку FortiGuard
 // з фільтром рівня (&severity=5 Critical … 2 Low), окрема задача на час запиту
 constexpr int kSevListMax = 5;
@@ -184,7 +186,10 @@ constexpr size_t kTgRxBufSize = 64 * 1024;
 constexpr size_t kTgTxBufSize = 12288;
 // Байтів HTML (кирилиця — 2 байти, теги й адреси посилань Telegram не рахує); ліміт Telegram — 4096 видимих символів
 constexpr size_t kTgMsgSize = 7168;
-constexpr size_t kTgQueueLen = 16;
+constexpr size_t kTgQueueLen = 32;                     // черга повідомлень (RAM); повна — нічого не викидається
+// Сповіщення про релізи й вразливості і частини звіту чекають місця в черзі до стількох мс (задачі fortios і report
+// можуть блокуватися: нагляд за ними — kWdFortiosSec і kWdJobSec); не дочекалися — наступна перевірка спробує знову
+constexpr uint32_t kTgEnqueueWaitMs = 60 * 1000;
 constexpr int kTgUpdatesLimit = 5;
 constexpr uint32_t kTgTaskStack = 8192;
 constexpr int kTgTaskPrio = 4;
