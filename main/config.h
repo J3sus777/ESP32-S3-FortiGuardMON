@@ -103,7 +103,6 @@ constexpr size_t kFosFeedMaxBytes = 512 * 1024;        // захист від н
 constexpr size_t kFosMaxItems = 160;                   // записів FortiOS у стрічці (зазвичай 10–20)
 constexpr size_t kFosKnownMax = 256;                   // історія вже відомих релізів (хеші)
 constexpr size_t kFosMaxBranches = 16;
-constexpr size_t kFosBranchesMaxLen = 64;              // "7.4, 7.6, 8.0"
 // FortiClient: Release Notes — kRnFctUrlPrefix + версія + "/windows-release-notes" тощо; гілки — docs.fortinet.com
 constexpr const char *kRnFctUrlPrefix = "https://docs.fortinet.com/document/forticlient/";
 constexpr const char *kRnFacUrlPrefix = "https://docs.fortinet.com/document/fortiauthenticator/";   // + версія + /release-notes
@@ -149,7 +148,9 @@ constexpr int kPsirtCsafRetries = 3;
 // з фільтром рівня (&severity=5 Critical … 2 Low), окрема задача на час запиту
 constexpr int kSevListMax = 5;
 constexpr uint32_t kSevListStack = 8192;
-constexpr uint32_t kSevListPauseMs = 1000;   // між запитами платформ FortiClient (FortiGuard відповідає 429 на часті)                   // CSAF не завантажується — після стількох перевірок вирішуємо за текстом
+constexpr uint32_t kSevListPauseMs = 1000;   // між запитами платформ FortiClient (FortiGuard відповідає 429 на часті)
+constexpr uint32_t kSevWebCacheMs = 30 * 60 * 1000;   // веб: «Останні 5 Critical/…» продукту — з кешу стільки
+constexpr uint32_t kSevWebErrCacheMs = 60 * 1000;     // веб: невдала спроба — повтор не раніше ніж за стільки
 
 // ---------------- Telegram ----------------
 constexpr const char *kTgHost = "https://api.telegram.org";

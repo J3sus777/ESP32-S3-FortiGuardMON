@@ -87,6 +87,14 @@ int https_get(const char *url, HttpsChunkCb cb, void *ctx, char *err, size_t err
                     break;
                 }
                 if (r == 0) {
+                    // 0 — і кінець тіла, і закрите сервером з'єднання (FIN) посеред нього. Обірвану сторінку
+                    // не можна віддавати як цілу: у ній просто немає частини рядків (довжину видно з
+                    // Content-Length або chunked; без них — читаємо до закриття, як і раніше)
+                    if ((esp_http_client_is_chunked_response(h) || esp_http_client_get_content_length(h) >= 0) &&
+                        !esp_http_client_is_complete_data_received(h)) {
+                        set_err(err, err_size, "%s", "сервер обірвав відповідь");
+                        status = -1;
+                    }
                     break;   // кінець тіла
                 }
                 if (!cb(buf, static_cast<size_t>(r), ctx)) {

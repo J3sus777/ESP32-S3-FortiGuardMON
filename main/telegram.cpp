@@ -232,35 +232,8 @@ static int http_call(const char *method_and_query, const char *json_body)
     return status;
 }
 
-// ---------------------------------------------------------------------------
-// Продукти в боті: порядок показу (меню, довідка, кнопки) — як у веб-інтерфейсі.
-// Мітки кнопок містять індекс FwGroup ("f:N", "c:N"), тож кнопки під старими повідомленнями працюють і далі.
-// ---------------------------------------------------------------------------
-struct TgProd {
-    uint8_t grp;        // FwGroup (= PsProduct)
-    const char *slug;   // команда актуальних релізів; вразливості — "cve" + slug
-    const char *name;   // назва в меню, довідці й на кнопці
-    bool plat;          // релізи за платформами (FortiClient)
-};
-static const TgProd kTgProd[] = {
-    {kGrpFortiOS, "fortios", "FortiOS", false},
-    {kGrpFortiSwitch, "fortiswitchos", "FortiSwitchOS", false},
-    {kGrpFortiClient, "forticlient", "FortiClient", true},
-    {kGrpFortiAuth, "fortiauthenticator", "FortiAuthenticator", false},
-    {kGrpFortiNac, "fortinac", "FortiNAC-F", false},
-    {kGrpFortiWeb, "fortiweb", "FortiWeb", false},
-    {kGrpFortiMgr, "fortimanager", "FortiManager", false},
-    {kGrpFortiAnalyzer, "fortianalyzer", "FortiAnalyzer", false},
-    {kGrpFortiSiem, "fortisiem", "FortiSIEM", false},
-    {kGrpFortiPam, "fortipam", "FortiPAM", false},
-    {kGrpFortiSoar, "fortisoar", "FortiSOAR", false},
-};
-constexpr int kTgProdCount = sizeof(kTgProd) / sizeof(kTgProd[0]);
-static_assert(kTgProdCount == kGrpCount, "кожна група продуктів — у боті");
-static_assert(static_cast<int>(kGrpCount) == static_cast<int>(kPsCount), "групи релізів і продукти PSIRT — однаково");
-static_assert(int(kGrpFortiSoar) == int(kPsFortiSoar) && int(kGrpFortiMgr) == int(kPsFortiMgr) &&
-                  int(kGrpFortiNac) == int(kPsFortiNac),
-              "порядок груп релізів і продуктів PSIRT");
+// Продукти в боті: порядок показу (меню, довідка, кнопки) — kProductOrder (як у веб-інтерфейсі), назви й команди —
+// kProducts. Мітки кнопок містять номер Product ("f:N", "c:N"), тож кнопки під старими повідомленнями працюють і далі.
 
 // ---------------------------------------------------------------------------
 // Inline-кнопки під відповідями
@@ -279,7 +252,7 @@ enum TgKeyboard : uint8_t {
     kKbClearAdmin,  // підтвердження «Очистити адмін чат»
     kKbAutoClrGroup, // вибір періоду автоочищення групового чату
     kKbAutoClrAdmin, // вибір періоду автоочищення адмін чату
-    kKbCveSev = 32, // + продукт (PsProduct): «Останні 5 Critical / High / Medium / Low» під вразливостями продукту
+    kKbCveSev = 32, // + продукт (Product): «Останні 5 Critical / High / Medium / Low» під вразливостями продукту
 };
 
 // Періоди автоочищення (год; 0 — вимкнено). Не довше 24 год: Telegram видаляє лише повідомлення за останні 48 год
@@ -317,7 +290,7 @@ static void add_keyboard(cJSON *root, int kb)
     if (!rows) {
         return;
     }
-    if (kb >= kKbCveSev && kb < static_cast<int>(kKbCveSev) + static_cast<int>(kPsCount)) {
+    if (kb >= kKbCveSev && kb < static_cast<int>(kKbCveSev) + static_cast<int>(kProductCount)) {
         static const char *const kTxt[4] = {"🔴 Останні 5 Critical", "🟠 Останні 5 High", "🟡 Останні 5 Medium",
                                             "🟢 Останні 5 Low"};
         cJSON *row = nullptr;
@@ -337,13 +310,14 @@ static void add_keyboard(cJSON *root, int kb)
         // Продукти — по 2 в ряд
         const char prefix = kb == kKbFirmware ? 'f' : 'c';
         cJSON *row = nullptr;
-        for (int i = 0; i < kTgProdCount; i++) {
+        for (int i = 0; i < kProductCount; i++) {
             if (i % 2 == 0) {
                 row = kb_row(rows);
             }
+            const int g = kProductOrder[i];
             char data[8];
-            snprintf(data, sizeof(data), "%c:%d", prefix, kTgProd[i].grp);
-            kb_button(row, kTgProd[i].name, data);
+            snprintf(data, sizeof(data), "%c:%d", prefix, g);
+            kb_button(row, kProducts[g].name, data);
         }
         break;
     }
@@ -851,8 +825,8 @@ enum TgAct : uint8_t {
     kActClear,       // підтверджено: очистити
     kActAutoClrAsk,  // «Автоочищення групового / адмін чату» → вибір періоду (arg: 0 — група, 1 — адмін чат)
     kActAutoClrSet,  // обрано період (arg: чат * 100 + години)
-    kActLatest,      // актуальні релізи продукту (arg — FwGroup)
-    kActRecent,      // останні вразливості продукту (arg — PsProduct)
+    kActLatest,      // актуальні релізи продукту (arg — Product)
+    kActRecent,      // останні вразливості продукту (arg — Product)
 };
 
 enum TgMenu : uint8_t {
@@ -875,7 +849,8 @@ static const TgCmd kCmds[] = {
     {"cve", "CVE", kActCveStatus, kMenuAll, "Останні 5 вразливостей за кожним із продуктів",
      "відображає останні 5 вразливостей за кожним із продуктів"},
     {"firmware", "Firmware", kActFwStatus, kMenuAll, "Інформація про релізи", "відображає інформацію про релізи"},
-    {"report", "Report", kActRepStatus, kMenuAll, "Звіт вразливостей", "Звіт вразливостей"},
+    {"report", "Report", kActRepStatus, kMenuAll, "Звіт вразливостей",
+     "звіт вразливостей для версій вашого обладнання (щоденний, тижневий або місячний)"},
     {"system", "System", kActSystem, kMenuOwner, "Загальний стан пристрою та керування",
      "загальний стан пристрою та керування"},
     {"info", "info", kActHelp, kMenuAll, "Довідка", "довідка"},
@@ -939,10 +914,10 @@ static bool find_command(const char *cmd, TgAct *act, int *arg)
         }
     }
     const bool cve = !strncmp(cmd, "cve", 3);
-    for (const TgProd &p : kTgProd) {
-        if (!strcmp(cve ? cmd + 3 : cmd, p.slug)) {
+    for (int g = 0; g < kProductCount; g++) {
+        if (!strcmp(cve ? cmd + 3 : cmd, kProducts[g].slug)) {
             *act = cve ? kActRecent : kActLatest;
-            *arg = p.grp;
+            *arg = g;
             return true;
         }
     }
@@ -1065,15 +1040,16 @@ static void build_help(char *buf, size_t size, bool owner)
     }
     if (owner) {
         appendf(buf, size, &o, "\n<b>Команди</b>\nАктуальні релізи (кнопки під /Firmware):");
-        for (int i = 0; i < kTgProdCount; i++) {
-            appendf(buf, size, &o, "%s /%s", i ? "," : "", kTgProd[i].slug);
+        for (int i = 0; i < kProductCount; i++) {
+            appendf(buf, size, &o, "%s /%s", i ? "," : "", kProducts[kProductOrder[i]].slug);
         }
         appendf(buf, size, &o, "\nОстанні вразливості (кнопки під /CVE):");
-        for (int i = 0; i < kTgProdCount; i++) {
-            appendf(buf, size, &o, "%s /cve%s", i ? "," : "", kTgProd[i].slug);
+        for (int i = 0; i < kProductCount; i++) {
+            appendf(buf, size, &o, "%s /cve%s", i ? "," : "", kProducts[kProductOrder[i]].slug);
         }
         appendf(buf, size, &o, "\nКерування (кнопки під /System): /checkfirmware, /checkcve, /weboff, /webon, /cancel\n");
     }
+    appendf(buf, size, &o, "\n📦 <a href=\"https://github.com/%s\">Репозиторій проєкту на GitHub</a>\n", cfg::kOtaRepo);
     if (o > 0 && buf[o - 1] == '\n') {
         buf[o - 1] = '\0';
     }
@@ -1400,12 +1376,12 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
         report_reply(c, act == kActReportLow, buf, size);
         return kKbNone;
     case kActLatest:
-        if (arg >= 0 && arg < kGrpCount) {
+        if (arg >= 0 && arg < kProductCount) {
             fortios_latest_text(arg, buf, size);
         }
         return kKbNone;
     case kActRecent:
-        if (arg >= 0 && arg < kPsCount) {
+        if (arg >= 0 && arg < kProductCount) {
             psirt_recent_text(arg, buf, size);
             return kKbCveSev + arg;
         }
@@ -1477,11 +1453,10 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
     case kActClearAsk:
         if (arg == 1) {
             snprintf(buf, size,
-                     "⚠️ <b>Очистити адмін чат?</b>\nБот видалить останні повідомлення цього чату з ботом — свої й ваші "
-                     "(Telegram дозволяє лише не старші 48 год).");
+                     "⚠️ <b>Очистити адмін чат?</b>\nБот видалить останні за 48 год. повідомлення цього чату.");
         } else {
             snprintf(buf, size,
-                     "⚠️ <b>Очистити груповий чат?</b>\nБот видалить останні повідомлення групи.\n"
+                     "⚠️ <b>Очистити груповий чат?</b>\nБот видалить останні за 48 год. повідомлення групи.\n"
                      "Нагадування: Для видалення повідомлень користувачів групи необхідно мати права адміністратора.");
         }
         return arg == 1 ? kKbClearAdmin : kKbClearGroup;
@@ -1541,12 +1516,11 @@ static void respond(TgAct act, int arg, const TgCtx &c, const char *what)
 }
 
 // ---------------------------------------------------------------------------
-// Звіт у спільному чаті — з паролем звіту: /report (і старі /reportall тощо) просить пароль у відповідь;
-// після правильного кнопки звіту діють kRepSessionSec для того, хто його ввів, у цьому чаті
+// Звіт — з паролем звіту в будь-якому чаті (і в групі, і в чаті власника з ботом, однаково для всіх): /report (і старі
+// /reportall тощо) просить пароль у відповідь; після правильного кнопки звіту діють kRepSessionSec для того, хто його
+// ввів, у цьому чаті
 // ---------------------------------------------------------------------------
 static bool is_report_act(TgAct a) { return a == kActRepStatus || a == kActReport || a == kActReportLow; }
-
-static bool in_group(const char *chat) { return s_tg.group_id[0] && !strcmp(chat, s_tg.group_id); }
 
 struct RepPend {
     char chat[cfg::kChatIdMaxLen + 1];
@@ -1599,7 +1573,7 @@ static void send_temp(const char *chat, const char *text)
     }
 }
 
-// Команда звіту в групі без сесії: попросити пароль. false — виконувати команду не треба
+// Команда звіту без сесії: попросити пароль. false — виконувати команду не треба
 static void ask_reppw(const TgCtx &c, TgAct act)
 {
     if (auth_reppw_locked(nullptr)) {
@@ -1671,8 +1645,8 @@ static void handle_reppw(const char *chat, const char *from, const char *pw, int
         if (just_locked) {
             char buf[400];
             snprintf(buf, sizeof(buf),
-                     "🔒 <b>Захист звіту</b>\n\n%d невірних паролів звіту поспіль у спільному чаті. /report і кнопки звіту "
-                     "в групі заблоковано на %u хв.\n\nЯкщо це хтось чужий — змініть пароль звіту у веб-інтерфейсі "
+                     "🔒 <b>Захист звіту</b>\n\n%d невірних паролів звіту поспіль. /report і кнопки звіту "
+                     "заблоковано на %u хв.\n\nЯкщо це хтось чужий — змініть пароль звіту у веб-інтерфейсі "
                      "(вкладка «Безпека»).",
                      cfg::kRepPwMaxFails, (unsigned)(cfg::kRepPwLockSec / 60));
             telegram_send(buf, kTgAll);
@@ -1713,7 +1687,7 @@ static void handle_command(const char *chat, const char *text, int64_t msg_id, b
         send_text(chat, "Невідома команда. /info — список команд");
         return;
     }
-    if (is_report_act(act) && in_group(chat)) {
+    if (is_report_act(act)) {
         if (!rep_session_ok(chat, from)) {
             ask_reppw(c, act);
             return;
@@ -1744,7 +1718,7 @@ static bool parse_callback(const char *data, TgAct *act, int *arg)
     case 'c': {
         char *end = nullptr;
         long n = strtol(v, &end, 10);
-        if (end == v || *end || n < 0 || n >= kGrpCount) {
+        if (end == v || *end || n < 0 || n >= kProductCount) {
             return false;
         }
         *act = data[0] == 'f' ? kActLatest : kActRecent;
@@ -1755,7 +1729,7 @@ static bool parse_callback(const char *data, TgAct *act, int *arg)
         // "v:<продукт>:<рівень 1–4>"
         int p = -1, l = -1;
         char tail = 0;
-        if (sscanf(v, "%d:%d%c", &p, &l, &tail) != 2 || p < 0 || p >= kPsCount || l < 1 || l > 4) {
+        if (sscanf(v, "%d:%d%c", &p, &l, &tail) != 2 || p < 0 || p >= kProductCount || l < 1 || l > 4) {
             return false;
         }
         *act = kActCveSev;
@@ -1897,9 +1871,9 @@ static void handle_callback(const char *chat, const char *id, const char *data, 
         answer_callback(id, alert);
         return;
     }
-    if (is_report_act(act) && in_group(chat) && rep_session_ok(chat, from)) {
+    if (is_report_act(act) && rep_session_ok(chat, from)) {
         rep_session_start(chat, from);   // користується — продовжити ще на kRepSessionSec
-    } else if (is_report_act(act) && in_group(chat)) {
+    } else if (is_report_act(act)) {
         char alert[256];
         snprintf(alert, sizeof(alert), "🔒 Звіт захищено паролем: надішліть /report і введіть пароль звіту (кнопки діють %u хв після пароля).",
                  (unsigned)(cfg::kRepSessionSec / 60));

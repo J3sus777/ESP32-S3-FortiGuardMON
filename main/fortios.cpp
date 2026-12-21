@@ -28,76 +28,8 @@ static const char *TAG = "fortios";
 // ---------------------------------------------------------------------------
 // Продукти
 // ---------------------------------------------------------------------------
-struct ProductDef {
-    const char *feed_prefix;   // початок назви в стрічці: "FortiOS 7.6.9", "FortiClientMac 7.4.9"
-    const char *name;          // для повідомлень
-    const char *rn_prefix;     // Release Notes: rn_prefix + версія + rn_suffix
-    const char *rn_suffix;
-    const char *rn_title;      // у <title> сторінки Release Notes: "… | FortiOS 7.6.9 | …"
-    const char *seed_key;      // NVS: перший запуск уже був
-    uint8_t group;             // FwGroup
-    const char *plat;          // платформа FortiClient ("" — немає)
-    const char *docs_seed_key; // NVS: версії з docs.fortinet.com уже запам'ятовано (nullptr — docs не використовуємо)
-};
-
-static const ProductDef kProd[kProdCount] = {
-    {"FortiOS ", "FortiOS", cfg::kRnUrlPrefix, cfg::kRnUrlSuffix, "FortiOS", "fos_seed", kGrpFortiOS, "", nullptr},
-    {"FortiSwitch ", "FortiSwitchOS", cfg::kRnFswUrlPrefix, cfg::kRnFswUrlSuffix, "FortiSwitch", "fsw_seed", kGrpFortiSwitch,
-     "", "fsw_dseed"},
-    {"FortiClient ", "FortiClient Windows", cfg::kRnFctUrlPrefix, "/windows-release-notes", "FortiClient", "fcw_seed",
-     kGrpFortiClient, "Windows", "fcw_dseed"},
-    {"FortiClientMac ", "FortiClient macOS", cfg::kRnFctUrlPrefix, "/macos-release-notes", "FortiClient", "fcm_seed",
-     kGrpFortiClient, "macOS", "fcm_dseed"},
-    {"FortiClientLinux ", "FortiClient Linux", cfg::kRnFctUrlPrefix, "/linux-release-notes", "FortiClient", "fcl_seed",
-     kGrpFortiClient, "Linux", "fcl_dseed"},
-    {"FortiClientEMS ", "FortiClient EMS", cfg::kRnFctUrlPrefix, "/ems-release-notes", "FortiClient", "fce_seed",
-     kGrpFortiClient, "EMS", "fce_dseed"},
-    {"FortiAuthenticator ", "FortiAuthenticator", cfg::kRnFacUrlPrefix, "/release-notes", "FortiAuthenticator", "fac_seed",
-     kGrpFortiAuth, "", nullptr},
-    {"FortiManager ", "FortiManager", cfg::kRnFmgUrlPrefix, "/release-notes", "FortiManager", "fmg_seed", kGrpFortiMgr, "",
-     nullptr},
-    {"FortiNAC-F ", "FortiNAC-F", cfg::kRnNacUrlPrefix, "/release-notes", "FortiNAC-F", "nac_seed", kGrpFortiNac, "",
-     "nac_dseed"},
-    // "FortiWeb " — не FortiWebManager
-    {"FortiWeb ", "FortiWeb", cfg::kRnFwbUrlPrefix, "/release-notes", "FortiWeb", "fwb_seed", kGrpFortiWeb, "", nullptr},
-    // "FortiAnalyzer " — не FortiAnalyzer-BigData
-    {"FortiAnalyzer ", "FortiAnalyzer", cfg::kRnFazUrlPrefix, "/release-notes", "FortiAnalyzer", "faz_seed",
-     kGrpFortiAnalyzer, "", nullptr},
-    // "FortiSIEM " — не FortiSIEMWindowsAgent
-    {"FortiSIEM ", "FortiSIEM", cfg::kRnSiemUrlPrefix, "/release-notes", "FortiSIEM", "siem_seed", kGrpFortiSiem, "",
-     "siem_dseed"},
-    {"FortiPAM ", "FortiPAM", cfg::kRnPamUrlPrefix, "/release-notes", "FortiPAM", "pam_seed", kGrpFortiPam, "", nullptr},
-    {"FortiSOAR ", "FortiSOAR", cfg::kRnSoarUrlPrefix, "/release-notes", "FortiSOAR", "soar_seed", kGrpFortiSoar, "",
-     nullptr},
-};
-
-static const char *const kGrpName[kGrpCount] = {"FortiOS", "FortiSwitchOS", "FortiClient", "FortiAuthenticator",
-                                                 "FortiManager", "FortiNAC-F", "FortiWeb", "FortiAnalyzer",
-                                                 "FortiSIEM", "FortiPAM", "FortiSOAR"};
-
-static int grp_first_prod(int grp)
-{
-    for (int p = 0; p < kProdCount; p++) {
-        if (kProd[p].group == grp) {
-            return p;
-        }
-    }
-    return kProdFortiOS;
-}
-
-static_assert(kProdCount <= 16, "маски продуктів — uint16_t");
-static_assert(kGrpCount <= 16, "маски груп — uint16_t");
-
-static uint16_t grp_mask(int grp)
-{
-    uint16_t m = 0;
-    for (int p = 0; p < kProdCount; p++) {
-        if (kProd[p].group == grp) {
-            m |= static_cast<uint16_t>(1u << p);
-        }
-    }
-    return m;
-}
+static int grp_first_prod(int grp) { return grp >= 0 && grp < kProductCount ? kProducts[grp].first : static_cast<int>(kProdFortiOS); }
+static uint16_t grp_mask(int grp) { return product_platforms_mask(grp); }
 
 // ---------------------------------------------------------------------------
 // Дані
@@ -159,18 +91,11 @@ struct FosEol {
     int64_t support, eol;
 };
 constexpr size_t kEolMax = 96;   // гілки відстежуваних продуктів, підтримка яких не скінчилась понад 2 роки тому
-// Назва продукту в Product Lifecycle (порядок — FwProduct)
-static const char *const kLcName[kProdCount] = {
-    "FortiOS",           "FortiSwitchOS", "FortiClient (Windows)", "FortiClient (Mac)",
-    "FortiClient (Linux)", "FortiClient Enterprise Management Server (EMS)", "FortiAuthenticator",
-    "FortiManager",      "FortiNAC-F",    "FortiWeb",              "FortiAnalyzer",
-    "FortiSIEM",         "FortiPAM",      "FortiSOAR"};
 static FosEol s_eol[kEolMax];
 static size_t s_eol_n = 0;
 static int64_t s_eol_ms = 0;   // коли востаннє оновлено (0 — ще ні)
-static int64_t s_siem_docs_ms = 0;       // коли востаннє дивилися FortiSIEM на docs.fortinet.com (0 — ще ні)
-static int64_t s_nac_docs_ms = 0;        // коли востаннє дивилися FortiNAC-F на docs.fortinet.com (0 — ще ні)
-static int64_t s_fct_docs_ms = 0;        // коли востаннє дивилися FortiClient на docs.fortinet.com (0 — ще ні)
+// Коли востаннє дивилися гілки продукту на docs.fortinet.com (kBrFctDocs, kBrDocs; 0 — ще ні, перевірити наступного разу)
+static int64_t s_docs_ms[kProductCount];
 static Pending s_pend[cfg::kRnPendingMax];
 static size_t s_pend_n = 0;
 static int64_t s_last_check_ts = 0;
@@ -185,7 +110,7 @@ static char s_result_text[600];
 static TaskHandle_t s_task;
 static std::atomic<bool> s_check_req{false};
 static std::atomic<int> s_check_scope{0};   // 0 — усе, 1 — лише релізи, 2 — лише вразливості
-static std::atomic<uint16_t> s_resend_mask{0};   // біти груп (FwGroup) для тестового надсилання
+static std::atomic<uint16_t> s_resend_mask{0};   // біти груп (Product) для тестового надсилання
 static std::atomic<bool> s_reset_req{false};
 static std::atomic<bool> s_checking{false};
 static std::atomic<int> s_result{0};
@@ -211,12 +136,13 @@ static void *ps_alloc(size_t n)
 
 static void rn_url(int prod, const char *ver, char *buf, size_t size)
 {
-    const char *suffix = kProd[prod].rn_suffix;
+    const PlatformInfo &pi = kPlatforms[prod];
+    const char *suffix = pi.rn_suffix;
     int a = 0, b = 0;
-    if (prod == kProdFortiSwitch && sscanf(ver, "%d.%d", &a, &b) == 2 && (a < 7 || (a == 7 && b < 4))) {
-        suffix = cfg::kRnFswUrlSuffixOld;
+    if (pi.rn_suffix_old && sscanf(ver, "%d.%d", &a, &b) == 2 && a * 100 + b < pi.rn_old_below) {
+        suffix = pi.rn_suffix_old;   // старі гілки — інша адреса Release Notes
     }
-    snprintf(buf, size, "%s%s%s", kProd[prod].rn_prefix, ver, suffix);
+    snprintf(buf, size, "%s%s%s", pi.rn_prefix, ver, suffix);
 }
 
 static void append_update_path(char *buf, size_t size);
@@ -224,18 +150,19 @@ static void append_update_path(char *buf, size_t size);
 // Посилання наприкінці повідомлень про нові й актуальні версії групи
 static void append_group_links(int grp, char *buf, size_t size)
 {
-    if (grp == kGrpFortiOS) {
+    const uint8_t links = grp >= 0 && grp < kProductCount ? kProducts[grp].links : 0;
+    if (links & kLinkUpgradePath) {
         append_update_path(buf, size);
     }
-    if (grp == kGrpFortiMgr) {
+    if (links & kLinkFmgCompat) {
         util_append(buf, size, "\n🔗 <a href=\"%s\">Посилання на перевірку сумісності FortiManager з FortiGate</a>",
                     cfg::kCompatToolUrl);
     }
-    if (grp == kGrpFortiAnalyzer) {
+    if (links & kLinkFazCompat) {
         util_append(buf, size, "\n🔗 <a href=\"%s\">Посилання на перевірку сумісності FortiAnalyzer з FortiGate</a>",
                     cfg::kFazCompatUrl);
     }
-    if (grp == kGrpFortiOS || grp == kGrpFortiSwitch) {
+    if (links & kLinkFortiLink) {
         char url[sizeof(s_flc_url)];
         {
             Guard g;
@@ -253,56 +180,8 @@ static void append_update_path(char *buf, size_t size)
 }
 
 // ---------------------------------------------------------------------------
-// Гілки: "7.4, 7.6 8.0" -> [{7,4},{7,6},{8,0}]
+// Версії
 // ---------------------------------------------------------------------------
-static int parse_branches(const char *s, Branch *out, int max)
-{
-    int n = 0;
-    const char *p = s;
-    while (*p) {
-        while (*p == ' ' || *p == ',' || *p == ';') {
-            p++;
-        }
-        if (!*p) {
-            break;
-        }
-        char *end = nullptr;
-        long a = strtol(p, &end, 10);
-        if (end == p || *end != '.') {
-            return -1;
-        }
-        p = end + 1;
-        long b = strtol(p, &end, 10);
-        if (end == p || a < 0 || a > 99 || b < 0 || b > 99) {
-            return -1;
-        }
-        p = end;
-        if (*p && *p != ' ' && *p != ',' && *p != ';') {
-            return -1;
-        }
-        if (n >= max) {
-            return -1;
-        }
-        out[n].maj = static_cast<int>(a);
-        out[n].min = static_cast<int>(b);
-        n++;
-    }
-    return n;
-}
-
-static bool branch_allowed(const Branch *br, int n, int maj, int min)
-{
-    if (n <= 0) {
-        return true;   // фільтр не задано — усі гілки
-    }
-    for (int i = 0; i < n; i++) {
-        if (br[i].maj == maj && br[i].min == min) {
-            return true;
-        }
-    }
-    return false;
-}
-
 static int ver_cmp(int a1, int a2, int a3, int b1, int b2, int b3)
 {
     if (a1 != b1) return a1 < b1 ? -1 : 1;
@@ -311,70 +190,22 @@ static int ver_cmp(int a1, int a2, int a3, int b1, int b2, int b3)
     return 0;
 }
 
-static const char *grp_branches(const FosSettings &s, int grp)
-{
-    switch (grp) {
-    case kGrpFortiSwitch:
-        return s.fsw_branches;
-    case kGrpFortiClient:
-        return s.fct_branches;
-    case kGrpFortiAuth:
-        return s.fac_branches;
-    case kGrpFortiMgr:
-        return s.fmg_branches;
-    case kGrpFortiNac:
-        return s.nac_branches;
-    case kGrpFortiWeb:
-        return s.fwb_branches;
-    case kGrpFortiAnalyzer:
-        return s.faz_branches;
-    case kGrpFortiSiem:
-        return s.siem_branches;
-    case kGrpFortiPam:
-        return s.pam_branches;
-    case kGrpFortiSoar:
-        return "";
-    default:
-        return s.branches;
-    }
-}
-
+// Сповіщення про релізи продукту ввімкнено (продукт з платформами — якщо вибрано хоча б одну)
 static bool grp_enabled(const FosSettings &s, int grp)
 {
-    switch (grp) {
-    case kGrpFortiOS:
-        return s.fos;
-    case kGrpFortiSwitch:
-        return s.fsw;
-    case kGrpFortiClient:
-        return s.fct && (s.fct_plat & kFctPlatAll);
-    case kGrpFortiAuth:
-        return s.fac;
-    case kGrpFortiMgr:
-        return s.fmg;
-    case kGrpFortiNac:
-        return s.nac;
-    case kGrpFortiWeb:
-        return s.fwb;
-    case kGrpFortiAnalyzer:
-        return s.faz;
-    case kGrpFortiSiem:
-        return s.siem;
-    case kGrpFortiPam:
-        return s.pam;
-    case kGrpFortiSoar:
-        return s.soar;
-    default:
-        return true;
+    if (grp < 0 || grp >= kProductCount || !(s.notify & product_bit(grp))) {
+        return false;
     }
+    return kProducts[grp].nplat <= 1 || (s.fct_plat & kFctPlatAll);
 }
 
 static bool prod_enabled(const FosSettings &s, int prod)
 {
-    if (kProd[prod].group == kGrpFortiClient) {
-        return s.fct && (s.fct_plat & (1u << (prod - kProdFctWindows)));
+    const int grp = kPlatforms[prod].group;
+    if (!grp_enabled(s, grp)) {
+        return false;
     }
-    return grp_enabled(s, kProd[prod].group);
+    return kProducts[grp].nplat <= 1 || (s.fct_plat & (1u << (prod - kProducts[grp].first)));
 }
 
 // "Windows, macOS, Linux, EMS" — вибрані платформи FortiClient
@@ -383,7 +214,7 @@ static void fct_plat_list(uint8_t mask, char *buf, size_t size)
     buf[0] = '\0';
     for (int i = 0; i < kFctPlatCount; i++) {
         if (mask & (1u << i)) {
-            util_append(buf, size, "%s%s", buf[0] ? ", " : "", kProd[kProdFctWindows + i].plat);
+            util_append(buf, size, "%s%s", buf[0] ? ", " : "", kPlatforms[kProdFctWindows + i].plat);
         }
     }
     if (!buf[0]) {
@@ -409,8 +240,6 @@ static void load_state()
         }
         storage_set_u32("fos_int2", 1);
     }
-    storage_erase("fos_br");   // фільтри гілок прибрано — сповіщення для всіх гілок
-    s_set.branches[0] = '\0';
     s_set.stale_months = cfg::kStaleMonthsDefault;
     if (storage_get_u32("stale_mo", &v) == ESP_OK && v <= cfg::kStaleMonthsMax) {
         s_set.stale_months = static_cast<uint8_t>(v);
@@ -423,39 +252,11 @@ static void load_state()
         }
     }
     s_set.fips = storage_get_u32("fos_fips", &v) == ESP_OK && v;
-    s_set.fos = storage_get_u32("fos_on", &v) != ESP_OK || v;   // за замовчуванням увімкнено
-    s_set.fsw = storage_get_u32("fsw_on", &v) != ESP_OK || v;   // за замовчуванням увімкнено
-    storage_erase("fsw_br");   // фільтри гілок прибрано — сповіщення для всіх гілок
-    s_set.fsw_branches[0] = '\0';
-    s_set.fct = storage_get_u32("fct_on", &v) != ESP_OK || v;   // за замовчуванням увімкнено
-    storage_erase("fct_br");   // фільтри гілок прибрано — сповіщення для всіх гілок
-    s_set.fct_branches[0] = '\0';
-    s_set.fac = storage_get_u32("fac_on", &v) != ESP_OK || v;   // за замовчуванням увімкнено
-    storage_erase("fac_br");   // фільтри гілок прибрано — сповіщення для всіх гілок
-    s_set.fac_branches[0] = '\0';
-    s_set.fmg = storage_get_u32("fmg_on", &v) != ESP_OK || v;   // за замовчуванням увімкнено
-    storage_erase("fmg_br");   // фільтри гілок прибрано — сповіщення для всіх гілок
-    s_set.fmg_branches[0] = '\0';
-    s_set.nac = storage_get_u32("nac_on", &v) != ESP_OK || v;   // за замовчуванням увімкнено
-    storage_erase("nac_br");   // фільтри гілок прибрано — сповіщення для всіх гілок
-    s_set.nac_branches[0] = '\0';
-    s_set.fwb = storage_get_u32("fwb_on", &v) != ESP_OK || v;   // за замовчуванням увімкнено
-    storage_erase("fwb_br");   // фільтри гілок прибрано — сповіщення для всіх гілок
-    s_set.fwb_branches[0] = '\0';
-    s_set.faz = storage_get_u32("faz_on", &v) != ESP_OK || v;   // за замовчуванням увімкнено
-    storage_erase("faz_br");   // фільтри гілок прибрано — сповіщення для всіх гілок
-    s_set.faz_branches[0] = '\0';
-    s_set.siem = storage_get_u32("siem_on", &v) != ESP_OK || v;   // за замовчуванням увімкнено
-    storage_erase("siem_br");   // фільтри гілок прибрано — сповіщення для всіх гілок
-    s_set.siem_branches[0] = '\0';
-    s_set.pam = storage_get_u32("pam_on", &v) != ESP_OK || v;
-    s_set.soar = storage_get_u32("soar_on", &v) != ESP_OK || v;
-    storage_erase("pam_br");   // фільтри гілок прибрано — сповіщення для всіх гілок
-    s_set.pam_branches[0] = '\0';
+    s_set.notify = products_load_notify("fw_notify", false);
     s_set.fct_plat = storage_get_u32("fct_plat", &v) == ESP_OK ? static_cast<uint8_t>(v & kFctPlatAll) : kFctPlatAll;
     for (int p = 0; p < kProdCount; p++) {
-        s_seeded[p] = storage_get_u32(kProd[p].seed_key, &v) == ESP_OK && v;
-        s_docs_seeded[p] = kProd[p].docs_seed_key && storage_get_u32(kProd[p].docs_seed_key, &v) == ESP_OK && v;
+        s_seeded[p] = storage_get_u32(kPlatforms[p].seed_key, &v) == ESP_OK && v;
+        s_docs_seeded[p] = kPlatforms[p].docs_seed_key && storage_get_u32(kPlatforms[p].docs_seed_key, &v) == ESP_OK && v;
     }
     if (storage_get_str("fsw_flc", s_flc_url, sizeof(s_flc_url)) != ESP_OK ||
         strncmp(s_flc_url, cfg::kDocsBaseUrl, strlen(cfg::kDocsBaseUrl)) != 0 || s_flc_url[strlen(cfg::kDocsBaseUrl)] != '/') {
@@ -491,9 +292,9 @@ static void save_known()
 {
     storage_set_blob("fos_known", s_known, s_known_n * sizeof(uint32_t));
     for (int p = 0; p < kProdCount; p++) {
-        storage_set_u32(kProd[p].seed_key, s_seeded[p] ? 1 : 0);
-        if (kProd[p].docs_seed_key) {
-            storage_set_u32(kProd[p].docs_seed_key, s_docs_seeded[p] ? 1 : 0);
+        storage_set_u32(kPlatforms[p].seed_key, s_seeded[p] ? 1 : 0);
+        if (kPlatforms[p].docs_seed_key) {
+            storage_set_u32(kPlatforms[p].docs_seed_key, s_docs_seeded[p] ? 1 : 0);
         }
     }
 }
@@ -546,64 +347,14 @@ bool fortios_save_settings(const FosSettings &in, char *err, size_t err_size)
         snprintf(err, err_size, "Застарілість — від 0 до %u місяців", (unsigned)cfg::kStaleMonthsMax);
         return false;
     }
-    if (in.fct && !(in.fct_plat & kFctPlatAll)) {
+    if ((in.notify & product_bit(kFortiClient)) && !(in.fct_plat & kFctPlatAll)) {
         snprintf(err, err_size, "Виберіть хоча б одну платформу FortiClient");
         return false;
     }
-    Branch br[cfg::kFosMaxBranches];
-    if (parse_branches(in.branches, br, cfg::kFosMaxBranches) < 0) {
-        snprintf(err, err_size, "Гілки FortiOS — через кому у форматі 7.4, 7.6, 8.0 (порожньо — усі)");
-        return false;
-    }
-    if (parse_branches(in.fsw_branches, br, cfg::kFosMaxBranches) < 0) {
-        snprintf(err, err_size, "Гілки FortiSwitchOS — через кому у форматі 7.4, 7.6, 8.0 (порожньо — усі)");
-        return false;
-    }
-    if (parse_branches(in.fct_branches, br, cfg::kFosMaxBranches) < 0) {
-        snprintf(err, err_size, "Гілки FortiClient — через кому у форматі 7.2, 7.4, 8.0 (порожньо — найновіші)");
-        return false;
-    }
-    if (parse_branches(in.fac_branches, br, cfg::kFosMaxBranches) < 0) {
-        snprintf(err, err_size, "Гілки FortiAuthenticator — через кому у форматі 6.6, 8.0 (порожньо — усі)");
-        return false;
-    }
-    if (parse_branches(in.fmg_branches, br, cfg::kFosMaxBranches) < 0) {
-        snprintf(err, err_size, "Гілки FortiManager — через кому у форматі 7.4, 7.6, 8.0 (порожньо — усі)");
-        return false;
-    }
-    if (parse_branches(in.nac_branches, br, cfg::kFosMaxBranches) < 0) {
-        snprintf(err, err_size, "Гілки FortiNAC-F — через кому у форматі 7.4, 7.6 (порожньо — усі)");
-        return false;
-    }
-    if (parse_branches(in.fwb_branches, br, cfg::kFosMaxBranches) < 0) {
-        snprintf(err, err_size, "Гілки FortiWeb — через кому у форматі 7.4, 7.6, 8.0 (порожньо — усі)");
-        return false;
-    }
-    if (parse_branches(in.faz_branches, br, cfg::kFosMaxBranches) < 0) {
-        snprintf(err, err_size, "Гілки FortiAnalyzer — через кому у форматі 7.4, 7.6, 8.0 (порожньо — усі)");
-        return false;
-    }
-    if (parse_branches(in.siem_branches, br, cfg::kFosMaxBranches) < 0) {
-        snprintf(err, err_size, "Гілки FortiSIEM — через кому у форматі 7.5, 7.6 (порожньо — найновіші)");
-        return false;
-    }
-    if (parse_branches(in.pam_branches, br, cfg::kFosMaxBranches) < 0) {
-        snprintf(err, err_size, "Гілки FortiPAM — через кому у форматі 1.9, 7.0 (порожньо — усі)");
-        return false;
-    }
-    if (storage_set_u32("fos_int", in.interval_min) != ESP_OK || storage_set_u32("stale_mo", in.stale_months) != ESP_OK || storage_set_str("fos_br", in.branches) != ESP_OK ||
-        storage_set_u32("fos_fips", in.fips ? 1 : 0) != ESP_OK || storage_set_u32("fsw_on", in.fsw ? 1 : 0) != ESP_OK ||
-        storage_set_u32("fos_on", in.fos ? 1 : 0) != ESP_OK ||
-        storage_set_str("fsw_br", in.fsw_branches) != ESP_OK || storage_set_u32("fct_on", in.fct ? 1 : 0) != ESP_OK ||
-        storage_set_str("fct_br", in.fct_branches) != ESP_OK || storage_set_u32("fct_plat", in.fct_plat & kFctPlatAll) != ESP_OK ||
-        storage_set_u32("fac_on", in.fac ? 1 : 0) != ESP_OK || storage_set_str("fac_br", in.fac_branches) != ESP_OK ||
-        storage_set_u32("fmg_on", in.fmg ? 1 : 0) != ESP_OK || storage_set_str("fmg_br", in.fmg_branches) != ESP_OK ||
-        storage_set_u32("nac_on", in.nac ? 1 : 0) != ESP_OK || storage_set_str("nac_br", in.nac_branches) != ESP_OK ||
-        storage_set_u32("fwb_on", in.fwb ? 1 : 0) != ESP_OK || storage_set_str("fwb_br", in.fwb_branches) != ESP_OK ||
-        storage_set_u32("faz_on", in.faz ? 1 : 0) != ESP_OK || storage_set_str("faz_br", in.faz_branches) != ESP_OK ||
-        storage_set_u32("siem_on", in.siem ? 1 : 0) != ESP_OK || storage_set_str("siem_br", in.siem_branches) != ESP_OK ||
-        storage_set_u32("pam_on", in.pam ? 1 : 0) != ESP_OK || storage_set_str("pam_br", in.pam_branches) != ESP_OK ||
-        storage_set_u32("soar_on", in.soar ? 1 : 0) != ESP_OK) {
+    if (storage_set_u32("fos_int", in.interval_min) != ESP_OK || storage_set_u32("stale_mo", in.stale_months) != ESP_OK ||
+        storage_set_u32("fos_fips", in.fips ? 1 : 0) != ESP_OK ||
+        storage_set_u32("fw_notify", in.notify & kAllProducts) != ESP_OK ||
+        storage_set_u32("fct_plat", in.fct_plat & kFctPlatAll) != ESP_OK) {
         snprintf(err, err_size, "Не вдалося зберегти");
         return false;
     }
@@ -611,16 +362,15 @@ bool fortios_save_settings(const FosSettings &in, char *err, size_t err_size)
     {
         Guard g;
         interval_changed = s_set.interval_min != in.interval_min;
-        if (strcmp(s_set.fct_branches, in.fct_branches) != 0 || s_set.fct_plat != in.fct_plat || (in.fct && !s_set.fct)) {
-            s_fct_docs_ms = 0;   // гілки FortiClient на docs.fortinet.com — під час наступної перевірки
-        }
-        if (strcmp(s_set.nac_branches, in.nac_branches) != 0 || (in.nac && !s_set.nac)) {
-            s_nac_docs_ms = 0;
-        }
-        if (strcmp(s_set.siem_branches, in.siem_branches) != 0 || (in.siem && !s_set.siem)) {
-            s_siem_docs_ms = 0;
+        // Щойно увімкнений продукт (чи нові платформи FortiClient) — docs.fortinet.com під час наступної перевірки
+        const uint16_t added = in.notify & ~s_set.notify;
+        for (int p = 0; p < kProductCount; p++) {
+            if ((added & product_bit(p)) || (kProducts[p].nplat > 1 && s_set.fct_plat != in.fct_plat)) {
+                s_docs_ms[p] = 0;
+            }
         }
         s_set = in;
+        s_set.notify &= kAllProducts;
         s_set.fct_plat &= kFctPlatAll;
         if (interval_changed && s_last_check_ts) {
             s_next_check_ms = mono_ms() + static_cast<int64_t>(in.interval_min) * 60000;
@@ -628,19 +378,14 @@ bool fortios_save_settings(const FosSettings &in, char *err, size_t err_size)
     }
     char plat[48];
     fct_plat_list(in.fct_plat, plat, sizeof(plat));
-    ESP_LOGI(TAG, "Налаштування: кожні %u хв, FortiOS «%s», FIPS %s, FortiSwitchOS %s «%s», FortiClient %s «%s» (%s)",
-             (unsigned)in.interval_min, in.branches[0] ? in.branches : "усі", in.fips ? "так" : "ні", in.fsw ? "так" : "ні",
-             in.fsw_branches[0] ? in.fsw_branches : "усі", in.fct ? "так" : "ні",
-             in.fct_branches[0] ? in.fct_branches : "найновіші", plat);
-    ESP_LOGI(TAG, "Налаштування: FortiAuthenticator %s «%s», FortiManager %s «%s»", in.fac ? "так" : "ні",
-             in.fac_branches[0] ? in.fac_branches : "усі", in.fmg ? "так" : "ні", in.fmg_branches[0] ? in.fmg_branches : "усі");
-    ESP_LOGI(TAG, "Налаштування: FortiNAC-F %s «%s», FortiWeb %s «%s»", in.nac ? "так" : "ні",
-             in.nac_branches[0] ? in.nac_branches : "усі", in.fwb ? "так" : "ні", in.fwb_branches[0] ? in.fwb_branches : "усі");
-    ESP_LOGI(TAG, "Налаштування: FortiAnalyzer %s «%s», FortiSIEM %s «%s», FortiPAM %s «%s»", in.faz ? "так" : "ні",
-             in.faz_branches[0] ? in.faz_branches : "усі", in.siem ? "так" : "ні",
-             in.siem_branches[0] ? in.siem_branches : "найновіші", in.pam ? "так" : "ні",
-             in.pam_branches[0] ? in.pam_branches : "усі");
-    ESP_LOGI(TAG, "Налаштування: FortiSOAR %s", in.soar ? "так" : "ні");
+    char on[200] = "";
+    for (int p = 0; p < kProductCount; p++) {
+        if (in.notify & product_bit(p)) {
+            util_append(on, sizeof(on), "%s%s", on[0] ? ", " : "", kProducts[p].name);
+        }
+    }
+    ESP_LOGI(TAG, "Налаштування: кожні %u хв, FIPS %s, платформи FortiClient: %s; сповіщення: %s",
+             (unsigned)in.interval_min, in.fips ? "так" : "ні", plat, on[0] ? on : "вимкнено");
     return true;
 }
 
@@ -651,7 +396,7 @@ bool fortios_save_settings(const FosSettings &in, char *err, size_t err_size)
 static bool parse_title(const char *title, FosItem *it)
 {
     for (int prod = 0; prod < kProdCount; prod++) {
-        const char *prefix = kProd[prod].feed_prefix;
+        const char *prefix = kPlatforms[prod].feed_prefix;
         size_t pl = strlen(prefix);
         if (strncmp(title, prefix, pl) != 0) {
             continue;
@@ -986,21 +731,17 @@ static void update_flc()
     free(s);
 }
 
-// Гілки FortiSwitchOS збігаються з гілками FortiOS. Відстежуємо гілки з фільтра FortiSwitchOS, а якщо він порожній —
-// гілки FortiOS зі стрічки (з урахуванням фільтра FortiOS). Для гілок, яких для FortiSwitch у стрічці немає, беремо
+// Гілки FortiSwitchOS збігаються з гілками FortiOS: відстежуємо гілки FortiOS зі стрічки. Для гілок, яких для FortiSwitch у стрічці немає, беремо
 // найновішу версію з Release Notes на docs.fortinet.com. Повертає кількість доданих записів; err — остання помилка.
-static int fetch_fsw_docs(FosItem *items, int n, size_t max, const FosSettings &set, char *err, size_t err_size)
+static int fetch_fsw_docs(FosItem *items, int n, size_t max, char *err, size_t err_size)
 {
     err[0] = '\0';
     Branch want[cfg::kFosMaxBranches];
-    int nw = parse_branches(set.fsw_branches, want, cfg::kFosMaxBranches);
-    if (nw <= 0) {
-        Branch fbr[cfg::kFosMaxBranches];
-        int nf = parse_branches(set.branches, fbr, cfg::kFosMaxBranches);
-        nw = 0;
+    int nw = 0;
+    {
         for (int i = 0; i < n; i++) {
             const FosItem &it = items[i];
-            if (it.prod != kProdFortiOS || it.fips || !branch_allowed(fbr, nf, it.maj, it.min)) {
+            if (it.prod != kProdFortiOS || it.fips) {
                 continue;
             }
             bool have = false;
@@ -1054,7 +795,7 @@ static int fetch_fsw_docs(FosItem *items, int n, size_t max, const FosSettings &
         it.pat = bv->pat;
         it.docs = true;
         snprintf(it.ver, sizeof(it.ver), "%d.%d.%d", it.maj, it.min, it.pat);
-        snprintf(it.title, sizeof(it.title), "%s%s", kProd[kProdFortiSwitch].feed_prefix, it.ver);
+        snprintf(it.title, sizeof(it.title), "%s%s", kPlatforms[kProdFortiSwitch].feed_prefix, it.ver);
         it.hash = util_fnv1a(it.title);   // та сама назва, що й у стрічці — без дублювання сповіщень
         ESP_LOGI(TAG, "FortiSwitchOS %d.%d: з docs.fortinet.com — %s", it.maj, it.min, it.ver);
         if (static_cast<size_t>(n + added) < max) {
@@ -1066,26 +807,25 @@ static int fetch_fsw_docs(FosItem *items, int n, size_t max, const FosSettings &
     return added;
 }
 
-// FortiClient: гілки з фільтра FortiClient, а якщо він порожній — kFctDocsBranches найновіших гілок зі сторінки
+// FortiClient: kFctDocsBranches найновіших гілок зі сторінки
 // продукту (https://docs.fortinet.com/product/forticlient/). Для вибраних платформ, яких у гілці немає у стрічці,
 // беремо найновішу версію з Release Notes на сторінці гілки (одна сторінка — усі платформи). Нові релізи завжди
 // з'являються спершу у стрічці, тож docs.fortinet.com лише доповнює старіші гілки — раз на 12 год.
 static int fetch_fct_docs(FosItem *items, int n, size_t max, const FosSettings &set, char *err, size_t err_size)
 {
     err[0] = '\0';
-    if (s_fct_docs_ms && mono_ms() - s_fct_docs_ms < static_cast<int64_t>(cfg::kFctDocsEveryMs)) {
+    if (s_docs_ms[kFortiClient] && mono_ms() - s_docs_ms[kFortiClient] < static_cast<int64_t>(cfg::kFctDocsEveryMs)) {
         return 0;
     }
-    s_fct_docs_ms = mono_ms();
+    s_docs_ms[kFortiClient] = mono_ms();
     DocScan *s = static_cast<DocScan *>(ps_alloc(sizeof(DocScan)));
     if (!s) {
         snprintf(err, err_size, "мало пам'яті");
         return 0;
     }
     Branch want[cfg::kFosMaxBranches];
-    int nw = parse_branches(set.fct_branches, want, cfg::kFosMaxBranches);
-    if (nw <= 0) {
-        nw = 0;
+    int nw = 0;
+    {
         doc_init(s, "/document/forticlient/", nullptr, "/product/forticlient/");
         char e2[96] = "";
         int st = https_get(cfg::kFctDocsUrl, doc_chunk, s, e2, sizeof(e2));
@@ -1093,7 +833,7 @@ static int fetch_fct_docs(FosItem *items, int n, size_t max, const FosSettings &
         if (st != 200) {
             ESP_LOGW(TAG, "FortiClient: сторінка продукту недоступна: HTTP %d %s", st, e2);
             snprintf(err, err_size, "%s", e2[0] ? e2 : "помилка HTTP");
-            s_fct_docs_ms = 0;   // повторити під час наступної перевірки
+            s_docs_ms[kFortiClient] = 0;   // повторити під час наступної перевірки
         }
         // kFctDocsBranches найновіших гілок
         while (nw < cfg::kFctDocsBranches) {
@@ -1147,7 +887,7 @@ static int fetch_fct_docs(FosItem *items, int n, size_t max, const FosSettings &
         if (st != 200) {
             ESP_LOGW(TAG, "FortiClient %d.%d: сторінка гілки недоступна: HTTP %d %s", want[w].maj, want[w].min, st, e2);
             snprintf(err, err_size, "%d.%d: %s", want[w].maj, want[w].min, e2[0] ? e2 : "помилка HTTP");
-            s_fct_docs_ms = 0;   // повторити під час наступної перевірки
+            s_docs_ms[kFortiClient] = 0;   // повторити під час наступної перевірки
             continue;
         }
         char found[96] = "";
@@ -1167,9 +907,9 @@ static int fetch_fct_docs(FosItem *items, int n, size_t max, const FosSettings &
             it.pat = bv->pat;
             it.docs = true;
             snprintf(it.ver, sizeof(it.ver), "%d.%d.%d", it.maj, it.min, it.pat);
-            snprintf(it.title, sizeof(it.title), "%s%s", kProd[prod].feed_prefix, it.ver);
+            snprintf(it.title, sizeof(it.title), "%s%s", kPlatforms[prod].feed_prefix, it.ver);
             it.hash = util_fnv1a(it.title);
-            util_append(found, sizeof(found), "%s%s %s", found[0] ? ", " : "", kProd[prod].plat, it.ver);
+            util_append(found, sizeof(found), "%s%s %s", found[0] ? ", " : "", kPlatforms[prod].plat, it.ver);
             if (static_cast<size_t>(n + added) < max) {
                 items[n + added] = it;
                 added++;
@@ -1181,40 +921,31 @@ static int fetch_fct_docs(FosItem *items, int n, size_t max, const FosSettings &
     return added;
 }
 
-// Продукт, у стрічці якого зазвичай лише найновіша гілка (FortiNAC-F, FortiSIEM). Гілки — з фільтра продукту, а якщо
-// він порожній — зі сторінки продукту на docs.fortinet.com (newest > 0 — стільки найновіших, 0 — усі). Для гілок,
+// Продукт, у стрічці якого зазвичай лише найновіша гілка (kBrDocs: FortiNAC-F, FortiSIEM). Гілки — зі сторінки продукту на docs.fortinet.com (newest > 0 — стільки найновіших, 0 — усі). Для гілок,
 // яких у стрічці немає, — найновіша версія з Release Notes на сторінці гілки. Раз на 12 год (знайдене зберігається
 // серед актуальних релізів).
-struct BranchDocs {
-    int prod;
-    const char *product_url;    // "https://docs.fortinet.com/product/fortinac-f/" (+ "X.Y" — сторінка гілки)
-    const char *doc_path;       // "/document/fortinac-f/"
-    const char *product_path;   // "/product/fortinac-f/"
-    int newest;
-    int64_t *last_ms;
-};
-
-static int fetch_branch_docs(const BranchDocs &d, const char *filter, FosItem *items, int n, size_t max, char *err,
-                             size_t err_size)
+static int fetch_branch_docs(int grp, FosItem *items, int n, size_t max, char *err, size_t err_size)
 {
-    const char *name = kProd[d.prod].name;
+    const ProductInfo &pi = kProducts[grp];
+    const int prod = pi.first;
+    int64_t &last_ms = s_docs_ms[grp];
+    const char *name = pi.name;
     err[0] = '\0';
-    if (*d.last_ms && mono_ms() - *d.last_ms < static_cast<int64_t>(cfg::kFctDocsEveryMs)) {
+    if (last_ms && mono_ms() - last_ms < static_cast<int64_t>(cfg::kFctDocsEveryMs)) {
         return 0;
     }
-    *d.last_ms = mono_ms();
+    last_ms = mono_ms();
     DocScan *s = static_cast<DocScan *>(ps_alloc(sizeof(DocScan)));
     if (!s) {
         snprintf(err, err_size, "мало пам'яті");
         return 0;
     }
     Branch want[cfg::kFosMaxBranches];
-    int nw = parse_branches(filter, want, cfg::kFosMaxBranches);
-    if (nw <= 0) {
-        nw = 0;
-        doc_init(s, d.doc_path, nullptr, d.product_path);
+    int nw = 0;
+    {
+        doc_init(s, pi.docs_doc, nullptr, pi.docs_product);
         char e2[96] = "";
-        int st = https_get(d.product_url, doc_chunk, s, e2, sizeof(e2));
+        int st = https_get(pi.docs_url, doc_chunk, s, e2, sizeof(e2));
         {
             char what[64];
             snprintf(what, sizeof(what), "%s, сторінка продукту", name);
@@ -1223,9 +954,9 @@ static int fetch_branch_docs(const BranchDocs &d, const char *filter, FosItem *i
         if (st != 200) {
             ESP_LOGW(TAG, "%s: сторінка продукту недоступна: HTTP %d %s", name, st, e2);
             snprintf(err, err_size, "%s", e2[0] ? e2 : "помилка HTTP");
-            *d.last_ms = 0;   // повторити під час наступної перевірки
+            last_ms = 0;   // повторити під час наступної перевірки
         }
-        const int limit = d.newest > 0 ? d.newest : static_cast<int>(cfg::kFosMaxBranches);
+        const int limit = pi.docs_newest > 0 ? pi.docs_newest : static_cast<int>(cfg::kFosMaxBranches);
         while (nw < limit) {   // від найновішої гілки
             int bi = -1;
             for (int i = 0; i < s->nbr; i++) {
@@ -1251,16 +982,16 @@ static int fetch_branch_docs(const BranchDocs &d, const char *filter, FosItem *i
     for (int w = 0; w < nw; w++) {
         bool in_feed = false;
         for (int i = 0; i < n; i++) {
-            in_feed = in_feed || (items[i].prod == d.prod && items[i].maj == want[w].maj && items[i].min == want[w].min);
+            in_feed = in_feed || (items[i].prod == prod && items[i].maj == want[w].maj && items[i].min == want[w].min);
         }
         if (in_feed) {
             ESP_LOGI(TAG, "%s %d.%d: є у стрічці", name, want[w].maj, want[w].min);
             continue;
         }
-        doc_init(s, d.doc_path, kRnOnly, nullptr);
+        doc_init(s, pi.docs_doc, kRnOnly, nullptr);
         char url[96];
         char e2[96] = "";
-        snprintf(url, sizeof(url), "%s%d.%d", d.product_url, want[w].maj, want[w].min);
+        snprintf(url, sizeof(url), "%s%d.%d", pi.docs_url, want[w].maj, want[w].min);
         int st = https_get(url, doc_chunk, s, e2, sizeof(e2));
         {
             char what[64];
@@ -1270,7 +1001,7 @@ static int fetch_branch_docs(const BranchDocs &d, const char *filter, FosItem *i
         if (st != 200) {
             ESP_LOGW(TAG, "%s %d.%d: сторінка гілки недоступна: HTTP %d %s", name, want[w].maj, want[w].min, st, e2);
             snprintf(err, err_size, "%d.%d: %s", want[w].maj, want[w].min, e2[0] ? e2 : "помилка HTTP");
-            *d.last_ms = 0;
+            last_ms = 0;
             continue;
         }
         const DocVer *bv = doc_best(s, 0, want[w].maj, want[w].min);
@@ -1279,13 +1010,13 @@ static int fetch_branch_docs(const BranchDocs &d, const char *filter, FosItem *i
             continue;
         }
         FosItem it = {};
-        it.prod = static_cast<uint8_t>(d.prod);
+        it.prod = static_cast<uint8_t>(prod);
         it.maj = bv->maj;
         it.min = bv->min;
         it.pat = bv->pat;
         it.docs = true;
         snprintf(it.ver, sizeof(it.ver), "%d.%d.%d", it.maj, it.min, it.pat);
-        snprintf(it.title, sizeof(it.title), "%s%s", kProd[d.prod].feed_prefix, it.ver);
+        snprintf(it.title, sizeof(it.title), "%s%s", kPlatforms[prod].feed_prefix, it.ver);
         it.hash = util_fnv1a(it.title);   // та сама назва, що й у стрічці — без дублювання сповіщень
         ESP_LOGI(TAG, "%s %d.%d: з docs.fortinet.com — %s", name, it.maj, it.min, it.ver);
         if (static_cast<size_t>(n + added) < max) {
@@ -1295,22 +1026,6 @@ static int fetch_branch_docs(const BranchDocs &d, const char *filter, FosItem *i
     }
     free(s);
     return added;
-}
-
-// FortiNAC-F: фільтр порожній — усі гілки зі сторінки продукту
-static int fetch_nac_docs(FosItem *items, int n, size_t max, const FosSettings &set, char *err, size_t err_size)
-{
-    static const BranchDocs d = {kProdFortiNac, cfg::kNacDocsUrl, "/document/fortinac-f/", "/product/fortinac-f/", 0,
-                                 &s_nac_docs_ms};
-    return fetch_branch_docs(d, set.nac_branches, items, n, max, err, err_size);
-}
-
-// FortiSIEM: фільтр порожній — kSiemDocsBranches найновіших гілок
-static int fetch_siem_docs(FosItem *items, int n, size_t max, const FosSettings &set, char *err, size_t err_size)
-{
-    static const BranchDocs d = {kProdFortiSiem, cfg::kSiemDocsUrl, "/document/fortisiem/", "/product/fortisiem/",
-                                 cfg::kSiemDocsBranches, &s_siem_docs_ms};
-    return fetch_branch_docs(d, set.siem_branches, items, n, max, err, err_size);
 }
 
 // ---------------------------------------------------------------------------
@@ -1404,18 +1119,18 @@ static int64_t fetch_changelog(const char *url, int prod, const char *ver)
     int st = https_get(url, cl_chunk, s, err, sizeof(err));
     int64_t ts = 0;
     char want[48];
-    snprintf(want, sizeof(want), "%s %s |", kProd[prod].rn_title, ver);
+    snprintf(want, sizeof(want), "%s %s |", kPlatforms[prod].rn_title, ver);
     if (st != 200) {
-        ESP_LOGW(TAG, "Change log %s %s: HTTP %d %s", kProd[prod].name, ver, st, err);
+        ESP_LOGW(TAG, "Change log %s %s: HTTP %d %s", kPlatforms[prod].name, ver, st, err);
     } else if (!strstr(s->title, want)) {
-        ESP_LOGW(TAG, "Change log %s %s: інша сторінка «%.80s»", kProd[prod].name, ver, s->title);
+        ESP_LOGW(TAG, "Change log %s %s: інша сторінка «%.80s»", kPlatforms[prod].name, ver, s->title);
     } else if (!s->ts) {
-        ESP_LOGW(TAG, "Change log %s %s: дату не знайдено", kProd[prod].name, ver);
+        ESP_LOGW(TAG, "Change log %s %s: дату не знайдено", kPlatforms[prod].name, ver);
     } else {
         ts = s->ts;
         char date[16];
         util_fmt_date(ts, date, sizeof(date));
-        ESP_LOGI(TAG, "Release Notes %s %s опубліковано %s", kProd[prod].name, ver, date);
+        ESP_LOGI(TAG, "Release Notes %s %s опубліковано %s", kPlatforms[prod].name, ver, date);
     }
     free(s);
     return ts;
@@ -1523,12 +1238,12 @@ static int64_t fetch_rn_date(int prod, const char *ver)
     char err[96] = "";
     int st = https_get(url, rn_chunk, s, err, sizeof(err));
     char want[48];
-    snprintf(want, sizeof(want), "%s %s |", kProd[prod].rn_title, ver);
+    snprintf(want, sizeof(want), "%s %s |", kPlatforms[prod].rn_title, ver);
     int64_t ts = 0;
     if (st != 200) {
-        ESP_LOGW(TAG, "Release Notes %s %s: HTTP %d %s", kProd[prod].name, ver, st, err);
+        ESP_LOGW(TAG, "Release Notes %s %s: HTTP %d %s", kPlatforms[prod].name, ver, st, err);
     } else if (!strstr(s->title, want)) {
-        ESP_LOGW(TAG, "Release Notes %s %s: інша сторінка «%.80s»", kProd[prod].name, ver, s->title);
+        ESP_LOGW(TAG, "Release Notes %s %s: інша сторінка «%.80s»", kPlatforms[prod].name, ver, s->title);
     } else {
         if (s->cl[0]) {
             char cu[240];
@@ -1538,10 +1253,10 @@ static int64_t fetch_rn_date(int prod, const char *ver)
         if (!ts && s->pdf_ts) {
             char date[16];
             util_fmt_date(s->pdf_ts, date, sizeof(date));
-            ESP_LOGI(TAG, "Release Notes %s %s: Change log немає, дата документа ≈%s (PDF)", kProd[prod].name, ver, date);
+            ESP_LOGI(TAG, "Release Notes %s %s: Change log немає, дата документа ≈%s (PDF)", kPlatforms[prod].name, ver, date);
             ts = -s->pdf_ts;
         } else if (!ts) {
-            ESP_LOGW(TAG, "Release Notes %s %s: дату не знайдено", kProd[prod].name, ver);
+            ESP_LOGW(TAG, "Release Notes %s %s: дату не знайдено", kPlatforms[prod].name, ver);
         }
     }
     free(s);
@@ -1565,11 +1280,11 @@ static void update_rn_dates(const FosSettings &set)
     for (size_t i = 0; i < n && fetched < cfg::kRnDatePerCheck; i++) {
         const int prod = list[i].prod;
         if (prod >= kProdCount || list[i].rn_ts > 0 || (prod != kProdFortiSwitch && list[i].ts > 0) ||
-            !grp_enabled(set, kProd[prod].group)) {
+            !grp_enabled(set, kPlatforms[prod].group)) {
             continue;
         }
         char key[48];
-        snprintf(key, sizeof(key), "%s %s", kProd[prod].name, list[i].ver);
+        snprintf(key, sizeof(key), "%s %s", kPlatforms[prod].name, list[i].ver);
         uint32_t h = util_fnv1a(key);
         bool skip = false;
         for (size_t k = 0; k < tried_n; k++) {
@@ -1589,7 +1304,7 @@ static void update_rn_dates(const FosSettings &set)
         Guard g;
         for (size_t k = 0; k < s_latest_n; k++) {   // FortiClient: та сама версія інших платформ
             if ((s_latest[k].rn_ts == 0 || (s_latest[k].rn_ts < 0 && ts > 0)) && s_latest[k].prod < kProdCount &&
-                kProd[s_latest[k].prod].group == kProd[prod].group && !strcmp(s_latest[k].ver, list[i].ver)) {
+                kPlatforms[s_latest[k].prod].group == kPlatforms[prod].group && !strcmp(s_latest[k].ver, list[i].ver)) {
                 s_latest[k].rn_ts = ts;
             }
         }
@@ -1643,7 +1358,7 @@ static void lc_item(LcScan *s, const char *desc)
     *sp = '\0';
     int prod = -1;
     for (int p = 0; p < kProdCount && prod < 0; p++) {
-        if (!strcmp(t, kLcName[p])) {
+        if (!strcmp(t, kPlatforms[p].lc_name)) {
             prod = p;
         }
     }
@@ -1881,12 +1596,12 @@ static int rn_check(int prod, const char *ver)
     // 404 — сайт відповідає, Release Notes ще немає: для стану джерела це норма
     docs_health("Release Notes", st == 404 ? 200 : st, "", st == 404 || t->found);
     int res = -1;
-    const char *name = kProd[prod].name;
+    const char *name = kPlatforms[prod].name;
     if (st == 200 && t->found) {
         char pat[48];
-        snprintf(pat, sizeof(pat), "%s %s ", kProd[prod].rn_title, ver);
+        snprintf(pat, sizeof(pat), "%s %s ", kPlatforms[prod].rn_title, ver);
         char pat2[48];
-        snprintf(pat2, sizeof(pat2), "%s %s|", kProd[prod].rn_title, ver);
+        snprintf(pat2, sizeof(pat2), "%s %s|", kPlatforms[prod].rn_title, ver);
         res = (strstr(t->title, pat) || strstr(t->title, pat2)) ? 1 : 0;
         ESP_LOGI(TAG, "Release Notes %s %s: «%.120s» -> %s", name, ver, t->title, res ? "опубліковано" : "ще немає");
     } else if (st == 404) {
@@ -1924,7 +1639,7 @@ static void pending_add(int prod, const char *ver)
 // ---------------------------------------------------------------------------
 static void build_release_text(const FosItem &it, int rn_state, bool test, char *buf, size_t size)
 {
-    const ProductDef &pd = kProd[it.prod];
+    const PlatformInfo &pd = kPlatforms[it.prod];
     char date[24];
     util_fmt_datetime(it.ts, date, sizeof(date));
     buf[0] = '\0';
@@ -1974,7 +1689,7 @@ static void build_fct_text(const FosItem *const *list, const int *rn, int cnt, b
     }
     char plats[64] = "";
     for (int i = 0; i < cnt; i++) {
-        util_append(plats, sizeof(plats), "%s%s", plats[0] ? ", " : "", kProd[list[i]->prod].plat);
+        util_append(plats, sizeof(plats), "%s%s", plats[0] ? ", " : "", kPlatforms[list[i]->prod].plat);
     }
     util_append(buf, size, "🆕 <b>Новий реліз FortiClient %s</b>\n", f.ver);
     util_append(buf, size, "Гілка FortiClient %d.%d · %s: %s\n\n", f.maj, f.min, cnt > 1 ? "платформи" : "платформа", plats);
@@ -1983,7 +1698,7 @@ static void build_fct_text(const FosItem *const *list, const int *rn, int cnt, b
         const FosItem &it = *list[i];
         char url[160];
         rn_url(it.prod, it.ver, url, sizeof(url));
-        util_append(buf, size, "• <b>%s</b>", kProd[it.prod].plat);
+        util_append(buf, size, "• <b>%s</b>", kPlatforms[it.prod].plat);
         if (it.build[0]) {
             util_append(buf, size, " · збірка %s", it.build);
         }
@@ -1992,7 +1707,7 @@ static void build_fct_text(const FosItem *const *list, const int *rn, int cnt, b
             util_fmt_datetime(it.ts, date, sizeof(date));
             util_append(buf, size, " · %s", date);
         }
-        util_append(buf, size, "\n   📄 <a href=\"%s\">%s %s Release Notes</a>%s\n", url, kProd[it.prod].name, it.ver,
+        util_append(buf, size, "\n   📄 <a href=\"%s\">%s %s Release Notes</a>%s\n", url, kPlatforms[it.prod].name, it.ver,
                     rn[i] == 0 ? " ⏳" : "");
         waiting = waiting || rn[i] == 0;
     }
@@ -2003,14 +1718,14 @@ static void build_fct_text(const FosItem *const *list, const int *rn, int cnt, b
 }
 
 // Актуальні релізи продукту за гілками (від новішої до старішої)
-static void append_latest(int prod, char *buf, size_t size, const Branch *br, int nbr)
+static void append_latest(int prod, char *buf, size_t size)
 {
     Guard g;
     Latest sorted[cfg::kFosMaxBranches];
     size_t n = 0;
     char hidden[640] = "";   // застарілі гілки — одним рядком наприкінці
     for (size_t i = 0; i < s_latest_n && n < cfg::kFosMaxBranches; i++) {
-        if (s_latest[i].prod == prod && branch_allowed(br, nbr, s_latest[i].maj, s_latest[i].min)) {
+        if (s_latest[i].prod == prod) {
             char why[160];
             if (latest_stale(s_latest[i], why, sizeof(why))) {
                 util_append(hidden, sizeof(hidden), "• %d.%d — %s\n", (int)s_latest[i].maj, (int)s_latest[i].min, why);
@@ -2059,10 +1774,10 @@ static void append_latest(int prod, char *buf, size_t size, const Branch *br, in
 }
 
 // Актуальні релізи групи: FortiClient — окремо для кожної вибраної платформи
-static void append_group_latest(int grp, const FosSettings &set, char *buf, size_t size, const Branch *br, int nbr)
+static void append_group_latest(int grp, const FosSettings &set, char *buf, size_t size)
 {
-    if (grp != kGrpFortiClient) {
-        append_latest(grp_first_prod(grp), buf, size, br, nbr);
+    if (grp != kFortiClient) {
+        append_latest(grp_first_prod(grp), buf, size);
         return;
     }
     uint8_t plat = set.fct_plat & kFctPlatAll;
@@ -2072,8 +1787,8 @@ static void append_group_latest(int grp, const FosSettings &set, char *buf, size
     bool first = true;
     for (int i = 0; i < kFctPlatCount; i++) {
         if (plat & (1u << i)) {
-            util_append(buf, size, "%s<b>%s</b>\n", first ? "" : "\n", kProd[kProdFctWindows + i].plat);
-            append_latest(kProdFctWindows + i, buf, size, br, nbr);
+            util_append(buf, size, "%s<b>%s</b>\n", first ? "" : "\n", kPlatforms[kProdFctWindows + i].plat);
+            append_latest(kProdFctWindows + i, buf, size);
             first = false;
         }
     }
@@ -2081,18 +1796,16 @@ static void append_group_latest(int grp, const FosSettings &set, char *buf, size
 
 void fortios_latest_text(int grp, char *buf, size_t size)
 {
-    if (grp < 0 || grp >= kGrpCount) {
-        grp = kGrpFortiOS;
+    if (grp < 0 || grp >= kProductCount) {
+        grp = kFortiOS;
     }
     FosSettings s;
     fortios_get_settings(&s);
-    Branch br[cfg::kFosMaxBranches];
-    int nbr = parse_branches(grp_branches(s, grp), br, cfg::kFosMaxBranches);
-    snprintf(buf, size, "🛡 <b>Актуальні релізи %s</b>%s\n\n", kGrpName[grp], nbr > 0 ? " (вибрані гілки)" : "");
+    snprintf(buf, size, "🛡 <b>Актуальні релізи %s</b>\n\n", kProducts[grp].name);
     if (!grp_enabled(s, grp)) {
-        util_append(buf, size, "<i>Сповіщення про %s вимкнено у веб-інтерфейсі.</i>\n\n", kGrpName[grp]);
+        util_append(buf, size, "<i>Сповіщення про %s вимкнено у веб-інтерфейсі.</i>\n\n", kProducts[grp].name);
     }
-    append_group_latest(grp, s, buf, size, br, nbr);
+    append_group_latest(grp, s, buf, size);
     append_group_links(grp, buf, size);
 }
 
@@ -2140,22 +1853,16 @@ void fortios_filter_text(char *buf, size_t size)
     Guard g;
     char plat[48];
     fct_plat_list(s_set.fct_plat, plat, sizeof(plat));
-    snprintf(buf, size,
-             "🛡 <b>Фільтр релізів</b>\nFortiOS — %s, гілки: %s\nFortiSwitchOS — %s, гілки: %s\n"
-             "FortiClient — %s (%s), гілки: %s\nFortiAuthenticator — %s, гілки: %s\nFortiNAC-F — %s, гілки: %s\n"
-             "FortiWeb — %s, гілки: %s\nFortiManager — %s, гілки: %s\nFortiAnalyzer — %s, гілки: %s\n"
-             "FortiSIEM — %s, гілки: %s\nFortiPAM — %s, гілки: %s\nFortiSOAR — %s",
-             s_set.fos ? "увімкнено" : "вимкнено", s_set.branches[0] ? s_set.branches : "усі", s_set.fsw ? "увімкнено" : "вимкнено",
-             s_set.fsw_branches[0] ? s_set.fsw_branches : "усі", s_set.fct ? "увімкнено" : "вимкнено", plat,
-             s_set.fct_branches[0] ? s_set.fct_branches : "найновіші", s_set.fac ? "увімкнено" : "вимкнено",
-             s_set.fac_branches[0] ? s_set.fac_branches : "усі", s_set.nac ? "увімкнено" : "вимкнено",
-             s_set.nac_branches[0] ? s_set.nac_branches : "усі", s_set.fwb ? "увімкнено" : "вимкнено",
-             s_set.fwb_branches[0] ? s_set.fwb_branches : "усі", s_set.fmg ? "увімкнено" : "вимкнено",
-             s_set.fmg_branches[0] ? s_set.fmg_branches : "усі", s_set.faz ? "увімкнено" : "вимкнено",
-             s_set.faz_branches[0] ? s_set.faz_branches : "усі", s_set.siem ? "увімкнено" : "вимкнено",
-             s_set.siem_branches[0] ? s_set.siem_branches : "найновіші", s_set.pam ? "увімкнено" : "вимкнено",
-             s_set.pam_branches[0] ? s_set.pam_branches : "усі", s_set.soar ? "увімкнено" : "вимкнено");
-    if (s_set.fos && s_set.fips) {
+    snprintf(buf, size, "🛡 <b>Фільтр релізів</b>");
+    for (int i = 0; i < kProductCount; i++) {
+        const int p = kProductOrder[i];
+        const bool on = s_set.notify & product_bit(p);
+        util_append(buf, size, "\n%s — %s", kProducts[p].name, on ? "увімкнено" : "вимкнено");
+        if (kProducts[p].nplat > 1) {
+            util_append(buf, size, " (%s)", plat);
+        }
+    }
+    if ((s_set.notify & product_bit(kFortiOS)) && s_set.fips) {
         util_append(buf, size, "\nFortiOS FIPS-CC — увімкнено");
     }
 }
@@ -2248,7 +1955,7 @@ static void recheck_pending()
     for (size_t i = 0; i < n; i++) {
         bool drop = false;
         int prod = list[i].prod < kProdCount ? list[i].prod : static_cast<int>(kProdFortiOS);
-        const char *name = kProd[prod].name;
+        const char *name = kPlatforms[prod].name;
         if (now && list[i].since && now - list[i].since > cfg::kRnPendingMaxSec) {
             ESP_LOGW(TAG, "Release Notes %s %s так і не з'явилися за 14 днів — більше не чекаю", name, list[i].ver);
             drop = true;
@@ -2301,11 +2008,9 @@ static void finish(bool ok, const char *text)
 // FortiClient: нові записи однієї версії на різних платформах — одним повідомленням.
 static void process_group(int grp, const FosItem *items, int n, const FosSettings &set, char *text, char *t, size_t tsize)
 {
-    const char *gname = kGrpName[grp];
+    const char *gname = kProducts[grp].name;
     const uint16_t gm = grp_mask(grp);
-    const bool multi = grp == kGrpFortiClient;
-    Branch br[cfg::kFosMaxBranches];
-    int nbr = parse_branches(grp_branches(set, grp), br, cfg::kFosMaxBranches);
+    const bool multi = grp == kFortiClient;
     bool enabled = grp_enabled(set, grp);
     int count = 0;
     for (int i = 0; i < n; i++) {
@@ -2344,10 +2049,9 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
             snprintf(text, cfg::kTgMsgSize,
                      "🛡 <b>%s: моніторинг %s запущено</b>\n"
                      "Повідомлю про кожен новий реліз %s з посиланням на Release Notes.\n"
-                     "Перевірка кожні %u хв · гілки: %s\n\n<b>Актуальні релізи %s:</b>\n",
-                     cfg::kDeviceName, gname, gname, (unsigned)set.interval_min,
-                     grp_branches(set, grp)[0] ? grp_branches(set, grp) : (multi ? "найновіші" : "усі"), gname);
-            append_group_latest(grp, set, text, cfg::kTgMsgSize, br, nbr);
+                     "Перевірка кожні %u хв\n\n<b>Актуальні релізи %s:</b>\n",
+                     cfg::kDeviceName, gname, gname, (unsigned)set.interval_min, gname);
+            append_group_latest(grp, set, text, cfg::kTgMsgSize);
             append_group_links(grp, text, cfg::kTgMsgSize);
             telegram_send(text, kTgAll);
         }
@@ -2361,7 +2065,7 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
         Guard g;
         bool save = false;
         for (int p = 0; p < kProdCount; p++) {
-            if (!(gm & (1u << p)) || !kProd[p].docs_seed_key || s_docs_seeded[p]) {
+            if (!(gm & (1u << p)) || !kPlatforms[p].docs_seed_key || s_docs_seeded[p]) {
                 continue;
             }
             int nd = 0;
@@ -2374,7 +2078,7 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
             if (nd) {
                 s_docs_seeded[p] = true;
                 save = true;
-                ESP_LOGI(TAG, "%s: з docs.fortinet.com запам'ятовано %d версій", kProd[p].name, nd);
+                ESP_LOGI(TAG, "%s: з docs.fortinet.com запам'ятовано %d версій", kPlatforms[p].name, nd);
             }
         }
         if (save) {
@@ -2399,7 +2103,7 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
     int ncl = 0;
     for (int k = 0; k < new_n; k++) {
         const FosItem &it = items[new_idx[k]];
-        bool wanted = prod_enabled(set, it.prod) && (!it.fips || set.fips) && branch_allowed(br, nbr, it.maj, it.min);
+        bool wanted = prod_enabled(set, it.prod) && (!it.fips || set.fips);
         ESP_LOGI(TAG, "Новий запис: %s (%s)", it.title, wanted ? "сповіщення" : "не за фільтром");
         if (!wanted) {
             continue;
@@ -2426,7 +2130,7 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
                 char url[160];
                 rn_url(it.prod, it.ver, url, sizeof(url));
                 util_append(text, cfg::kTgMsgSize, "• <b>%s</b>%s%s %s — <a href=\"%s\">Release Notes</a>\n", it.ver,
-                            multi ? " " : "", kProd[it.prod].plat, it.build, url);
+                            multi ? " " : "", kPlatforms[it.prod].plat, it.build, url);
             }
         }
         util_append(text, cfg::kTgMsgSize, "\n⬇️ <a href=\"%s\">Завантажити (Fortinet Support)</a>\n", cfg::kFwDownloadUrl);
@@ -2514,21 +2218,28 @@ static bool check_releases(char *t, size_t tsize)
 
     FosSettings set;
     fortios_get_settings(&set);
-    char derr[96] = "";
-    char cerr[96] = "";
-    char nerr[96] = "";
-    char serr[96] = "";
-    if (set.fsw) {
-        n += fetch_fsw_docs(items, n, cfg::kFosMaxItems, set, derr, sizeof(derr));
-    }
-    if (grp_enabled(set, kGrpFortiClient)) {
-        n += fetch_fct_docs(items, n, cfg::kFosMaxItems, set, cerr, sizeof(cerr));
-    }
-    if (set.nac) {
-        n += fetch_nac_docs(items, n, cfg::kFosMaxItems, set, nerr, sizeof(nerr));
-    }
-    if (set.siem) {
-        n += fetch_siem_docs(items, n, cfg::kFosMaxItems, set, serr, sizeof(serr));
+    // Гілки, яких у стрічці немає, — з docs.fortinet.com (за джерелом гілок продукту); derr — остання помилка
+    char (*derr)[96] = static_cast<char (*)[96]>(ps_alloc(sizeof(char[96]) * kProductCount));
+    if (derr) {
+        memset(derr, 0, sizeof(char[96]) * kProductCount);
+        for (int p = 0; p < kProductCount; p++) {
+            if (!grp_enabled(set, p)) {
+                continue;
+            }
+            switch (kProducts[p].branches) {
+            case kBrFollowFos:
+                n += fetch_fsw_docs(items, n, cfg::kFosMaxItems, derr[p], sizeof(derr[p]));
+                break;
+            case kBrFctDocs:
+                n += fetch_fct_docs(items, n, cfg::kFosMaxItems, set, derr[p], sizeof(derr[p]));
+                break;
+            case kBrDocs:
+                n += fetch_branch_docs(p, items, n, cfg::kFosMaxItems, derr[p], sizeof(derr[p]));
+                break;
+            default:
+                break;
+            }
+        }
     }
     update_flc();   // FortiLink Compatibility — і для FortiOS, і для FortiSwitchOS
     update_latest(items, n);
@@ -2540,14 +2251,14 @@ static bool check_releases(char *t, size_t tsize)
         for (size_t i = 0; i < s_latest_n; i++) {
             char why[160];
             if (s_latest[i].prod < kProdCount && latest_stale(s_latest[i], why, sizeof(why))) {
-                ESP_LOGI(TAG, "Застаріла гілка %s %d.%d: %s", kProd[s_latest[i].prod].name, (int)s_latest[i].maj,
+                ESP_LOGI(TAG, "Застаріла гілка %s %d.%d: %s", kPlatforms[s_latest[i].prod].name, (int)s_latest[i].maj,
                          (int)s_latest[i].min, why);
                 ns++;
             }
         }
         ESP_LOGI(TAG, "Застарілих гілок: %d (поріг %u міс.)", ns, (unsigned)s_set.stale_months);
     }
-    if (set.fsw) {
+    if (grp_enabled(set, kFortiSwitch)) {
         for (int i = 0; i < n; i++) {
             if (items[i].prod == kProdFortiSwitch && !items[i].fips) {
                 items[i].rn_ts = latest_rn_ts(kProdFortiSwitch, items[i].ver);
@@ -2556,21 +2267,18 @@ static bool check_releases(char *t, size_t tsize)
     }
     char *text = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
     t[0] = '\0';
-    for (int grp = 0; grp < kGrpCount; grp++) {
+    for (int grp = 0; grp < kProductCount; grp++) {
         char part[200];
         process_group(grp, items, n, set, text, part, sizeof(part));
         ESP_LOGI(TAG, "%s", part);
         util_append(t, tsize, "%s%s", t[0] ? "\n" : "", part);
-        const char *e = grp == kGrpFortiSwitch   ? derr
-                        : grp == kGrpFortiClient ? cerr
-                        : grp == kGrpFortiNac    ? nerr
-                        : grp == kGrpFortiSiem   ? serr
-                                                 : "";
+        const char *e = derr ? derr[grp] : "";
         if (e[0]) {
             util_append(t, tsize, " (docs.fortinet.com недоступний: %s)", e);
         }
     }
     free(text);
+    free(derr);
     free(items);
     recheck_pending();
     return true;
@@ -2613,12 +2321,12 @@ static void do_resend(uint16_t mask)
 {
     FosSettings set;
     fortios_get_settings(&set);
-    for (int grp = 0; grp < kGrpCount; grp++) {
+    for (int grp = 0; grp < kProductCount; grp++) {
         if (!(mask & (1u << grp))) {
             continue;
         }
         uint16_t pm = grp_mask(grp);
-        if (grp == kGrpFortiClient && (set.fct_plat & kFctPlatAll)) {
+        if (grp == kFortiClient && (set.fct_plat & kFctPlatAll)) {
             pm = static_cast<uint16_t>((set.fct_plat & kFctPlatAll) << kProdFctWindows);
         }
         Latest best = {};
@@ -2640,7 +2348,7 @@ static void do_resend(uint16_t mask)
             }
         }
         if (!cnt) {
-            ESP_LOGW(TAG, "%s: немає даних для тестового надсилання", kGrpName[grp]);
+            ESP_LOGW(TAG, "%s: немає даних для тестового надсилання", kProducts[grp].name);
             continue;
         }
         // Платформи — у порядку Windows, macOS, Linux, EMS
@@ -2659,7 +2367,7 @@ static void do_resend(uint16_t mask)
         for (int k = 0; k < cnt; k++) {
             FosItem &it = its[k];
             const Latest &l = same[k];
-            snprintf(it.title, sizeof(it.title), "%s%s", kProd[l.prod].feed_prefix, l.ver);
+            snprintf(it.title, sizeof(it.title), "%s%s", kPlatforms[l.prod].feed_prefix, l.ver);
             util_copy(it.ver, kVerLen, l.ver);
             util_copy(it.build, kBuildLen, l.build);
             it.prod = l.prod;
@@ -2673,7 +2381,7 @@ static void do_resend(uint16_t mask)
         }
         char *text = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
         if (text) {
-            if (grp == kGrpFortiClient) {
+            if (grp == kFortiClient) {
                 build_fct_text(list, rn, cnt, true, text, cfg::kTgMsgSize);
             } else {
                 build_release_text(its[0], rn[0], true, text, cfg::kTgMsgSize);
@@ -2701,15 +2409,13 @@ static void fortios_task(void *)
             storage_erase("fos_known");
             storage_erase("fos_pend2");
             for (int p = 0; p < kProdCount; p++) {
-                storage_set_u32(kProd[p].seed_key, 0);
+                storage_set_u32(kPlatforms[p].seed_key, 0);
                 s_docs_seeded[p] = false;
-                if (kProd[p].docs_seed_key) {
-                    storage_set_u32(kProd[p].docs_seed_key, 0);
+                if (kPlatforms[p].docs_seed_key) {
+                    storage_set_u32(kPlatforms[p].docs_seed_key, 0);
                 }
             }
-            s_fct_docs_ms = 0;
-            s_nac_docs_ms = 0;
-            s_siem_docs_ms = 0;
+            memset(s_docs_ms, 0, sizeof(s_docs_ms));
             ESP_LOGW(TAG, "Історію релізів скинуто");
         }
         if (!g_have_ip || !time_is_synced()) {
@@ -2815,14 +2521,14 @@ int fortios_check_result(char *text, size_t size)
 
 bool fortios_request_resend(int grp)
 {
-    if (grp < 0 || grp >= kGrpCount) {
+    if (grp < 0 || grp >= kProductCount) {
         return false;
     }
     {
         Guard g;
         bool any = false;
         for (size_t i = 0; i < s_latest_n; i++) {
-            any = any || kProd[s_latest[i].prod].group == grp;
+            any = any || kPlatforms[s_latest[i].prod].group == grp;
         }
         if (!any) {
             return false;
@@ -2875,7 +2581,7 @@ static bool json_latest(int prod, char *buf, size_t size, size_t *o, bool *first
         int w = snprintf(buf + *o, size - *o,
                          "%s{\"v\":\"%s\",\"b\":\"%s\",\"d\":\"%s\",\"rn\":\"%s\",\"rd\":\"%s\",\"p\":\"%s\","
                          "\"st\":%s,\"why\":\"%s\",\"eol\":\"%s\"}",
-                         *first ? "" : ",", l.ver, l.build, l.ts > 0 ? date : "", url, rd, kProd[prod].plat,
+                         *first ? "" : ",", l.ver, l.build, l.ts > 0 ? date : "", url, rd, kPlatforms[prod].plat,
                          st ? "true" : "false", why, note);
         if (w < 0 || *o + static_cast<size_t>(w) >= size) {
             return false;
@@ -2912,107 +2618,59 @@ bool fortios_json(char *buf, size_t size)
     char ok[24];
     char err[200];
     char res[1250];
-    char br[cfg::kFosBranchesMaxLen * 2 + 1];
-    char fbr[cfg::kFosBranchesMaxLen * 2 + 1];
-    char cbr[cfg::kFosBranchesMaxLen * 2 + 1];
-    util_json_escape(cbr, sizeof(cbr), s_set.fct_branches);
-    char abr[cfg::kFosBranchesMaxLen * 2 + 1];
-    util_json_escape(abr, sizeof(abr), s_set.fac_branches);
-    char mbr[cfg::kFosBranchesMaxLen * 2 + 1];
-    util_json_escape(mbr, sizeof(mbr), s_set.fmg_branches);
-    char nbr_[cfg::kFosBranchesMaxLen * 2 + 1];
-    util_json_escape(nbr_, sizeof(nbr_), s_set.nac_branches);
-    char wbr[cfg::kFosBranchesMaxLen * 2 + 1];
-    util_json_escape(wbr, sizeof(wbr), s_set.fwb_branches);
-    char zbr[cfg::kFosBranchesMaxLen * 2 + 1];
-    util_json_escape(zbr, sizeof(zbr), s_set.faz_branches);
-    char sbr[cfg::kFosBranchesMaxLen * 2 + 1];
-    util_json_escape(sbr, sizeof(sbr), s_set.siem_branches);
-    char pbr[cfg::kFosBranchesMaxLen * 2 + 1];
-    util_json_escape(pbr, sizeof(pbr), s_set.pam_branches);
     util_fmt_datetime(s_last_check_ts, last, sizeof(last));
     util_fmt_datetime(s_last_ok_ts, ok, sizeof(ok));
     util_json_escape(err, sizeof(err), s_last_err);
     util_json_escape(res, sizeof(res), s_result_text);
-    util_json_escape(br, sizeof(br), s_set.branches);
-    util_json_escape(fbr, sizeof(fbr), s_set.fsw_branches);
     int64_t left = s_next_check_ms ? (s_next_check_ms - mono_ms()) / 1000 : -1;
-    int w = snprintf(buf, size,
-                     "{\"fos\":%s,\"stale_months\":%u,\"interval\":%u,\"interval_min\":%u,\"interval_max\":%u,\"branches\":\"%s\",\"fips\":%s,"
-                     "\"fsw\":%s,\"fsw_branches\":\"%s\",\"fct\":%s,\"fct_branches\":\"%s\",\"fct_plat\":%u,"
-                     "\"fac\":%s,\"fac_branches\":\"%s\",\"fmg\":%s,\"fmg_branches\":\"%s\","
-                     "\"nac\":%s,\"nac_branches\":\"%s\",\"fwb\":%s,\"fwb_branches\":\"%s\","
-                     "\"faz\":%s,\"faz_branches\":\"%s\",\"siem\":%s,\"siem_branches\":\"%s\","
-                     "\"pam\":%s,\"pam_branches\":\"%s\",\"soar\":%s,\"up\":\"%s\",\"flc\":\"%s\","
-                     "\"checking\":%s,\"state\":%d,\"text\":\"%s\",\"last_check\":\"%s\",\"last_ok\":\"%s\","
-                     "\"err\":\"%s\",\"next_in\":%lld,\"ps_next_in\":%lld,\"known\":%u,\"items\":%d,\"seeded\":%s,\"feed\":\"%s\",\"latest\":[",
-                     s_set.fos ? "true" : "false", (unsigned)s_set.stale_months, (unsigned)s_set.interval_min, (unsigned)cfg::kFosIntervalMinMin,
-                     (unsigned)cfg::kFosIntervalMaxMin,
-                     br, s_set.fips ? "true" : "false", s_set.fsw ? "true" : "false", fbr, s_set.fct ? "true" : "false", cbr,
-                     (unsigned)s_set.fct_plat, s_set.fac ? "true" : "false", abr, s_set.fmg ? "true" : "false",
-                     mbr, s_set.nac ? "true" : "false", nbr_,
-                     s_set.fwb ? "true" : "false", wbr, s_set.faz ? "true" : "false", zbr,
-                     s_set.siem ? "true" : "false", sbr, s_set.pam ? "true" : "false", pbr, s_set.soar ? "true" : "false", cfg::kUpgradeToolUrl, s_flc_url,
-                     s_checking ? "true" : "false", s_result.load(), res, last, ok, err, (long long)left, ps_left,
-                     (unsigned)s_known_n, s_feed_items, s_seeded[kProdFortiOS] ? "true" : "false", cfg::kFwFeedUrl);
+    // Вмикачі продуктів — під тими ж іменами, що й поля форми (fos, fsw, fct, …)
+    int w = snprintf(buf, size, "{");
+    for (int p = 0; p < kProductCount && w > 0 && static_cast<size_t>(w) < size; p++) {
+        w += snprintf(buf + w, size - w, "\"%s\":%s,", kProducts[p].web, (s_set.notify & product_bit(p)) ? "true" : "false");
+    }
     if (w < 0 || static_cast<size_t>(w) >= size) {
         return false;
     }
     size_t o = static_cast<size_t>(w);
-    bool first = true;
-    if (!json_latest(kProdFortiOS, buf, size, &o, &first) || !json_put(buf, size, &o, "],\"fsw_latest\":[")) {
+    w = snprintf(buf + o, size - o,
+                 "\"stale_months\":%u,\"interval\":%u,\"interval_min\":%u,\"interval_max\":%u,\"fips\":%s,"
+                 "\"fct_plat\":%u,\"up\":\"%s\",\"flc\":\"%s\","
+                 "\"checking\":%s,\"state\":%d,\"text\":\"%s\",\"last_check\":\"%s\",\"last_ok\":\"%s\","
+                 "\"err\":\"%s\",\"next_in\":%lld,\"ps_next_in\":%lld,\"known\":%u,\"items\":%d,\"seeded\":%s,\"feed\":\"%s\"",
+                 (unsigned)s_set.stale_months, (unsigned)s_set.interval_min, (unsigned)cfg::kFosIntervalMinMin,
+                 (unsigned)cfg::kFosIntervalMaxMin, s_set.fips ? "true" : "false", (unsigned)s_set.fct_plat,
+                 cfg::kUpgradeToolUrl, s_flc_url, s_checking ? "true" : "false", s_result.load(), res, last, ok, err,
+                 (long long)left, ps_left, (unsigned)s_known_n, s_feed_items, s_seeded[kProdFortiOS] ? "true" : "false",
+                 cfg::kFwFeedUrl);
+    if (w < 0 || o + static_cast<size_t>(w) >= size) {
         return false;
     }
-    first = true;
-    if (!json_latest(kProdFortiSwitch, buf, size, &o, &first) || !json_put(buf, size, &o, "],\"fct_latest\":[")) {
-        return false;
-    }
-    first = true;
-    for (int i = 0; i < kFctPlatCount; i++) {
-        if (!json_latest(kProdFctWindows + i, buf, size, &o, &first)) {
+    o += static_cast<size_t>(w);
+    // Актуальні релізи: FortiOS — "latest", решта — "<web>_latest" (FortiClient — усі платформи в одному масиві)
+    for (int p = 0; p < kProductCount; p++) {
+        char key[24];
+        snprintf(key, sizeof(key), ",\"%s%s\":[", p == kFortiOS ? "" : kProducts[p].web, p == kFortiOS ? "latest" : "_latest");
+        if (!json_put(buf, size, &o, key)) {
+            return false;
+        }
+        bool first = true;
+        for (int i = 0; i < kProducts[p].nplat; i++) {
+            if (!json_latest(kProducts[p].first + i, buf, size, &o, &first)) {
+                return false;
+            }
+        }
+        if (!json_put(buf, size, &o, "]")) {
             return false;
         }
     }
-    first = true;
-    if (!json_put(buf, size, &o, "],\"fac_latest\":[") || !json_latest(kProdFortiAuth, buf, size, &o, &first)) {
-        return false;
-    }
-    first = true;
-    if (!json_put(buf, size, &o, "],\"fmg_latest\":[") || !json_latest(kProdFortiMgr, buf, size, &o, &first)) {
-        return false;
-    }
-    first = true;
-    if (!json_put(buf, size, &o, "],\"nac_latest\":[") || !json_latest(kProdFortiNac, buf, size, &o, &first)) {
-        return false;
-    }
-    first = true;
-    if (!json_put(buf, size, &o, "],\"fwb_latest\":[") || !json_latest(kProdFortiWeb, buf, size, &o, &first)) {
-        return false;
-    }
-    first = true;
-    if (!json_put(buf, size, &o, "],\"faz_latest\":[") || !json_latest(kProdFortiAnalyzer, buf, size, &o, &first)) {
-        return false;
-    }
-    first = true;
-    if (!json_put(buf, size, &o, "],\"siem_latest\":[") || !json_latest(kProdFortiSiem, buf, size, &o, &first)) {
-        return false;
-    }
-    first = true;
-    if (!json_put(buf, size, &o, "],\"pam_latest\":[") || !json_latest(kProdFortiPam, buf, size, &o, &first)) {
-        return false;
-    }
-    first = true;
-    if (!json_put(buf, size, &o, "],\"soar_latest\":[") || !json_latest(kProdFortiSoar, buf, size, &o, &first)) {
-        return false;
-    }
-    w = snprintf(buf + o, size - o, "],\"pending\":[");
+    w = snprintf(buf + o, size - o, ",\"pending\":[");
     if (w < 0 || o + static_cast<size_t>(w) >= size) {
         return false;
     }
     o += static_cast<size_t>(w);
     for (size_t i = 0; i < s_pend_n; i++) {
         int prod = s_pend[i].prod < kProdCount ? s_pend[i].prod : static_cast<int>(kProdFortiOS);
-        w = snprintf(buf + o, size - o, "%s\"%s %s\"", i ? "," : "", kProd[prod].name, s_pend[i].ver);
+        w = snprintf(buf + o, size - o, "%s\"%s %s\"", i ? "," : "", kPlatforms[prod].name, s_pend[i].ver);
         if (w < 0 || o + static_cast<size_t>(w) >= size) {
             return false;
         }
@@ -3041,100 +2699,10 @@ void fortios_start()
     xTaskCreate(fortios_task, "fortios", cfg::kFosTaskStack, nullptr, cfg::kFosTaskPrio, &s_task);
 }
 
-bool fortios_branch_allowed(int maj, int min)
-{
-    FosSettings s;
-    fortios_get_settings(&s);
-    Branch br[cfg::kFosMaxBranches];
-    int n = parse_branches(s.branches, br, cfg::kFosMaxBranches);
-    return branch_allowed(br, n, maj, min);
-}
-
-bool fortios_fct_branch_allowed(int maj, int min)
-{
-    FosSettings s;
-    fortios_get_settings(&s);
-    Branch br[cfg::kFosMaxBranches];
-    int n = parse_branches(s.fct_branches, br, cfg::kFosMaxBranches);
-    return branch_allowed(br, n, maj, min);
-}
-
-bool fortios_fac_branch_allowed(int maj, int min)
-{
-    FosSettings s;
-    fortios_get_settings(&s);
-    Branch br[cfg::kFosMaxBranches];
-    int n = parse_branches(s.fac_branches, br, cfg::kFosMaxBranches);
-    return branch_allowed(br, n, maj, min);
-}
-
-bool fortios_fmg_branch_allowed(int maj, int min)
-{
-    FosSettings s;
-    fortios_get_settings(&s);
-    Branch br[cfg::kFosMaxBranches];
-    int n = parse_branches(s.fmg_branches, br, cfg::kFosMaxBranches);
-    return branch_allowed(br, n, maj, min);
-}
-
-bool fortios_nac_branch_allowed(int maj, int min)
-{
-    FosSettings s;
-    fortios_get_settings(&s);
-    Branch br[cfg::kFosMaxBranches];
-    int n = parse_branches(s.nac_branches, br, cfg::kFosMaxBranches);
-    return branch_allowed(br, n, maj, min);
-}
-
-bool fortios_fwb_branch_allowed(int maj, int min)
-{
-    FosSettings s;
-    fortios_get_settings(&s);
-    Branch br[cfg::kFosMaxBranches];
-    int n = parse_branches(s.fwb_branches, br, cfg::kFosMaxBranches);
-    return branch_allowed(br, n, maj, min);
-}
-
-bool fortios_faz_branch_allowed(int maj, int min)
-{
-    FosSettings s;
-    fortios_get_settings(&s);
-    Branch br[cfg::kFosMaxBranches];
-    int n = parse_branches(s.faz_branches, br, cfg::kFosMaxBranches);
-    return branch_allowed(br, n, maj, min);
-}
-
-bool fortios_siem_branch_allowed(int maj, int min)
-{
-    FosSettings s;
-    fortios_get_settings(&s);
-    Branch br[cfg::kFosMaxBranches];
-    int n = parse_branches(s.siem_branches, br, cfg::kFosMaxBranches);
-    return branch_allowed(br, n, maj, min);
-}
-
-bool fortios_pam_branch_allowed(int maj, int min)
-{
-    FosSettings s;
-    fortios_get_settings(&s);
-    Branch br[cfg::kFosMaxBranches];
-    int n = parse_branches(s.pam_branches, br, cfg::kFosMaxBranches);
-    return branch_allowed(br, n, maj, min);
-}
-
 uint8_t fortios_fct_platforms()
 {
     Guard g;
     return s_set.fct_plat & kFctPlatAll;   // і для вразливостей, тож не залежить від вмикача релізів
-}
-
-bool fortios_fsw_branch_allowed(int maj, int min)
-{
-    FosSettings s;
-    fortios_get_settings(&s);
-    Branch br[cfg::kFosMaxBranches];
-    int n = parse_branches(s.fsw_branches[0] ? s.fsw_branches : s.branches, br, cfg::kFosMaxBranches);
-    return branch_allowed(br, n, maj, min);
 }
 
 int64_t fortios_ps_next_sec()

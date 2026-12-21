@@ -32,27 +32,6 @@ static const char *TAG = "psirt";
 
 constexpr const char *kArticlePrefix = cfg::kPsirtArticleUrl;
 
-// Назви продуктів у CSAF і для повідомлень. FortiClient у CSAF — окремо для кожної платформи
-static const char *const kCsafName[kPsCount] = {"FortiOS", "FortiSwitch", "FortiClient", "FortiAuthenticator",
-                                                "FortiManager", "FortiNAC-F", "FortiWeb", "FortiAnalyzer",
-                                                "FortiSIEM", "FortiPAM", "FortiSOAR"};
-static const char *const kPsName[kPsCount] = {"FortiOS", "FortiSwitchOS", "FortiClient", "FortiAuthenticator",
-                                              "FortiManager", "FortiNAC-F", "FortiWeb", "FortiAnalyzer",
-                                              "FortiSIEM", "FortiPAM", "FortiSOAR"};
-static const char *const kRecentKey[kPsCount] = {"ps_recent", "ps_recent_sw", "ps_recent_fc", "ps_recent_fa",
-                                                 "ps_recent_fm", "ps_recent_nc",
-                                                 "ps_recent_wb", "ps_recent_az",
-                                                 "ps_recent_sm", "ps_recent_pm", "ps_recent_so"};
-static const char *const kRecentSeedKey[kPsCount] = {"ps_seed", "ps_sw_rseed", "ps_fc_rseed", "ps_fa_rseed",
-                                                     "ps_fm_rseed", "ps_nc_rseed",
-                                                     "ps_wb_rseed", "ps_az_rseed",
-                                                     "ps_sm_rseed", "ps_pm_rseed", "ps_so_rseed"};   // «останні» вже заповнено
-static const char *const kRecentJson[kPsCount] = {"recent", "recent_sw", "recent_fc", "recent_fa", "recent_fm",
-                                                  "recent_nc", "recent_wb",
-                                                  "recent_az", "recent_sm", "recent_pm", "recent_so"};
-static const char *const kFctCsaf[kFctPlatCount] = {"FortiClientWindows", "FortiClientMac", "FortiClientLinux",
-                                                    "FortiClientEMS"};
-static const char *const kFctPlatName[kFctPlatCount] = {"Windows", "macOS", "Linux", "EMS"};
 
 // Запис стрічки
 struct PsItem {
@@ -69,7 +48,7 @@ struct PsItem {
 
 // Розбір CSAF
 struct Advisory {
-    uint16_t mask;        // уражені продукти: bit kPsFortiOS / kPsFortiSwitch / kPsFortiClient / kPsFortiAuth
+    uint16_t mask;        // уражені продукти: bit kFortiOS / kFortiSwitch / kFortiClient / kFortiAuth
     uint8_t fc_plat;      // платформи FortiClient (біти kFctPlat…; 0 — невідомо)
     char cves[120];
     int cvss10;        // -1 — немає
@@ -78,7 +57,6 @@ struct Advisory {
     char affected[700];   // рядки "• …\n"
     char fixed[700];
     char summary[420];
-    bool branch_ok[kPsCount];   // проходить фільтр гілок продукту
 };
 
 // Останні оголошення продукту (NVS kRecentKey)
@@ -102,9 +80,9 @@ static PsirtSettings s_set;
 static uint32_t *s_known;
 static uint32_t s_known_n = 0;
 static bool s_seeded = false;
-static bool s_rseeded[kPsCount];   // «останні» продукту заповнено (для нового продукту — окремо від s_seeded)
-static Recent s_recent[kPsCount][cfg::kPsirtRecentMax];
-static size_t s_recent_n[kPsCount];
+static bool s_rseeded[kProductCount];   // «останні» продукту заповнено (для нового продукту — окремо від s_seeded)
+static Recent s_recent[kProductCount][cfg::kPsirtRecentMax];
+static size_t s_recent_n[kProductCount];
 static int64_t s_last_check_ts = 0;
 static int64_t s_last_ok_ts = 0;
 static char s_last_err[96];
@@ -112,7 +90,7 @@ static int s_feed_items = 0;
 static CsafFail s_fail[8];
 static std::atomic<bool> s_reset_req{false};
 static std::atomic<int> s_test_req{-1};   // продукт для тестового надсилання (-1 — немає)
-static int64_t s_list_ms[kPsCount];       // коли востаннє доповнювали «останні» зі списку FortiGuard (мс від запуску)
+static int64_t s_list_ms[kProductCount];       // коли востаннє доповнювали «останні» зі списку FortiGuard (мс від запуску)
 
 namespace {
 class Guard {
@@ -150,57 +128,27 @@ bool psirt_save_settings(const PsirtSettings &in, char *err, size_t err_size)
                  (unsigned)cfg::kFosIntervalMaxMin);
         return false;
     }
-    if (storage_set_u32("ps_on", in.enabled ? 1 : 0) != ESP_OK || storage_set_u32("ps_sw", in.fsw ? 1 : 0) != ESP_OK ||
-        storage_set_u32("ps_fc", in.fct ? 1 : 0) != ESP_OK || storage_set_u32("ps_fa", in.fac ? 1 : 0) != ESP_OK ||
-        storage_set_u32("ps_fm", in.fmg ? 1 : 0) != ESP_OK || storage_set_u32("ps_nc", in.nac ? 1 : 0) != ESP_OK ||
-        storage_set_u32("ps_wb", in.fwb ? 1 : 0) != ESP_OK ||
-        storage_set_u32("ps_az", in.faz ? 1 : 0) != ESP_OK || storage_set_u32("ps_sm", in.siem ? 1 : 0) != ESP_OK ||
-        storage_set_u32("ps_pm", in.pam ? 1 : 0) != ESP_OK || storage_set_u32("ps_so", in.soar ? 1 : 0) != ESP_OK ||
+    if (storage_set_u32("ps_notify", in.notify & kAllProducts) != ESP_OK ||
         storage_set_u32("ps_min", in.min_cvss10) != ESP_OK ||
         storage_set_u32("ps_int", in.interval_min) != ESP_OK) {
         snprintf(err, err_size, "Не вдалося зберегти");
         return false;
     }
+    char on[200] = "";
+    for (int p = 0; p < kProductCount; p++) {
+        if (in.notify & product_bit(p)) {
+            util_append(on, sizeof(on), "%s%s", on[0] ? ", " : "", kProducts[p].name);
+        }
+    }
     Guard g;
     s_set = in;
-    ESP_LOGI(TAG, "Налаштування: FortiOS %s, FortiSwitchOS %s, FortiClient %s, FortiAuthenticator %s, FortiManager %s, "
-             "FortiNAC-F %s, FortiWeb %s, FortiAnalyzer %s, FortiSIEM %s, FortiPAM %s, FortiSOAR %s, мінімальний CVSS %u.%u, "
-             "кожні %u хв",
-             in.enabled ? "так" : "ні", in.fsw ? "так" : "ні", in.fct ? "так" : "ні", in.fac ? "так" : "ні",
-             in.fmg ? "так" : "ні", in.nac ? "так" : "ні", in.fwb ? "так" : "ні",
-             in.faz ? "так" : "ні", in.siem ? "так" : "ні", in.pam ? "так" : "ні", in.soar ? "так" : "ні",
-             in.min_cvss10 / 10, in.min_cvss10 % 10,
-             (unsigned)in.interval_min);
+    s_set.notify &= kAllProducts;
+    ESP_LOGI(TAG, "Налаштування: мінімальний CVSS %u.%u, кожні %u хв; сповіщення: %s", in.min_cvss10 / 10,
+             in.min_cvss10 % 10, (unsigned)in.interval_min, on[0] ? on : "вимкнено");
     return true;
 }
 
-static bool prod_on(const PsirtSettings &set, int p)
-{
-    switch (p) {
-    case kPsFortiOS:
-        return set.enabled;
-    case kPsFortiSwitch:
-        return set.fsw;
-    case kPsFortiClient:
-        return set.fct;
-    case kPsFortiAuth:
-        return set.fac;
-    case kPsFortiMgr:
-        return set.fmg;
-    case kPsFortiNac:
-        return set.nac;
-    case kPsFortiWeb:
-        return set.fwb;
-    case kPsFortiAnalyzer:
-        return set.faz;
-    case kPsFortiSiem:
-        return set.siem;
-    case kPsFortiSoar:
-        return set.soar;
-    default:
-        return set.pam;
-    }
-}
+static bool prod_on(const PsirtSettings &set, int p) { return set.notify & product_bit(p); }
 
 static bool known_has(uint32_t h)
 {
@@ -228,14 +176,14 @@ static void save_state()
 {
     storage_set_blob("ps_known", s_known, s_known_n * sizeof(uint32_t));
     storage_set_u32("ps_seed", s_seeded ? 1 : 0);
-    for (int p = 1; p < kPsCount; p++) {   // FortiOS — ps_seed
-        storage_set_u32(kRecentSeedKey[p], s_rseeded[p] ? 1 : 0);
+    for (int p = 1; p < kProductCount; p++) {   // FortiOS — ps_seed
+        storage_set_u32(kProducts[p].nvs_recent_seed, s_rseeded[p] ? 1 : 0);
     }
-    for (int p = 0; p < kPsCount; p++) {
+    for (int p = 0; p < kProductCount; p++) {
         if (s_recent_n[p]) {
-            storage_set_blob(kRecentKey[p], s_recent[p], s_recent_n[p] * sizeof(Recent));
+            storage_set_blob(kProducts[p].nvs_recent, s_recent[p], s_recent_n[p] * sizeof(Recent));
         } else {
-            storage_erase(kRecentKey[p]);
+            storage_erase(kProducts[p].nvs_recent);
         }
     }
 }
@@ -281,7 +229,7 @@ static void recent_add(int p, const PsItem &it, const Advisory &a)
 
 static void recent_add_all(const PsItem &it, const Advisory &a)
 {
-    for (int p = 0; p < kPsCount; p++) {
+    for (int p = 0; p < kProductCount; p++) {
         if (a.mask & (1u << p)) {
             recent_add(p, it, a);
         }
@@ -462,82 +410,10 @@ static int fetch_feed(PsItem *items, size_t max, char *err, size_t err_size)
 // ---------------------------------------------------------------------------
 // Розбір CSAF
 // ---------------------------------------------------------------------------
-// Назва з CSAF починається з name окремим словом: "FortiOS", "FortiOS 7.2 …", "FortiOS/…", "FortiOS-6K7K …"
-static bool name_is(const char *s, const char *name)
-{
-    size_t l = strlen(name);
-    if (strncmp(s, name, l) != 0) {
-        return false;
-    }
-    char c = s[l];
-    return c == '\0' || c == ' ' || c == '/' || c == '-';
-}
 
-// Продукт за назвою з CSAF: FortiOS; "FortiSwitch …" — FortiSwitch; FortiClientWindows/Mac/Linux/EMS (і просто
-// "FortiClient") — FortiClient; "FortiOSx", "FortiSwitchManager", "FortiClientiOS" — ні. -1 — не відстежуємо.
-// plat — біти платформ FortiClient
-static int prod_of_name(const char *s, uint8_t *plat = nullptr)
-{
-    if (plat) {
-        *plat = 0;
-    }
-    if (name_is(s, "FortiOS")) {
-        return kPsFortiOS;
-    }
-    if (name_is(s, "FortiSwitch")) {
-        return kPsFortiSwitch;
-    }
-    if (name_is(s, "FortiAuthenticator")) {
-        return kPsFortiAuth;
-    }
-    // "FortiManager Cloud" — окремий продукт (хмарний сервіс), не FortiManager
-    if (name_is(s, "FortiManager") && strncmp(s + 12, " Cloud", 6) != 0) {
-        return kPsFortiMgr;
-    }
-    // "FortiNAC-F" (7.x); старий "FortiNAC" (9.x) не відстежуємо
-    if (name_is(s, "FortiNAC-F")) {
-        return kPsFortiNac;
-    }
-    // "FortiWeb" (не FortiWebManager; "FortiWeb Cloud" — хмарний сервіс, не відстежуємо)
-    if (name_is(s, "FortiWeb") && strncmp(s + 8, " Cloud", 6) != 0) {
-        return kPsFortiWeb;
-    }
-    // "FortiAnalyzer" (не "FortiAnalyzer Cloud" і не "FortiAnalyzer-BigData")
-    if (name_is(s, "FortiAnalyzer") && strncmp(s + 13, " Cloud", 6) != 0 && strncmp(s + 13, "-BigData", 8) != 0) {
-        return kPsFortiAnalyzer;
-    }
-    // "FortiSIEM" (не FortiSIEMWindowsAgent / "FortiSIEM Windows Agent" і не "FortiSIEM Cloud")
-    if (name_is(s, "FortiSIEM") && strncmp(s + 9, " Windows", 8) != 0 && strncmp(s + 9, " Cloud", 6) != 0) {
-        return kPsFortiSiem;
-    }
-    if (name_is(s, "FortiPAM") && strncmp(s + 8, " Cloud", 6) != 0) {
-        return kPsFortiPam;
-    }
-    // "FortiSOAR" / "FortiSOAR on-premise" (не хмарні "FortiSOAR Cloud" / "FortiSOAR PaaS" і не окремий продукт
-    // "FortiSOAR Agent Communication Bridge")
-    if (name_is(s, "FortiSOAR") && strncmp(s + 9, " Cloud", 6) != 0 && strncmp(s + 9, " PaaS", 5) != 0 &&
-        strncmp(s + 9, " Agent", 6) != 0) {
-        return kPsFortiSoar;
-    }
-    for (int i = 0; i < kFctPlatCount; i++) {
-        if (name_is(s, kFctCsaf[i])) {
-            if (plat) {
-                *plat = static_cast<uint8_t>(1u << i);
-            }
-            return kPsFortiClient;
-        }
-    }
-    if (name_is(s, "FortiClient")) {
-        if (plat) {
-            *plat = kFctPlatAll;
-        }
-        return kPsFortiClient;
-    }
-    return -1;
-}
 
 // Біти продуктів у дереві продуктів CSAF; plat — платформи FortiClient
-static_assert(kPsCount <= 16, "маски продуктів — uint16_t");
+static_assert(kProductCount <= 16, "маски продуктів — uint16_t");
 
 static uint16_t tree_mask(const cJSON *n, uint8_t *plat)
 {
@@ -551,7 +427,7 @@ static uint16_t tree_mask(const cJSON *n, uint8_t *plat)
         (!strcmp(cat->valuestring, "product") || !strcmp(cat->valuestring, "product_name") ||
          !strcmp(cat->valuestring, "product_family"))) {
         uint8_t pl = 0;
-        int p = prod_of_name(name->valuestring, &pl);
+        int p = product_of_csaf_name(name->valuestring, &pl);
         if (p >= 0) {
             m |= static_cast<uint16_t>(1u << p);
             *plat |= pl;
@@ -574,7 +450,7 @@ static bool vuln_relevant(const cJSON *v)
         const cJSON *pr;
         cJSON_ArrayForEach(pr, cJSON_GetObjectItem(s, "products"))
         {
-            if (cJSON_IsString(pr) && prod_of_name(pr->valuestring) >= 0) {
+            if (cJSON_IsString(pr) && product_of_csaf_name(pr->valuestring) >= 0) {
                 return true;
             }
         }
@@ -582,7 +458,7 @@ static bool vuln_relevant(const cJSON *v)
     const cJSON *ka;
     cJSON_ArrayForEach(ka, cJSON_GetObjectItem(cJSON_GetObjectItem(v, "product_status"), "known_affected"))
     {
-        if (cJSON_IsString(ka) && prod_of_name(ka->valuestring) >= 0) {
+        if (cJSON_IsString(ka) && product_of_csaf_name(ka->valuestring) >= 0) {
             return true;
         }
     }
@@ -657,22 +533,6 @@ static void fmt_affected(const char *src, char *out, size_t size)
     snprintf(out, size, "%s %s", name, p);
 }
 
-// Перша пара "X.Y" у рядку -> гілка; false — немає
-static bool first_branch(const char *s, int *maj, int *min)
-{
-    for (const char *p = s; *p; p++) {
-        if (isdigit(static_cast<unsigned char>(*p)) && (p == s || !isdigit(static_cast<unsigned char>(p[-1])))) {
-            int a = 0, b = 0, used = 0;
-            if (sscanf(p, "%d.%d%n", &a, &b, &used) == 2 && used > 0) {
-                *maj = a;
-                *min = b;
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 // false — це не CSAF (не JSON або немає product_tree / vulnerabilities): змінився формат
 static bool parse_csaf(const char *json, Advisory *a)
 {
@@ -688,8 +548,6 @@ static bool parse_csaf(const char *json, Advisory *a)
         return false;
     }
     a->mask = tree_mask(cJSON_GetObjectItem(root, "product_tree"), &a->fc_plat);
-    bool any_branch[kPsCount] = {};
-    bool branch_ok[kPsCount] = {};
     // Оголошення буває про десятки продуктів (OpenSSH…) з різними CVSS — беремо лише вразливості, що стосуються
     // FortiOS/FortiSwitch/FortiClient; якщо таких не позначено — усі
     bool any_relevant = false;
@@ -736,7 +594,7 @@ static bool parse_csaf(const char *json, Advisory *a)
         cJSON_ArrayForEach(ka, cJSON_GetObjectItem(ps, "known_affected"))
         {
             uint8_t pl = 0;
-            int p = cJSON_IsString(ka) ? prod_of_name(ka->valuestring, &pl) : -1;
+            int p = cJSON_IsString(ka) ? product_of_csaf_name(ka->valuestring, &pl) : -1;
             if (p < 0) {
                 continue;
             }
@@ -745,24 +603,6 @@ static bool parse_csaf(const char *json, Advisory *a)
             char line[96];
             fmt_affected(ka->valuestring, line, sizeof(line));
             add_line(a->affected, sizeof(a->affected), line);
-            int maj, min;
-            if (first_branch(ka->valuestring, &maj, &min)) {
-                any_branch[p] = true;
-                bool ok = p == kPsFortiOS       ? fortios_branch_allowed(maj, min)
-                          : p == kPsFortiSwitch ? fortios_fsw_branch_allowed(maj, min)
-                          : p == kPsFortiClient ? fortios_fct_branch_allowed(maj, min)
-                          : p == kPsFortiAuth   ? fortios_fac_branch_allowed(maj, min)
-                          : p == kPsFortiMgr    ? fortios_fmg_branch_allowed(maj, min)
-                          : p == kPsFortiNac    ? fortios_nac_branch_allowed(maj, min)
-                          : p == kPsFortiWeb    ? fortios_fwb_branch_allowed(maj, min)
-                          : p == kPsFortiAnalyzer ? fortios_faz_branch_allowed(maj, min)
-                          : p == kPsFortiSiem   ? fortios_siem_branch_allowed(maj, min)
-                          : p == kPsFortiPam    ? fortios_pam_branch_allowed(maj, min)
-                                                : true;   // FortiSOAR — усі гілки
-                if (ok) {
-                    branch_ok[p] = true;
-                }
-            }
         }
         const cJSON *rm;
         cJSON_ArrayForEach(rm, cJSON_GetObjectItem(v, "remediations"))
@@ -782,7 +622,7 @@ static bool parse_csaf(const char *json, Advisory *a)
                 }
                 memcpy(line, p, l);
                 line[l] = '\0';
-                if (prod_of_name(line) >= 0) {
+                if (product_of_csaf_name(line) >= 0) {
                     add_line(a->fixed, sizeof(a->fixed), line);
                 }
                 p += e ? l + 1 : l;
@@ -803,10 +643,6 @@ static bool parse_csaf(const char *json, Advisory *a)
             }
         }
     }
-    // Немає жодної гілки у версіях — фільтр не застосовуємо
-    for (int p = 0; p < kPsCount; p++) {
-        a->branch_ok[p] = !any_branch[p] || branch_ok[p];
-    }
     cJSON_Delete(root);
     return true;
 }
@@ -819,9 +655,6 @@ static int analyze(const PsItem &it, Advisory *a)
 {
     memset(a, 0, sizeof(*a));
     a->cvss10 = -1;
-    for (bool &b : a->branch_ok) {
-        b = true;
-    }
     health_task_beat(kTaskFortios);   // кожне оголошення — окреме завантаження; перший запуск переглядає десятки
     if (it.csaf[0]) {
         s_csaf_ms = esp_timer_get_time() / 1000;
@@ -843,9 +676,6 @@ static int analyze(const PsItem &it, Advisory *a)
             health_report(kSrcCsaf, false, he, true);
             memset(a, 0, sizeof(*a));
             a->cvss10 = -1;
-            for (bool &b : a->branch_ok) {
-                b = true;
-            }
             snprintf(err, sizeof(err), "вміст не схожий на CSAF");
         }
         if (json) {
@@ -864,10 +694,10 @@ static int analyze(const PsItem &it, Advisory *a)
         }
         ESP_LOGW(TAG, "%s: CSAF не завантажено: %s", it.id, err);
     }
-    for (int p = 0; p < kPsCount; p++) {
+    for (int p = 0; p < kProductCount; p++) {
         // FortiClient: будь-яке "FortiClient…" (FortiClientEMS тощо) — платформа невідома
-        bool hit = p == kPsFortiClient ? (strstr(it.title, kCsafName[p]) || strstr(it.desc, kCsafName[p]))
-                                       : (text_mentions(it.title, kCsafName[p]) || text_mentions(it.desc, kCsafName[p]));
+        bool hit = p == kFortiClient ? (strstr(it.title, kProducts[p].csaf) || strstr(it.desc, kProducts[p].csaf))
+                                       : (text_mentions(it.title, kProducts[p].csaf) || text_mentions(it.desc, kProducts[p].csaf));
         if (hit) {
             a->mask |= static_cast<uint16_t>(1u << p);
         }
@@ -907,14 +737,14 @@ static void build_text(const PsItem &it, const Advisory &a, bool test, char *buf
     char date[24];
     util_fmt_datetime(it.ts, date, sizeof(date));
     char prods[96] = "";
-    for (int p = 0; p < kPsCount; p++) {
+    for (int p = 0; p < kProductCount; p++) {
         if (a.mask & (1u << p)) {
-            util_append(prods, sizeof(prods), "%s%s", prods[0] ? ", " : "", kPsName[p]);
-            if (p == kPsFortiClient && a.fc_plat && a.fc_plat != kFctPlatAll) {
+            util_append(prods, sizeof(prods), "%s%s", prods[0] ? ", " : "", kProducts[p].name);
+            if (p == kFortiClient && a.fc_plat && a.fc_plat != kFctPlatAll) {
                 char pl[48] = "";
                 for (int i = 0; i < kFctPlatCount; i++) {
                     if (a.fc_plat & (1u << i)) {
-                        util_append(pl, sizeof(pl), "%s%s", pl[0] ? ", " : "", kFctPlatName[i]);
+                        util_append(pl, sizeof(pl), "%s%s", pl[0] ? ", " : "", kPlatforms[kProdFctWindows + (i)].plat);
                     }
                 }
                 util_append(prods, sizeof(prods), " (%s)", pl);
@@ -1152,20 +982,6 @@ static void list_health(const char *what, int st, const char *err, const ListSca
     }
 }
 
-// Назви продуктів у списку fortiguard.fortinet.com/psirt?product=… (FortiClient — за платформами)
-static const char *const kListName[kPsCount][4] = {
-    {"FortiOS", nullptr, nullptr, nullptr},
-    {"FortiSwitch", nullptr, nullptr, nullptr},
-    {"FortiClientWindows", "FortiClientMac", "FortiClientLinux", "FortiClientEMS"},
-    {"FortiAuthenticator", nullptr, nullptr, nullptr},
-    {"FortiManager", nullptr, nullptr, nullptr},
-    {"FortiNAC-F", nullptr, nullptr, nullptr},
-    {"FortiWeb", nullptr, nullptr, nullptr},
-    {"FortiAnalyzer", nullptr, nullptr, nullptr},
-    {"FortiSIEM", nullptr, nullptr, nullptr},
-    {"FortiPAM", nullptr, nullptr, nullptr},
-    {"FortiSOAR%20on-premise", nullptr, nullptr, nullptr},   // на FortiGuard — «FortiSOAR on-premise» (і окремо PaaS)
-};
 
 // Доповнити «останні» продуктів, де їх менше kPsirtRecentMax (не частіше kPsirtListEveryMs)
 static void fill_recent_from_list()
@@ -1173,7 +989,7 @@ static void fill_recent_from_list()
     int64_t now = esp_timer_get_time() / 1000;
     ListScan *s = nullptr;
     bool changed = false;
-    for (int p = 0; p < kPsCount; p++) {
+    for (int p = 0; p < kProductCount; p++) {
         {
             Guard g;
             if (s_recent_n[p] >= cfg::kPsirtRecentMax) {
@@ -1191,20 +1007,20 @@ static void fill_recent_from_list()
             }
         }
         int added = 0;
-        for (int k = 0; k < 4 && kListName[p][k]; k++) {
+        for (int k = 0; k < 4 && kProducts[p].fgd[k]; k++) {
             memset(s, 0, sizeof(*s));
             s->out = s->own;
             s->max = static_cast<int>(cfg::kPsirtRecentMax);
             char url[128];
             char err[96] = "";
-            snprintf(url, sizeof(url), "%s%s", cfg::kPsirtListUrl, kListName[p][k]);
+            snprintf(url, sizeof(url), "%s%s", cfg::kPsirtListUrl, kProducts[p].fgd[k]);
             int st = https_get(url, list_chunk, s, err, sizeof(err));
             if (st == 200 && s->len && s->n < s->max) {
                 list_row(s, s->buf);   // останній рядок сторінки
             }
-            list_health(kListName[p][k], st, err, s);
+            list_health(kProducts[p].fgd[k], st, err, s);
             if (st != 200 && !s->n) {
-                ESP_LOGW(TAG, "Список PSIRT %s: HTTP %d %s", kListName[p][k], st, err);
+                ESP_LOGW(TAG, "Список PSIRT %s: HTTP %d %s", kProducts[p].fgd[k], st, err);
                 s_list_ms[p] = 0;   // повторити під час наступної перевірки
                 continue;
             }
@@ -1238,7 +1054,7 @@ static void fill_recent_from_list()
                 changed = true;
             }
         }
-        ESP_LOGI(TAG, "Останні оголошення %s зі списку FortiGuard: додано %d", kPsName[p], added);
+        ESP_LOGI(TAG, "Останні оголошення %s зі списку FortiGuard: додано %d", kProducts[p].name, added);
     }
     free(s);
     if (changed) {
@@ -1321,23 +1137,22 @@ int psirt_run(char *summary, size_t size)
         Guard g;
         s_known_n = 0;
         s_seeded = false;
-        for (int p = 0; p < kPsCount; p++) {
+        for (int p = 0; p < kProductCount; p++) {
             s_recent_n[p] = 0;
             s_rseeded[p] = false;
             s_list_ms[p] = 0;
-            storage_erase(kRecentKey[p]);
+            storage_erase(kProducts[p].nvs_recent);
         }
         storage_erase("ps_known");
-        for (int p = 0; p < kPsCount; p++) {
-            storage_set_u32(kRecentSeedKey[p], 0);
+        for (int p = 0; p < kProductCount; p++) {
+            storage_set_u32(kProducts[p].nvs_recent_seed, 0);
         }
 
         ESP_LOGW(TAG, "Історію вразливостей скинуто");
     }
     PsirtSettings set;
     psirt_get_settings(&set);
-    if (!set.enabled && !set.fsw && !set.fct && !set.fac && !set.fmg && !set.nac && !set.fwb && !set.faz && !set.siem && !set.pam &&
-        !set.soar) {
+    if (!(set.notify & kAllProducts)) {
         return 0;
     }
     char err[96] = "";
@@ -1388,17 +1203,17 @@ int psirt_run(char *summary, size_t size)
     uint16_t need = 0;
     {
         Guard g;
-        for (int p = 0; p < kPsCount; p++) {
+        for (int p = 0; p < kProductCount; p++) {
             if (!s_rseeded[p] || !s_seeded) {
                 need |= static_cast<uint16_t>(1u << p);
             }
         }
     }
     if (need) {
-        int found[kPsCount] = {};
+        int found[kProductCount] = {};
         for (int i = 0; i < n && i < static_cast<int>(cfg::kPsirtSeedScan); i++) {
             bool full = true;
-            for (int p = 0; p < kPsCount; p++) {
+            for (int p = 0; p < kProductCount; p++) {
                 full = full && (!(need & (1u << p)) || found[p] >= static_cast<int>(cfg::kPsirtRecentMax));
             }
             if (full) {
@@ -1408,7 +1223,7 @@ int psirt_run(char *summary, size_t size)
                 continue;
             }
             Guard g;
-            for (int p = 0; p < kPsCount; p++) {
+            for (int p = 0; p < kProductCount; p++) {
                 if ((need & (1u << p)) && (adv->mask & (1u << p))) {
                     recent_add(p, items[i], *adv);
                     found[p]++;
@@ -1416,10 +1231,10 @@ int psirt_run(char *summary, size_t size)
             }
         }
         Guard g;
-        for (int p = 0; p < kPsCount; p++) {
+        for (int p = 0; p < kProductCount; p++) {
             if (need & (1u << p)) {
                 s_rseeded[p] = true;
-                ESP_LOGI(TAG, "Останні оголошення %s: %d", kPsName[p], found[p]);
+                ESP_LOGI(TAG, "Останні оголошення %s: %d", kProducts[p].name, found[p]);
             }
         }
         save_state();
@@ -1469,19 +1284,10 @@ int psirt_run(char *summary, size_t size)
         int cvss = adv->cvss10 >= 0 ? adv->cvss10 : it.cvss10;
         bool cvss_ok = set.min_cvss10 == 0 || cvss < 0 || cvss >= set.min_cvss10;
         uint8_t fc_plat = adv->fc_plat ? adv->fc_plat : kFctPlatAll;
-        bool wanted = cvss_ok && (((adv->mask & (1u << kPsFortiOS)) && set.enabled && adv->branch_ok[kPsFortiOS]) ||
-                                  ((adv->mask & (1u << kPsFortiSwitch)) && set.fsw && adv->branch_ok[kPsFortiSwitch]) ||
-                                  ((adv->mask & (1u << kPsFortiClient)) && set.fct && adv->branch_ok[kPsFortiClient] &&
-                                   (fc_plat & fortios_fct_platforms())) ||
-                                  ((adv->mask & (1u << kPsFortiAuth)) && set.fac && adv->branch_ok[kPsFortiAuth]) ||
-                                  ((adv->mask & (1u << kPsFortiMgr)) && set.fmg && adv->branch_ok[kPsFortiMgr]) ||
-                                  ((adv->mask & (1u << kPsFortiNac)) && set.nac && adv->branch_ok[kPsFortiNac]) ||
-                                  ((adv->mask & (1u << kPsFortiWeb)) && set.fwb && adv->branch_ok[kPsFortiWeb]) ||
-                                  ((adv->mask & (1u << kPsFortiAnalyzer)) && set.faz &&
-                                   adv->branch_ok[kPsFortiAnalyzer]) ||
-                                  ((adv->mask & (1u << kPsFortiSiem)) && set.siem && adv->branch_ok[kPsFortiSiem]) ||
-                                  ((adv->mask & (1u << kPsFortiPam)) && set.pam && adv->branch_ok[kPsFortiPam]) ||
-                                  ((adv->mask & (1u << kPsFortiSoar)) && set.soar && adv->branch_ok[kPsFortiSoar]));
+        // Продукт з платформами (FortiClient) — лише якщо зачеплено вибрану платформу
+        const uint16_t hit = adv->mask & set.notify &
+                             ((fc_plat & fortios_fct_platforms()) ? kAllProducts : ~product_bit(kFortiClient));
+        bool wanted = cvss_ok && hit;
         ESP_LOGI(TAG, "Нове оголошення %s «%s»: %s", it.id, it.title,
                  !adv->mask ? "не відстежуваний продукт" : (wanted ? "сповіщення" : "не за фільтром"));
         {
@@ -1539,7 +1345,7 @@ void psirt_reset_history() { s_reset_req = true; }
 
 bool psirt_request_test(int prod)
 {
-    if (prod < 0 || prod >= kPsCount) {
+    if (prod < 0 || prod >= kProductCount) {
         return false;
     }
     {
@@ -1556,7 +1362,7 @@ bool psirt_request_test(int prod)
 void psirt_poll_test()
 {
     int prod = s_test_req.exchange(-1);
-    if (prod < 0 || prod >= kPsCount) {
+    if (prod < 0 || prod >= kProductCount) {
         return;
     }
     Recent r;
@@ -1567,7 +1373,7 @@ void psirt_poll_test()
         }
         r = s_recent[prod][0];
     }
-    ESP_LOGI(TAG, "Тестове надсилання %s: %s", kPsName[prod], r.id);
+    ESP_LOGI(TAG, "Тестове надсилання %s: %s", kProducts[prod].name, r.id);
     PsItem *items = static_cast<PsItem *>(ps_alloc(cfg::kPsirtMaxItems * sizeof(PsItem)));
     Advisory *adv = static_cast<Advisory *>(ps_alloc(sizeof(Advisory)));
     char *text = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
@@ -1641,17 +1447,17 @@ void psirt_poll_test()
 // ---------------------------------------------------------------------------
 void psirt_recent_text(int prod, char *buf, size_t size)
 {
-    if (prod < 0 || prod >= kPsCount) {
-        prod = kPsFortiOS;
+    if (prod < 0 || prod >= kProductCount) {
+        prod = kFortiOS;
     }
     Guard g;
-    snprintf(buf, size, "🛡 <b>Останні вразливості %s (FortiGuard PSIRT)</b>\n\n", kPsName[prod]);
+    snprintf(buf, size, "🛡 <b>Останні вразливості %s (FortiGuard PSIRT)</b>\n\n", kProducts[prod].name);
     if (!prod_on(s_set, prod)) {
-        util_append(buf, size, "Сповіщення про вразливості %s вимкнено у веб-інтерфейсі.\n\n", kPsName[prod]);
+        util_append(buf, size, "Сповіщення про вразливості %s вимкнено у веб-інтерфейсі.\n\n", kProducts[prod].name);
     }
     if (!s_recent_n[prod]) {
         if (s_rseeded[prod] && s_seeded) {
-            util_append(buf, size, "Оголошень про %s серед останніх немає.", kPsName[prod]);
+            util_append(buf, size, "Оголошень про %s серед останніх немає.", kProducts[prod].name);
         } else {
             util_append(buf, size, "Стрічку PSIRT ще не завантажено.");
         }
@@ -1683,21 +1489,24 @@ bool psirt_json(char *buf, size_t size)
     util_fmt_datetime(s_last_check_ts, last, sizeof(last));
     util_fmt_datetime(s_last_ok_ts, ok, sizeof(ok));
     util_json_escape(err, sizeof(err), s_last_err);
-    int w = snprintf(buf, size,
-                     "{\"enabled\":%s,\"fsw\":%s,\"fct\":%s,\"fac\":%s,\"fmg\":%s,\"nac\":%s,\"fwb\":%s,\"faz\":%s,\"siem\":%s,\"pam\":%s,\"soar\":%s,\"interval\":%u,\"min_cvss\":%u,\"last_check\":\"%s\",\"last_ok\":\"%s\","
+    // Вмикачі продуктів — під тими ж іменами, що й поля форми ("enabled" для FortiOS, далі fsw, fct, …)
+    int w = snprintf(buf, size, "{");
+    for (int p = 0; p < kProductCount && w > 0 && static_cast<size_t>(w) < size; p++) {
+        w += snprintf(buf + w, size - w, "\"%s\":%s,", kProducts[p].web_ps, prod_on(s_set, p) ? "true" : "false");
+    }
+    if (w < 0 || static_cast<size_t>(w) >= size) {
+        return false;
+    }
+    w += snprintf(buf + w, size - w, "\"interval\":%u,\"min_cvss\":%u,\"last_check\":\"%s\",\"last_ok\":\"%s\","
                      "\"err\":\"%s\",\"known\":%u,\"items\":%d,\"seeded\":%s,\"feed\":\"%s\"",
-                     s_set.enabled ? "true" : "false", s_set.fsw ? "true" : "false", s_set.fct ? "true" : "false",
-                     s_set.fac ? "true" : "false", s_set.fmg ? "true" : "false",
-                     s_set.nac ? "true" : "false", s_set.fwb ? "true" : "false",
-                     s_set.faz ? "true" : "false", s_set.siem ? "true" : "false", s_set.pam ? "true" : "false",
-                     s_set.soar ? "true" : "false", (unsigned)s_set.interval_min, (unsigned)s_set.min_cvss10, last, ok, err, (unsigned)s_known_n, s_feed_items, s_seeded ? "true" : "false",
+                     (unsigned)s_set.interval_min, (unsigned)s_set.min_cvss10, last, ok, err, (unsigned)s_known_n, s_feed_items, s_seeded ? "true" : "false",
                      cfg::kPsirtFeedUrl);
     if (w < 0 || static_cast<size_t>(w) >= size) {
         return false;
     }
     size_t o = static_cast<size_t>(w);
-    for (int p = 0; p < kPsCount; p++) {
-        w = snprintf(buf + o, size - o, "%s,\"%s\":[", p ? "]" : "", kRecentJson[p]);
+    for (int p = 0; p < kProductCount; p++) {
+        w = snprintf(buf + o, size - o, "%s,\"%s\":[", p ? "]" : "", kProducts[p].recent_json);
         if (w < 0 || o + static_cast<size_t>(w) >= size) {
             return false;
         }
@@ -1736,17 +1545,7 @@ void psirt_init()
     s_known = static_cast<uint32_t *>(ps_alloc(cfg::kPsirtKnownMax * sizeof(uint32_t)));
     configASSERT(s_known);
     uint32_t v = 0;
-    s_set.enabled = storage_get_u32("ps_on", &v) != ESP_OK || v;   // за замовчуванням увімкнено
-    s_set.fsw = storage_get_u32("ps_sw", &v) != ESP_OK || v;
-    s_set.fct = storage_get_u32("ps_fc", &v) != ESP_OK || v;
-    s_set.fac = storage_get_u32("ps_fa", &v) != ESP_OK || v;
-    s_set.fmg = storage_get_u32("ps_fm", &v) != ESP_OK || v;
-    s_set.nac = storage_get_u32("ps_nc", &v) != ESP_OK || v;
-    s_set.fwb = storage_get_u32("ps_wb", &v) != ESP_OK || v;
-    s_set.faz = storage_get_u32("ps_az", &v) != ESP_OK || v;
-    s_set.siem = storage_get_u32("ps_sm", &v) != ESP_OK || v;
-    s_set.pam = storage_get_u32("ps_pm", &v) != ESP_OK || v;
-    s_set.soar = storage_get_u32("ps_so", &v) != ESP_OK || v;
+    s_set.notify = products_load_notify("ps_notify", true);
     s_set.min_cvss10 = (storage_get_u32("ps_min", &v) == ESP_OK && v <= 100) ? static_cast<uint8_t>(v) : 0;
     s_set.interval_min = (storage_get_u32("ps_int", &v) == ESP_OK && v >= cfg::kFosIntervalMinMin &&
                           v <= cfg::kFosIntervalMaxMin)
@@ -1762,26 +1561,21 @@ void psirt_init()
     if (!s_known_n) {
         s_seeded = false;
     }
-    for (int p = 0; p < kPsCount; p++) {
-        s_rseeded[p] = s_seeded && storage_get_u32(kRecentSeedKey[p], &v) == ESP_OK && v;
+    for (int p = 0; p < kProductCount; p++) {
+        s_rseeded[p] = s_seeded && storage_get_u32(kProducts[p].nvs_recent_seed, &v) == ESP_OK && v;
         len = sizeof(s_recent[p]);
-        if (storage_get_blob(kRecentKey[p], s_recent[p], &len) == ESP_OK && len % sizeof(Recent) == 0) {
+        if (storage_get_blob(kProducts[p].nvs_recent, s_recent[p], &len) == ESP_OK && len % sizeof(Recent) == 0) {
             s_recent_n[p] = len / sizeof(Recent);
         }
         for (size_t i = 0; i < s_recent_n[p]; i++) {
             const Recent &r = s_recent[p][i];
             char d[16];
             util_fmt_date(r.ts, d, sizeof(d));
-            ESP_LOGI(TAG, "Останні %s: %s %s CVSS %d рівень %u %s «%.60s»", kPsName[p], r.id, d, r.cvss10, r.sev, r.cve,
+            ESP_LOGI(TAG, "Останні %s: %s %s CVSS %d рівень %u %s «%.60s»", kProducts[p].name, r.id, d, r.cvss10, r.sev, r.cve,
                      r.title);
         }
     }
-    ESP_LOGI(TAG, "Вразливості: FortiOS %s, FortiSwitchOS %s, FortiClient %s, FortiAuthenticator %s, FortiManager %s, "
-             "FortiNAC-F %s, FortiWeb %s, FortiAnalyzer %s, FortiSIEM %s, FortiPAM %s, FortiSOAR %s, відомих оголошень %u",
-             s_set.enabled ? "так" : "ні", s_set.fsw ? "так" : "ні", s_set.fct ? "так" : "ні", s_set.fac ? "так" : "ні",
-             s_set.fmg ? "так" : "ні", s_set.nac ? "так" : "ні", s_set.fwb ? "так" : "ні",
-             s_set.faz ? "так" : "ні", s_set.siem ? "так" : "ні", s_set.pam ? "так" : "ні",
-             s_set.soar ? "так" : "ні", (unsigned)s_known_n);
+    ESP_LOGI(TAG, "Вразливості: маска продуктів 0x%03x, відомих оголошень %u", s_set.notify, (unsigned)s_known_n);
 }
 
 // ===========================================================================
@@ -1803,17 +1597,12 @@ static bool s_rep_sched = false;
 // FwProduct для рекомендації версії (FortiClient — перша вибрана платформа)
 static int rep_fw_prod(int p, uint8_t plat)
 {
-    static const uint8_t kMap[kPsCount] = {kProdFortiOS,   kProdFortiSwitch, kProdFctWindows,    kProdFortiAuth,
-                                           kProdFortiMgr,  kProdFortiNac,    kProdFortiWeb,      kProdFortiAnalyzer,
-                                           kProdFortiSiem, kProdFortiPam,    kProdFortiSoar};
-    if (p == kPsFortiClient) {
-        for (int i = 0; i < kFctPlatCount; i++) {
-            if (plat & (1u << i)) {
-                return kProdFctWindows + i;
-            }
+    for (int i = 0; kProducts[p].nplat > 1 && i < kProducts[p].nplat; i++) {
+        if (plat & (1u << i)) {
+            return kProducts[p].first + i;
         }
     }
-    return kMap[p];
+    return kProducts[p].first;
 }
 
 // "7.4.8, 7.2.11" -> версії; повертає кількість (0 — порожньо), -1 — помилка формату
@@ -1866,8 +1655,8 @@ static int rep_collect(int p, uint8_t plat, const char *ver, ListScan *s, Recent
     int n = 0;
     bool any_ok = false;
     *partial = false;
-    for (int k = 0; k < 4 && kListName[p][k]; k++) {
-        if (p == kPsFortiClient && !(plat & (1u << k))) {
+    for (int k = 0; k < 4 && kProducts[p].fgd[k]; k++) {
+        if (p == kFortiClient && !(plat & (1u << k))) {
             continue;
         }
         for (int page = 1; page <= cfg::kRepMaxPages && n < max; page++) {
@@ -1876,7 +1665,7 @@ static int rep_collect(int p, uint8_t plat, const char *ver, ListScan *s, Recent
             s->max = max - n;
             char url[192];
             char err[96] = "";
-            snprintf(url, sizeof(url), "%s%s&version=%s&page=%d", cfg::kPsirtListUrl, kListName[p][k], ver, page);
+            snprintf(url, sizeof(url), "%s%s&version=%s&page=%d", cfg::kPsirtListUrl, kProducts[p].fgd[k], ver, page);
             // fortiguard.fortinet.com відповідає 429 на часті запити — пауза між сторінками і повтор
             int st = -1;
             for (int attempt = 0; attempt < 3; attempt++) {
@@ -1891,8 +1680,8 @@ static int rep_collect(int p, uint8_t plat, const char *ver, ListScan *s, Recent
             }
             health_task_beat(kTaskReport);
             if (st != 200) {
-                ESP_LOGW(TAG, "Звіт: %s %s, сторінка %d: HTTP %d %s", kListName[p][k], ver, page, st, err);
-                list_health(kListName[p][k], st, err, s);
+                ESP_LOGW(TAG, "Звіт: %s %s, сторінка %d: HTTP %d %s", kProducts[p].fgd[k], ver, page, st, err);
+                list_health(kProducts[p].fgd[k], st, err, s);
                 *partial = true;
                 break;
             }
@@ -1901,7 +1690,7 @@ static int rep_collect(int p, uint8_t plat, const char *ver, ListScan *s, Recent
                 list_row(s, s->buf);   // останній рядок сторінки
             }
             if (page == 1) {   // далі порожня сторінка — просто кінець списку
-                list_health(kListName[p][k], st, err, s);
+                list_health(kProducts[p].fgd[k], st, err, s);
             }
             // Прибрати повтори (той самий FG-IR на іншій платформі чи сторінці)
             int added = 0;
@@ -1936,7 +1725,7 @@ struct RepCache {
     int64_t at_ms;
     Recent *items;   // PSRAM, n записів
 };
-static RepCache s_rcache[kPsCount * cfg::kRepMaxVersions];
+static RepCache s_rcache[kProductCount * cfg::kRepMaxVersions];
 
 static int rep_collect_cached(int p, uint8_t plat, const char *ver, ListScan *s, Recent *all, int max, bool *partial)
 {
@@ -1946,7 +1735,7 @@ static int rep_collect_cached(int p, uint8_t plat, const char *ver, ListScan *s,
             const int n = c.n < max ? c.n : max;
             memcpy(all, c.items, n * sizeof(Recent));
             *partial = false;
-            ESP_LOGI(TAG, "Звіт: %s %s — з кешу (%d)", kPsName[p], ver, n);
+            ESP_LOGI(TAG, "Звіт: %s %s — з кешу (%d)", kProducts[p].name, ver, n);
             return n;
         }
     }
@@ -2013,7 +1802,7 @@ static bool rep_build(bool minor, bool sched)
     fortios_get_settings(&fs);
     const uint8_t plat = (fs.fct_plat & kFctPlatAll) ? (fs.fct_plat & kFctPlatAll) : kFctPlatAll;
     bool any_ver = false;
-    for (int p = 0; p < kPsCount; p++) {
+    for (int p = 0; p < kProductCount; p++) {
         any_ver = any_ver || rs.ver[p][0];
     }
     if (!any_ver) {
@@ -2044,7 +1833,7 @@ static bool rep_build(bool minor, bool sched)
         util_append(msg, cfg::kTgMsgSize, "<i>Оголошення FortiGuard PSIRT, що зачіпають версії вашого обладнання</i>\n");
     }
     bool ok_any = false;
-    for (int p = 0; p < kPsCount; p++) {
+    for (int p = 0; p < kProductCount; p++) {
         char vers[cfg::kRepMaxVersions][16];
         int nv = rep_split(rs.ver[p], vers, cfg::kRepMaxVersions);
         for (int v = 0; v < nv; v++) {
@@ -2053,7 +1842,7 @@ static bool rep_build(bool minor, bool sched)
             char vesc[24];
             util_copy(vesc, sizeof(vesc), vers[v]);
             if (n < 0) {
-                snprintf(blk, cfg::kTgMsgSize, "\n<b>%s %s</b>\n❌ Не вдалося отримати дані з fortiguard.fortinet.com\n", kPsName[p], vesc);
+                snprintf(blk, cfg::kTgMsgSize, "\n<b>%s %s</b>\n❌ Не вдалося отримати дані з fortiguard.fortinet.com\n", kProducts[p].name, vesc);
                 rep_add(msg, blk);
                 continue;
             }
@@ -2062,7 +1851,7 @@ static bool rep_build(bool minor, bool sched)
             for (int i = 0; i < n; i++) {
                 cnt[all[i].sev <= 4 ? all[i].sev : 0]++;
             }
-            snprintf(blk, cfg::kTgMsgSize, "\n<b>%s %s</b> — вразливостей: %d (🔴 %d · 🟠 %d · 🟡 %d · 🟢 %d)\n", kPsName[p], vesc, n,
+            snprintf(blk, cfg::kTgMsgSize, "\n<b>%s %s</b>\nвразливостей: %d (🔴 %d · 🟠 %d · 🟡 %d · 🟢 %d)\n", kProducts[p].name, vesc, n,
                      cnt[4], cnt[3], cnt[2], cnt[1]);
             if (partial) {
                 util_append(blk, cfg::kTgMsgSize, "⚠️ <i>Частину даних отримати не вдалося — перелік може бути неповним</i>\n");
@@ -2089,7 +1878,7 @@ static bool rep_build(bool minor, bool sched)
             }
             if (hidden) {
                 util_append(blk, cfg::kTgMsgSize, "… і ще %d — <a href=\"%s%s&amp;version=%s\">повний список</a>\n", hidden,
-                            cfg::kPsirtListUrl, kListName[p][0], vesc);
+                            cfg::kPsirtListUrl, kProducts[p].fgd[0], vesc);
             }
             if (!minor && !shown && !hidden) {
                 util_append(blk, cfg::kTgMsgSize, "✅ Critical та High відсутні\n");
@@ -2104,7 +1893,7 @@ static bool rep_build(bool minor, bool sched)
                 if (fortios_branch_newest(rep_fw_prod(p, plat), maj, mn, nv2, sizeof(nv2), note, sizeof(note))) {
                     if (ver_cmp3(nv2, vers[v]) > 0) {
                         util_append(blk, cfg::kTgMsgSize, "⬆️ Рекомендовано оновитися до <b>%s %s</b> (найновіша в гілці %d.%d)\n",
-                                    kPsName[p], nv2, maj, mn);
+                                    kProducts[p].name, nv2, maj, mn);
                     } else {
                         util_append(blk, cfg::kTgMsgSize, "✅ Це найновіша версія гілки %d.%d\n", maj, mn);
                     }
@@ -2222,11 +2011,41 @@ static char s_sev_chat[cfg::kChatIdMaxLen + 1];
 static int s_sev_prod = 0;
 static int s_sev_lvl = 4;
 
+// Веб: результат «Останні 5 <рівень>» для кожного продукту й рівня (PSRAM, kProductCount × 4) — замість Telegram
+struct SevCache {
+    int64_t ms;        // коли отримано (esp_timer, мс; 0 — ще ні)
+    int16_t n;
+    bool ok;           // хоча б один запит до FortiGuard вдався
+    bool partial;      // частину платформ отримати не вдалося
+    char err[64];
+    Recent r[cfg::kSevListMax];
+};
+static SevCache *s_sev_cache = nullptr;
+static bool s_sev_web = false;   // поточний запит — з веб-інтерфейсу (результат у кеш, не в Telegram)
+
+static void sev_store(int p, int lvl, const Recent *all, int n, bool ok, bool partial, const char *err)
+{
+    if (!s_sev_cache) {
+        return;
+    }
+    Guard g;
+    SevCache &c = s_sev_cache[p * 4 + (lvl - 1)];
+    c.n = static_cast<int16_t>(n);
+    c.ok = ok;
+    c.partial = partial;
+    util_copy(c.err, sizeof(c.err), err && err[0] ? err : (ok ? "" : "немає відповіді"));
+    if (n > 0 && all) {
+        memcpy(c.r, all, n * sizeof(Recent));
+    }
+    c.ms = esp_timer_get_time() / 1000;
+}
+
 static void sev_task(void *)
 {
     health_task_beat(kTaskCveSev);
     const int p = s_sev_prod;
     const int lvl = s_sev_lvl;
+    const bool web = s_sev_web;
     char chat[sizeof(s_sev_chat)];
     util_copy(chat, sizeof(chat), s_sev_chat);
     FosSettings fs;
@@ -2245,8 +2064,8 @@ static void sev_task(void *)
     char err[96] = "";
     if (s && all && text) {
         bool first = true;
-        for (int k = 0; k < 4 && kListName[p][k]; k++) {
-            if (p == kPsFortiClient && !(plat & (1u << k))) {
+        for (int k = 0; k < 4 && kProducts[p].fgd[k]; k++) {
+            if (p == kFortiClient && !(plat & (1u << k))) {
                 continue;
             }
             if (!first) {
@@ -2254,7 +2073,7 @@ static void sev_task(void *)
             }
             first = false;
             char url[192];
-            snprintf(url, sizeof(url), "%s%s&severity=%d", cfg::kPsirtListUrl, kListName[p][k], lvl + 1);
+            snprintf(url, sizeof(url), "%s%s&severity=%d", cfg::kPsirtListUrl, kProducts[p].fgd[k], lvl + 1);
             int st = -1;
             for (int attempt = 0; attempt < 2 && st != 200; attempt++) {
                 if (attempt) {
@@ -2270,8 +2089,8 @@ static void sev_task(void *)
             }
             health_task_beat(kTaskCveSev);
             if (st != 200) {
-                ESP_LOGW(TAG, "Останні %s %s: HTTP %d %s", kSevName[lvl], kListName[p][k], st, err);
-                list_health(kListName[p][k], st, err, s);
+                ESP_LOGW(TAG, "Останні %s %s: HTTP %d %s", kSevName[lvl], kProducts[p].fgd[k], st, err);
+                list_health(kProducts[p].fgd[k], st, err, s);
                 partial = true;
                 continue;
             }
@@ -2279,7 +2098,7 @@ static void sev_task(void *)
             if (s->len && s->n < s->max) {
                 list_row(s, s->buf);   // останній рядок сторінки
             }
-            list_health(kListName[p][k], st, err, s);
+            list_health(kProducts[p].fgd[k], st, err, s);
             // Без повторів (той самий FG-IR на кількох платформах FortiClient). Рядки сторінки лежать з all[base];
             // n не може рости під час обходу — інакше індекс зсувається і кожен другий рядок губиться
             const int base = n;
@@ -2307,43 +2126,49 @@ static void sev_task(void *)
         if (n > cfg::kSevListMax) {
             n = cfg::kSevListMax;
         }
-
-        char name[80];
-        if (p == kPsFortiClient && plat != kFctPlatAll) {
-            char pl[48];
-            fortios_fct_plat_text(pl, sizeof(pl));
-            snprintf(name, sizeof(name), "%s (%s)", kPsName[p], pl);
+        if (web) {
+            sev_store(p, lvl, all, n, any_ok, partial, err);
+            ESP_LOGI(TAG, "Останні %s %s (веб): %d", kSevName[lvl], kProducts[p].name, n);
         } else {
-            util_copy(name, sizeof(name), kPsName[p]);
+            char name[80];
+            if (p == kFortiClient && plat != kFctPlatAll) {
+                char pl[48];
+                fortios_fct_plat_text(pl, sizeof(pl));
+                snprintf(name, sizeof(name), "%s (%s)", kProducts[p].name, pl);
+            } else {
+                util_copy(name, sizeof(name), kProducts[p].name);
+            }
+            snprintf(text, cfg::kTgMsgSize, "%s <b>Останні %d %s вразливостей %s</b>\n\n", kE[lvl], cfg::kSevListMax,
+                     kSevName[lvl], name);
+            if (!any_ok) {
+                char e[120];
+                util_html_escape(e, sizeof(e), err[0] ? err : "немає відповіді");
+                util_append(text, cfg::kTgMsgSize, "❌ Не вдалося отримати дані з fortiguard.fortinet.com (%s). Спробуйте пізніше.", e);
+            } else if (!n) {
+                util_append(text, cfg::kTgMsgSize, "%s вразливостей %s на FortiGuard немає.", kSevName[lvl], name);
+            } else {
+                for (int i = 0; i < n; i++) {
+                    const Recent &r = all[i];
+                    char date[16];
+                    char t[240];
+                    util_fmt_date(r.ts, date, sizeof(date));
+                    util_html_escape(t, sizeof(t), r.title);
+                    util_append(text, cfg::kTgMsgSize, "%s <a href=\"%s%s\">%s</a> · %s\n%s%s%s\n\n", kE[lvl], kArticlePrefix,
+                                r.id, r.id, date, t, r.cve[0] ? "\n" : "", r.cve);
+                }
+                if (partial) {
+                    util_append(text, cfg::kTgMsgSize, "⚠️ Частину даних отримати не вдалося — перелік може бути неповним.\n");
+                }
+                if (p != kFortiClient) {
+                    util_append(text, cfg::kTgMsgSize, "<a href=\"%s%s&amp;severity=%d\">Усі %s вразливості %s на FortiGuard</a>",
+                                cfg::kPsirtListUrl, kProducts[p].fgd[0], lvl + 1, kSevName[lvl], kProducts[p].name);
+                }
+            }
+            telegram_send_chat(chat, text);
+            ESP_LOGI(TAG, "Останні %s %s: %d", kSevName[lvl], kProducts[p].name, n);
         }
-        snprintf(text, cfg::kTgMsgSize, "%s <b>Останні %d %s вразливостей %s</b>\n\n", kE[lvl], cfg::kSevListMax,
-                 kSevName[lvl], name);
-        if (!any_ok) {
-            char e[120];
-            util_html_escape(e, sizeof(e), err[0] ? err : "немає відповіді");
-            util_append(text, cfg::kTgMsgSize, "❌ Не вдалося отримати дані з fortiguard.fortinet.com (%s). Спробуйте пізніше.", e);
-        } else if (!n) {
-            util_append(text, cfg::kTgMsgSize, "%s вразливостей %s на FortiGuard немає.", kSevName[lvl], name);
-        } else {
-            for (int i = 0; i < n; i++) {
-                const Recent &r = all[i];
-                char date[16];
-                char t[240];
-                util_fmt_date(r.ts, date, sizeof(date));
-                util_html_escape(t, sizeof(t), r.title);
-                util_append(text, cfg::kTgMsgSize, "%s <a href=\"%s%s\">%s</a> · %s\n%s%s%s\n\n", kE[lvl], kArticlePrefix,
-                            r.id, r.id, date, t, r.cve[0] ? "\n" : "", r.cve);
-            }
-            if (partial) {
-                util_append(text, cfg::kTgMsgSize, "⚠️ Частину даних отримати не вдалося — перелік може бути неповним.\n");
-            }
-            if (p != kPsFortiClient) {
-                util_append(text, cfg::kTgMsgSize, "<a href=\"%s%s&amp;severity=%d\">Усі %s вразливості %s на FortiGuard</a>",
-                            cfg::kPsirtListUrl, kListName[p][0], lvl + 1, kSevName[lvl], kPsName[p]);
-            }
-        }
-        telegram_send_chat(chat, text);
-        ESP_LOGI(TAG, "Останні %s %s: %d", kSevName[lvl], kPsName[p], n);
+    } else if (web) {
+        sev_store(p, lvl, nullptr, 0, false, false, "мало пам'яті");
     } else {
         telegram_send_chat(chat, "❌ Не вдалося сформувати перелік, причина: мало пам'яті. Спробуйте пізніше.");
     }
@@ -2357,7 +2182,7 @@ static void sev_task(void *)
 
 bool psirt_sev_request(const char *chat, int prod, int lvl)
 {
-    if (prod < 0 || prod >= kPsCount || lvl < 1 || lvl > 4) {
+    if (prod < 0 || prod >= kProductCount || lvl < 1 || lvl > 4) {
         return true;
     }
     if (s_sev_busy.exchange(true)) {
@@ -2366,10 +2191,79 @@ bool psirt_sev_request(const char *chat, int prod, int lvl)
     util_copy(s_sev_chat, sizeof(s_sev_chat), chat);
     s_sev_prod = prod;
     s_sev_lvl = lvl;
+    s_sev_web = false;
     if (xTaskCreate(sev_task, "cvesev", cfg::kSevListStack, nullptr, 3, nullptr) != pdPASS) {
         s_sev_busy = false;
         telegram_send_chat(chat, "❌ Не вдалося сформувати перелік, причина: мало пам'яті. Спробуйте пізніше.");
     }
+    return true;
+}
+
+// Веб: «Останні 5 <рівень>» продукту. Є свіжий результат — віддати; інакше запустити завантаження (якщо
+// FortiGuard зараз не опитується для іншого запиту) і відповісти "loading" — сторінка питає ще раз
+bool psirt_sev_web(int prod, int lvl, char *buf, size_t size)
+{
+    if (prod < 0 || prod >= kProductCount || lvl < 1 || lvl > 4) {
+        snprintf(buf, size, "{\"state\":\"error\",\"err\":\"Невідомий продукт або рівень\"}");
+        return true;
+    }
+    if (!s_sev_cache) {
+        s_sev_cache = static_cast<SevCache *>(heap_caps_calloc(kProductCount * 4, sizeof(SevCache),
+                                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!s_sev_cache) {
+            snprintf(buf, size, "{\"state\":\"error\",\"err\":\"Мало пам'яті\"}");
+            return true;
+        }
+    }
+    const int64_t now = esp_timer_get_time() / 1000;
+    {
+        Guard g;
+        const SevCache &c = s_sev_cache[prod * 4 + (lvl - 1)];
+        const int64_t ttl = c.ok ? cfg::kSevWebCacheMs : cfg::kSevWebErrCacheMs;
+        if (c.ms && now - c.ms < ttl) {
+            char err[140];
+            util_json_escape(err, sizeof(err), c.err);
+            int w = snprintf(buf, size, "{\"state\":\"ready\",\"ok\":%s,\"partial\":%s,\"err\":\"%s\",\"age\":%lld,\"items\":[",
+                             c.ok ? "true" : "false", c.partial ? "true" : "false", err, (long long)((now - c.ms) / 1000));
+            if (w < 0 || static_cast<size_t>(w) >= size) {
+                return false;
+            }
+            size_t o = static_cast<size_t>(w);
+            for (int i = 0; i < c.n; i++) {
+                const Recent &r = c.r[i];
+                char date[24];
+                char t[400];
+                util_fmt_datetime(r.ts, date, sizeof(date));
+                util_json_escape(t, sizeof(t), r.title);
+                w = snprintf(buf + o, size - o,
+                             "%s{\"id\":\"%s\",\"t\":\"%s\",\"cve\":\"%s\",\"cvss\":%d,\"sev\":%d,\"ex\":%s,\"d\":\"%s\","
+                             "\"url\":\"%s%s\"}",
+                             i ? "," : "", r.id, t, r.cve, r.cvss10, r.sev <= 4 ? r.sev : 0, r.exploited ? "true" : "false",
+                             date, kArticlePrefix, r.id);
+                if (w < 0 || o + static_cast<size_t>(w) >= size) {
+                    return false;
+                }
+                o += static_cast<size_t>(w);
+            }
+            if (o + 3 >= size) {
+                return false;
+            }
+            snprintf(buf + o, size - o, "]}");
+            return true;
+        }
+    }
+    if (!s_sev_busy.exchange(true)) {
+        s_sev_chat[0] = '\0';
+        s_sev_prod = prod;
+        s_sev_lvl = lvl;
+        s_sev_web = true;
+        if (xTaskCreate(sev_task, "cvesev", cfg::kSevListStack, nullptr, 3, nullptr) != pdPASS) {
+            s_sev_busy = false;
+            snprintf(buf, size, "{\"state\":\"error\",\"err\":\"Мало пам'яті\"}");
+            return true;
+        }
+    }
+    snprintf(buf, size, "{\"state\":\"loading\"}");
     return true;
 }
 
@@ -2412,10 +2306,10 @@ bool report_save_settings(const ReportSettings &in, char *err, size_t err_size)
         snprintf(err, err_size, "Неправильний час, день тижня або число місяця");
         return false;
     }
-    for (int p = 0; p < kPsCount; p++) {
+    for (int p = 0; p < kProductCount; p++) {
         char tmp[cfg::kRepMaxVersions][16];
         if (rep_split(in.ver[p], tmp, cfg::kRepMaxVersions) < 0) {
-            snprintf(err, err_size, "%s: версії у форматі 7.4.8 через кому (до %d)", kPsName[p], cfg::kRepMaxVersions);
+            snprintf(err, err_size, "%s: версії у форматі 7.4.8 через кому (до %d)", kProducts[p].name, cfg::kRepMaxVersions);
             return false;
         }
     }
@@ -2453,7 +2347,7 @@ static void report_load()
     if (storage_get_blob("rep_set", raw, &l) == ESP_OK) {
         int nver = -1;
         bool has_time = false;
-        static const int kNver[] = {static_cast<int>(kPsCount), 10};
+        static const int kNver[] = {static_cast<int>(kProductCount), 10};
         for (int n : kNver) {
             const size_t base = 1 + static_cast<size_t>(n) * cfg::kRepVerLen;
             if (l == base || l == base + 4) {
@@ -2512,7 +2406,7 @@ bool report_json(char *buf, size_t size)
                      "\"next\":\"%s\",\"ver\":[",
                      auth_has_reppw() ? "true" : "false", (unsigned)rs.freq, (unsigned)rs.hour, (unsigned)rs.minute, (unsigned)rs.wday, (unsigned)rs.mday,
                      s_rep_busy ? "true" : "false", s_rep_last_ts ? last : "—", next);
-    for (int p = 0; p < kPsCount && w > 0 && static_cast<size_t>(w) < size; p++) {
+    for (int p = 0; p < kProductCount && w > 0 && static_cast<size_t>(w) < size; p++) {
         char e[cfg::kRepVerLen * 2];
         util_json_escape(e, sizeof(e), rs.ver[p]);
         w += snprintf(buf + w, size - w, "%s\"%s\"", p ? "," : "", e);
@@ -2562,15 +2456,13 @@ void psirt_filter_text(char *buf, size_t size)
     char plat[48];
     fortios_fct_plat_text(plat, sizeof(plat));
     Guard g;
-    static const char *const kNote[kPsCount] = {"", "", "", "", " (без FortiManager Cloud)", "", "",
-                                               " (без FortiAnalyzer Cloud і BigData)", "", "", " (on-premise, без PaaS)"};
     snprintf(buf, size, "🚨 <b>Фільтр вразливостей</b>\n");
-    for (int p = 0; p < kPsCount; p++) {
-        util_append(buf, size, "%s — %s", kPsName[p], prod_on(s_set, p) ? "увімкнено" : "вимкнено");
-        if (p == kPsFortiClient) {
+    for (int p = 0; p < kProductCount; p++) {
+        util_append(buf, size, "%s — %s", kProducts[p].name, prod_on(s_set, p) ? "увімкнено" : "вимкнено");
+        if (kProducts[p].nplat > 1) {
             util_append(buf, size, " (%s)", plat);
         }
-        util_append(buf, size, "%s\n", kNote[p]);
+        util_append(buf, size, "%s\n", kProducts[p].note);
     }
     if (s_set.min_cvss10) {
         util_append(buf, size, "Мінімальний CVSS для сповіщення: %u.%u", (unsigned)(s_set.min_cvss10 / 10),
@@ -2587,7 +2479,7 @@ void psirt_status_text(char *buf, size_t size)
     snprintf(buf, size, "🚨 <b>Вразливості (FortiGuard PSIRT)</b>\n");
     // Як у веб-інтерфейсі: останні оголошення кожного продукту і скільки серед них якого рівня
     util_append(buf, size, "<b>Останні %u вразливостей за продуктами:</b>\n", (unsigned)cfg::kPsirtRecentMax);
-    for (int p = 0; p < kPsCount; p++) {
+    for (int p = 0; p < kProductCount; p++) {
         int c[5] = {};   // 0 — рівень невідомий, 1 — Low … 4 — Critical
         for (size_t i = 0; i < s_recent_n[p]; i++) {
             const Recent &r = s_recent[p][i];
@@ -2595,7 +2487,7 @@ void psirt_status_text(char *buf, size_t size)
                                                                                                 : (r.sev <= 4 ? r.sev : 0);
             c[lv]++;
         }
-        util_append(buf, size, "%s — ", kPsName[p]);
+        util_append(buf, size, "%s — ", kProducts[p].name);
         if (!s_recent_n[p]) {
             util_append(buf, size, "немає");
         } else {
@@ -2643,12 +2535,12 @@ void report_filter_text(char *buf, size_t size)
     report_get_settings(&rs);
     snprintf(buf, size, "📊 <b>Фільтр звіту</b>\n<b>Версії обладнання:</b>\n");
     bool any = false;
-    for (int p = 0; p < kPsCount; p++) {
+    for (int p = 0; p < kProductCount; p++) {
         if (rs.ver[p][0]) {
             any = true;
             char e[cfg::kRepVerLen * 2];
             util_html_escape(e, sizeof(e), rs.ver[p]);
-            util_append(buf, size, "%s — %s\n", kPsName[p], e);
+            util_append(buf, size, "%s — %s\n", kProducts[p].name, e);
         }
     }
     if (!any) {
@@ -2682,17 +2574,17 @@ void report_status_text(char *buf, size_t size, bool brief)
     char freq[96];
     switch (rs.freq) {
     case kRepDaily:
-        snprintf(freq, sizeof(freq), "раз на день о %02u:%02u", rs.hour, rs.minute);
+        snprintf(freq, sizeof(freq), "Щоденний звіт о %02u:%02u", rs.hour, rs.minute);
         break;
     case kRepWeekly:
-        snprintf(freq, sizeof(freq), "раз на тиждень — %s о %02u:%02u", kWday[rs.wday <= 7 ? rs.wday : 0], rs.hour,
+        snprintf(freq, sizeof(freq), "Тижневий звіт — %s о %02u:%02u", kWday[rs.wday <= 7 ? rs.wday : 0], rs.hour,
                  rs.minute);
         break;
     case kRepMonthly:
-        snprintf(freq, sizeof(freq), "раз на місяць — %u-го числа о %02u:%02u", rs.mday, rs.hour, rs.minute);
+        snprintf(freq, sizeof(freq), "Місячний звіт — %u-го числа о %02u:%02u", rs.mday, rs.hour, rs.minute);
         break;
     default:
-        snprintf(freq, sizeof(freq), "не надсилати");
+        snprintf(freq, sizeof(freq), "Не надсилати");
         break;
     }
     // /System: стан і розклад (без заголовка)

@@ -4,33 +4,10 @@
 #include <cstddef>
 #include <cstdint>
 
-enum PsProduct : uint8_t {
-    kPsFortiOS = 0,
-    kPsFortiSwitch = 1,
-    kPsFortiClient = 2,
-    kPsFortiAuth = 3,
-    kPsFortiMgr = 4,
-    kPsFortiNac = 5,
-    kPsFortiWeb = 6,
-    kPsFortiAnalyzer = 7,
-    kPsFortiSiem = 8,
-    kPsFortiPam = 9,
-    kPsFortiSoar = 10,
-    kPsCount = 11,   // біти продуктів — uint8_t
-};
+#include "products.h"
 
 struct PsirtSettings {
-    bool enabled;         // сповіщати про нові вразливості FortiOS
-    bool fsw;             // сповіщати про нові вразливості FortiSwitchOS
-    bool fct;             // сповіщати про нові вразливості FortiClient (вибрані платформи)
-    bool fac;             // сповіщати про нові вразливості FortiAuthenticator
-    bool fmg;             // сповіщати про нові вразливості FortiManager
-    bool nac;             // сповіщати про нові вразливості FortiNAC-F
-    bool fwb;             // сповіщати про нові вразливості FortiWeb
-    bool faz;             // сповіщати про нові вразливості FortiAnalyzer
-    bool siem;            // сповіщати про нові вразливості FortiSIEM
-    bool pam;             // сповіщати про нові вразливості FortiPAM
-    bool soar;            // сповіщати про нові вразливості FortiSOAR
+    uint16_t notify;      // біти Product: сповіщати про нові вразливості продукту (NVS "ps_notify"; FortiClient — вибрані платформи)
     uint8_t min_cvss10;   // мінімальний CVSS × 10 (0 — усі)
     uint32_t interval_min;   // як часто перевіряти стрічку PSIRT (окремо від релізів)
 };
@@ -58,7 +35,7 @@ void psirt_filter_text(char *buf, size_t size);             // кнопка «CV
 enum RepFreq : uint8_t { kRepOff = 0, kRepDaily = 1, kRepWeekly = 2, kRepMonthly = 3 };
 struct ReportSettings {
     uint8_t freq;                  // RepFreq
-    char ver[kPsCount][40];        // версії обладнання через кому ("7.4.8, 7.2.11"); "" — не звітувати
+    char ver[kProductCount][40];        // версії обладнання через кому ("7.4.8, 7.2.11"); "" — не звітувати
     // Коли надсилати (місцевий час); поля після ver — сумісність зі збереженими раніше налаштуваннями
     uint8_t hour, minute;          // 0–23, 0–59
     uint8_t wday;                  // раз на тиждень: 1 — понеділок … 7 — неділя
@@ -73,6 +50,8 @@ bool report_request(const char *chat, bool minor);
 // Останні cfg::kSevListMax вразливостей продукту одного рівня (lvl: 4 Critical, 3 High, 2 Medium, 1 Low) з
 // fortiguard.fortinet.com — у фоні, відповідь у chat. false — попередній такий запит ще виконується
 bool psirt_sev_request(const char *chat, int prod, int lvl);
+// Веб: «Останні 5 <рівень>» продукту (lvl 1 Low … 4 Critical) у JSON: state ready (items як у /api/psirt) / loading / error
+bool psirt_sev_web(int prod, int lvl, char *buf, size_t size);
 void report_tick();                                          // розклад (викликати раз на кілька секунд)
 bool report_json(char *buf, size_t size);
 // /reportstatus (brief = false) і рядки для /status (brief = true)

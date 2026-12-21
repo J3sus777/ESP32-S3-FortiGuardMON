@@ -82,6 +82,21 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 .dlgbox{background:#1a212b;border:1px solid #2f3a47;border-radius:12px;padding:20px;max-width:420px;width:100%;box-sizing:border-box;white-space:pre-line;font-size:15px;line-height:1.5}
 .dlgbtns{display:flex;gap:10px;margin-top:18px}.dlgbtns .btn{margin-top:0}
 .foot{text-align:center;color:#5d6773;font-size:12px;padding:0 20px 24px}
+/* Картки продуктів — однакової висоти (усі ряди сітки рівні); список займає вільне місце, кнопки — внизу */
+.prods{grid-auto-rows:1fr}
+.prod>.card>.vlist,.prod>.card>div[id$="rels"],.prod>.card>#rels{flex:1 1 auto}
+.vsub{margin:-8px 0 8px;font-size:12px;font-style:italic;color:#9aa4b2;letter-spacing:.2px}
+.vtabs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
+.vtabs button{flex:1 1 auto;min-width:0;padding:5px 8px;border-radius:14px;border:1px solid #2f3a47;background:#11171f;color:#9aa4b2;font-size:12px;cursor:pointer;white-space:nowrap}
+.vtabs button:hover{color:#cfe3ff}.vtabs button.on{background:#243142;color:#cfe3ff;border-color:#3b5170}
+.vtabs button.s4.on{background:#3a1d22;color:#ff8a80;border-color:#5c2a31}.vtabs button.s3.on{background:#3a2a1a;color:#ffb74d;border-color:#5c4026}
+.vtabs button.s2.on{background:#38341a;color:#fff176;border-color:#59532a}.vtabs button.s1.on{background:#1d3323;color:#81c784;border-color:#2b4d34}
+.sevs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:12px}
+.sevs select{grid-column:1/-1;margin:0}
+.btn.sev{box-sizing:border-box;width:100%;min-width:0;margin:0;padding:8px 6px;min-height:40px;display:flex;align-items:center;justify-content:center;font-size:13px;line-height:1.25;text-align:center;white-space:normal;overflow-wrap:anywhere;text-decoration:none;border:1px solid transparent}
+.btn.sev.s4{background:#3a1d22;color:#ff8a80;border-color:#5c2a31}.btn.sev.s3{background:#3a2a1a;color:#ffb74d;border-color:#5c4026}
+.btn.sev.s2{background:#38341a;color:#fff176;border-color:#59532a}.btn.sev.s1{background:#1d3323;color:#81c784;border-color:#2b4d34}
+.btn.sev:hover{filter:brightness(1.25)}
 </style>
 </head>
 <body>
@@ -302,16 +317,16 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 <div class="row"><span>Останній звіт</span><span id="rlast">—</span></div>
 <div class="row"><span>Наступний плановий звіт</span><span id="rnext">—</span></div>
 <form id="ff" style="margin-top:14px">
-<label>Як часто надсилати звіт</label>
+<label>Періодичність відправки звіту</label>
 <select id="rfreq">
 <option value="0">Не надсилати</option>
-<option value="1">Раз на день</option>
-<option value="2">Раз на тиждень</option>
-<option value="3">Раз на місяць</option>
+<option value="1">Щоденний звіт</option>
+<option value="2">Тижневий звіт</option>
+<option value="3">Місячний звіт</option>
 </select>
 <div id="rwdw" class="hidden"><label>День тижня</label>
 <select id="rwday"><option value="1">Понеділок</option><option value="2">Вівторок</option><option value="3">Середа</option><option value="4">Четвер</option><option value="5">П'ятниця</option><option value="6">Субота</option><option value="7">Неділя</option></select></div>
-<div id="rmdw" class="hidden"><label>Число (якщо в місяці менше днів — останній день)</label>
+<div id="rmdw" class="hidden"><label>Вкажіть дату відправки звіту</label><p class="muted" style="margin:0 0 6px">Попередження: якщо в місяці менше днів, відправка звіту буде в останній день місяця.</p>
 <input type="number" id="rmday" min="1" max="31" step="1" inputmode="numeric"></div>
 <div id="rtw" class="hidden"><label>Час (за Києвом)</label>
 <input type="time" id="rtime" step="60"></div>
@@ -509,7 +524,7 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 <div class="msg" id="pinm"></div>
 </div>
 <div class="card">
-<h3>Пароль звіту для спільного чату</h3>
+<h3>Пароль звіту</h3><p class="muted" style="margin:0 0 10px">Запитується в Telegram для /report і кнопок звіту — у групі й у чаті власника з ботом.</p>
 <div class="row"><span>Пароль звіту</span><span id="rpwst">—</span></div>
 <form id="rpwf" style="margin-top:14px">
 <label>Новий пароль звіту (4–32 символи)</label>
@@ -809,13 +824,70 @@ function vulnRow(r){
  const a=document.createElement('a');a.href=r.url;a.target='_blank';a.rel='noopener';a.textContent='Стаття ↗';
  d.append(l,a);return d;
 }
+// Картки вразливостей: перемикач «Останні 5 / Critical / High / Medium / Low» (рівні — з FortiGuard через плату,
+// кеш 30 хв) і кнопки «Всі Critical/High/Medium/Low вразливості» — посилання на список FortiGuard з фільтром за рівнем
+// (severity: 5 Critical, 4 High, 3 Medium, 2 Low). FortiClient на FortiGuard — окремо за платформами: вибір платформи.
+const PSIRT_LIST='https://fortiguard.fortinet.com/psirt?product=';
+// id блоку → [номер продукту (Product), назви на FortiGuard]
+const SEV_PRODS={vulns:[0,['FortiOS']],vulns_sw:[1,['FortiSwitch']],vulns_fc:[2,[['Windows','FortiClientWindows'],['macOS','FortiClientMac'],['Linux','FortiClientLinux'],['EMS','FortiClientEMS']]],vulns_fa:[3,['FortiAuthenticator']],vulns_fm:[4,['FortiManager']],vulns_nc:[5,['FortiNAC-F']],vulns_wb:[6,['FortiWeb']],vulns_az:[7,['FortiAnalyzer']],vulns_sm:[8,['FortiSIEM']],vulns_pm:[9,['FortiPAM']],vulns_so:[10,['FortiSOAR on-premise']]};
+const SEV_LV=[[4,'Critical','s4'],[3,'High','s3'],[2,'Medium','s2'],[1,'Low','s1']];   // рівень плати: 4 Critical … 1 Low
+let psLast=null;
+function vMuted(box,t){const m=document.createElement('div');m.className='muted';m.textContent=t;box.appendChild(m);}
+function renderRecent(id){
+ const box=$(id);if(!box||!psLast)return;
+ const [list,on,name]=psLast[id];box.innerHTML='';
+ if(list.length)list.forEach(r=>box.appendChild(vulnRow(r)));
+ else vMuted(box,!on?'Сповіщення про вразливості '+name+' вимкнено':psLast.err?('Помилка: '+psLast.err):(psLast.seeded?'Серед останніх оголошень PSIRT немає '+name:'Стрічку PSIRT ще не завантажено…'));
+}
+async function loadSev(box,prod,lv,name){
+ box.innerHTML='';vMuted(box,'⏳ Завантажую з fortiguard.fortinet.com…');
+ for(let i=0;i<60&&box.dataset.lv===String(lv);i++){
+  let r;try{r=await api('/api/psirt/sev',{p:prod,l:lv});}catch(e){r={state:'loading'};}
+  if(box.dataset.lv!==String(lv))return;
+  if(r.state==='ready'){
+   box.innerHTML='';
+   if(!r.ok)vMuted(box,'❌ Не вдалося отримати дані з FortiGuard'+(r.err?' ('+r.err+')':'')+'. Спробуйте пізніше.');
+   else if(!r.items.length)vMuted(box,name+' вразливостей на FortiGuard немає.');
+   else{r.items.forEach(x=>box.appendChild(vulnRow(x)));if(r.partial)vMuted(box,'⚠️ Частину даних отримати не вдалося — перелік може бути неповним.');}
+   return;}
+  if(r.state==='error'){box.innerHTML='';vMuted(box,'❌ '+(r.err||'Помилка'));return;}
+  await new Promise(res=>setTimeout(res,2000));
+ }
+}
+function initSevButtons(){
+ Object.entries(SEV_PRODS).forEach(([id,[prod,prods]])=>{
+  const box=$(id);if(!box||box.dataset.sev)return;box.dataset.sev='1';box.dataset.lv='0';box.classList.add('vlist');
+  const h=box.parentNode.querySelector('h3');
+  const sub=document.createElement('div');sub.className='vsub';sub.textContent='Останні 5 вразливостей';
+  const tabs=document.createElement('div');tabs.className='vtabs';
+  [[0,'Останні 5','']].concat(SEV_LV).forEach(([lv,name,cls])=>{
+   const b=document.createElement('button');b.type='button';b.textContent=name;b.className=cls+(lv===0?' on':'');
+   b.onclick=()=>{
+    tabs.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));
+    box.dataset.lv=String(lv);
+    sub.textContent=lv?'Останні 5 '+name+' вразливостей':'Останні 5 вразливостей';
+    if(lv)loadSev(box,prod,lv,name);else renderRecent(id);};
+   tabs.appendChild(b);});
+  if(h)h.after(sub,tabs);
+  const g=document.createElement('div');g.className='sevs';
+  let sel=null;
+  if(Array.isArray(prods[0])){sel=document.createElement('select');sel.title='Платформа FortiClient';
+   prods.forEach(([n,v])=>{const o=document.createElement('option');o.value=v;o.textContent='FortiClient '+n;sel.appendChild(o);});g.appendChild(sel);}
+  const btns=SEV_LV.map(([lv,name,cls])=>{
+   const a=document.createElement('a');a.className='btn sev '+cls;a.target='_blank';a.rel='noopener';a.textContent='Всі '+name+' вразливості';a.dataset.lv=lv+1;g.appendChild(a);return a;});
+  const upd=()=>{const p=sel?sel.value:prods[0];btns.forEach(a=>a.href=PSIRT_LIST+encodeURIComponent(p)+'&severity='+a.dataset.lv);};
+  if(sel)sel.onchange=upd;upd();
+  box.after(g);
+ });
+}
 async function loadPsirt(form){
+ initSevButtons();
  try{const p=await api('/api/psirt');
+  psLast={err:p.err,seeded:p.seeded};
   [['vulns',p.recent,p.enabled,'FortiOS'],['vulns_sw',p.recent_sw,p.fsw,'FortiSwitchOS'],['vulns_fc',p.recent_fc,p.fct,'FortiClient'],['vulns_fa',p.recent_fa,p.fac,'FortiAuthenticator'],['vulns_fm',p.recent_fm,p.fmg,'FortiManager'],['vulns_nc',p.recent_nc,p.nac,'FortiNAC-F'],['vulns_wb',p.recent_wb,p.fwb,'FortiWeb'],['vulns_az',p.recent_az,p.faz,'FortiAnalyzer'],['vulns_sm',p.recent_sm,p.siem,'FortiSIEM'],['vulns_pm',p.recent_pm,p.pam,'FortiPAM'],['vulns_so',p.recent_so,p.soar,'FortiSOAR']].forEach(([id,list,on,name])=>{
-   const box=$(id);box.innerHTML='';
-   if(list.length)list.forEach(r=>box.appendChild(vulnRow(r)));
-   else{const m=document.createElement('div');m.className='muted';
-    m.textContent=!on?'Сповіщення про вразливості '+name+' вимкнено':p.err?('Помилка: '+p.err):(p.seeded?'Серед останніх оголошень PSIRT немає '+name:'Стрічку PSIRT ще не завантажено…');box.appendChild(m);}});
+   psLast[id]=[list,on,name];
+   if($(id).dataset.lv&&$(id).dataset.lv!=='0')return;   // вибрано рівень — не перемальовувати
+   renderRecent(id);});
   set('plast',p.last_check+(p.err?' ❌ '+p.err:''));set('plok',p.last_ok||'—');set('pknown',p.seeded?String(p.known):'ще не запам\'ятовано');set('purl',p.feed);
   if(form||!psFormLoaded){psFormLoaded=true;$('pon').checked=p.enabled;$('psw').checked=p.fsw;$('pfc').checked=p.fct;$('pfa').checked=p.fac;$('pfm').checked=p.fmg;$('pnc').checked=p.nac;$('pwb').checked=p.fwb;$('paz').checked=p.faz;$('psm').checked=p.siem;$('ppm').checked=p.pam;$('pso').checked=p.soar;$('pint').value=p.interval;$('pmin').value=(p.min_cvss/10).toFixed(1);}
  }catch(e){}

@@ -23,6 +23,7 @@
 #include "led.h"
 #include "net.h"
 #include "ota.h"
+#include "products.h"
 #include "psirt.h"
 #include "storage.h"
 #include "telegram.h"
@@ -76,6 +77,7 @@ extern "C" void app_main()
     ESP_LOGI(TAG, "%s %s (ESP-IDF %s), запуск: %s", cfg::kDeviceName, app->version, app->idf_ver,
              util_reset_reason_text());
 
+    configASSERT(products_valid());   // таблиці продуктів узгоджені (products.cpp)
     ESP_ERROR_CHECK(storage_init());
     health_init();
     time_sync_init_tz();

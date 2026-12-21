@@ -645,7 +645,6 @@ static esp_err_t h_fos_post(httpd_req_t *req)
     FosSettings s;
     fortios_get_settings(&s);
     char ival[16];
-    char br[cfg::kFosBranchesMaxLen * 3 + 1];
     char fips[8];
     if (form_get(body, "interval", ival, sizeof(ival))) {
         char *end = nullptr;
@@ -663,101 +662,15 @@ static esp_err_t h_fos_post(httpd_req_t *req)
         }
         s.stale_months = static_cast<uint8_t>(v);
     }
-    if (form_get(body, "branches", br, sizeof(br))) {
-        if (strlen(br) > cfg::kFosBranchesMaxLen) {
-            return json_err(req, "400 Bad Request", "Задовгий перелік гілок");
-        }
-        util_copy(s.branches, sizeof(s.branches), br);
-    }
     if (form_get(body, "fips", fips, sizeof(fips))) {
         s.fips = !strcmp(fips, "1") || !strcmp(fips, "on") || !strcmp(fips, "true");
     }
-    if (form_get(body, "fos", fips, sizeof(fips))) {
-        s.fos = !strcmp(fips, "1") || !strcmp(fips, "on") || !strcmp(fips, "true");
-    }
-    if (form_get(body, "fsw", fips, sizeof(fips))) {
-        s.fsw = !strcmp(fips, "1") || !strcmp(fips, "on") || !strcmp(fips, "true");
-    }
-    if (form_get(body, "fsw_branches", br, sizeof(br))) {
-        if (strlen(br) > cfg::kFosBranchesMaxLen) {
-            return json_err(req, "400 Bad Request", "Задовгий перелік гілок FortiSwitchOS");
+    // Вмикачі продуктів: поле форми — kProducts[p].web ("fos", "fsw", "fct", …)
+    for (int p = 0; p < kProductCount; p++) {
+        if (form_get(body, kProducts[p].web, fips, sizeof(fips))) {
+            const bool on = !strcmp(fips, "1") || !strcmp(fips, "on") || !strcmp(fips, "true");
+            s.notify = on ? (s.notify | product_bit(p)) : (s.notify & ~product_bit(p));
         }
-        util_copy(s.fsw_branches, sizeof(s.fsw_branches), br);
-    }
-    if (form_get(body, "fct", fips, sizeof(fips))) {
-        s.fct = !strcmp(fips, "1") || !strcmp(fips, "on") || !strcmp(fips, "true");
-    }
-    if (form_get(body, "fct_branches", br, sizeof(br))) {
-        if (strlen(br) > cfg::kFosBranchesMaxLen) {
-            return json_err(req, "400 Bad Request", "Задовгий перелік гілок FortiClient");
-        }
-        util_copy(s.fct_branches, sizeof(s.fct_branches), br);
-    }
-    if (form_get(body, "fac", fips, sizeof(fips))) {
-        s.fac = !strcmp(fips, "1") || !strcmp(fips, "on") || !strcmp(fips, "true");
-    }
-    if (form_get(body, "fac_branches", br, sizeof(br))) {
-        if (strlen(br) > cfg::kFosBranchesMaxLen) {
-            return json_err(req, "400 Bad Request", "Задовгий перелік гілок FortiAuthenticator");
-        }
-        util_copy(s.fac_branches, sizeof(s.fac_branches), br);
-    }
-    if (form_get(body, "fmg", fips, sizeof(fips))) {
-        s.fmg = !strcmp(fips, "1") || !strcmp(fips, "on") || !strcmp(fips, "true");
-    }
-    if (form_get(body, "fmg_branches", br, sizeof(br))) {
-        if (strlen(br) > cfg::kFosBranchesMaxLen) {
-            return json_err(req, "400 Bad Request", "Задовгий перелік гілок FortiManager");
-        }
-        util_copy(s.fmg_branches, sizeof(s.fmg_branches), br);
-    }
-    if (form_get(body, "nac", fips, sizeof(fips))) {
-        s.nac = !strcmp(fips, "1") || !strcmp(fips, "on") || !strcmp(fips, "true");
-    }
-    if (form_get(body, "nac_branches", br, sizeof(br))) {
-        if (strlen(br) > cfg::kFosBranchesMaxLen) {
-            return json_err(req, "400 Bad Request", "Задовгий перелік гілок FortiNAC-F");
-        }
-        util_copy(s.nac_branches, sizeof(s.nac_branches), br);
-    }
-    if (form_get(body, "fwb", fips, sizeof(fips))) {
-        s.fwb = !strcmp(fips, "1") || !strcmp(fips, "on") || !strcmp(fips, "true");
-    }
-    if (form_get(body, "fwb_branches", br, sizeof(br))) {
-        if (strlen(br) > cfg::kFosBranchesMaxLen) {
-            return json_err(req, "400 Bad Request", "Задовгий перелік гілок FortiWeb");
-        }
-        util_copy(s.fwb_branches, sizeof(s.fwb_branches), br);
-    }
-    if (form_get(body, "faz", fips, sizeof(fips))) {
-        s.faz = !strcmp(fips, "1") || !strcmp(fips, "on") || !strcmp(fips, "true");
-    }
-    if (form_get(body, "faz_branches", br, sizeof(br))) {
-        if (strlen(br) > cfg::kFosBranchesMaxLen) {
-            return json_err(req, "400 Bad Request", "Задовгий перелік гілок FortiAnalyzer");
-        }
-        util_copy(s.faz_branches, sizeof(s.faz_branches), br);
-    }
-    if (form_get(body, "siem", fips, sizeof(fips))) {
-        s.siem = !strcmp(fips, "1") || !strcmp(fips, "on") || !strcmp(fips, "true");
-    }
-    if (form_get(body, "siem_branches", br, sizeof(br))) {
-        if (strlen(br) > cfg::kFosBranchesMaxLen) {
-            return json_err(req, "400 Bad Request", "Задовгий перелік гілок FortiSIEM");
-        }
-        util_copy(s.siem_branches, sizeof(s.siem_branches), br);
-    }
-    if (form_get(body, "pam", fips, sizeof(fips))) {
-        s.pam = !strcmp(fips, "1") || !strcmp(fips, "on") || !strcmp(fips, "true");
-    }
-    if (form_get(body, "soar", fips, sizeof(fips))) {
-        s.soar = !strcmp(fips, "1") || !strcmp(fips, "on") || !strcmp(fips, "true");
-    }
-    if (form_get(body, "pam_branches", br, sizeof(br))) {
-        if (strlen(br) > cfg::kFosBranchesMaxLen) {
-            return json_err(req, "400 Bad Request", "Задовгий перелік гілок FortiPAM");
-        }
-        util_copy(s.pam_branches, sizeof(s.pam_branches), br);
     }
     if (form_get(body, "fct_plat", ival, sizeof(ival))) {
         char *end = nullptr;
@@ -885,7 +798,7 @@ static esp_err_t h_report_post(httpd_req_t *req)
     if (form_get(body, "mday", v, sizeof(v))) {
         rs.mday = static_cast<uint8_t>(atoi(v));
     }
-    for (int p = 0; p < kPsCount; p++) {
+    for (int p = 0; p < kProductCount; p++) {
         char key[8];
         snprintf(key, sizeof(key), "v%d", p);
         if (form_get(body, key, v, sizeof(v))) {
@@ -1041,6 +954,31 @@ static esp_err_t h_psirt_get(httpd_req_t *req)
     return r;
 }
 
+// «Останні 5 Critical / High / Medium / Low» продукту: p — Product, l — 4 Critical … 1 Low
+static esp_err_t h_psirt_sev(httpd_req_t *req)
+{
+    if (!require_auth(req)) {
+        return ESP_OK;
+    }
+    char body[64];
+    if (!read_body(req, body, sizeof(body))) {
+        return ESP_OK;
+    }
+    char p[8] = "", l[8] = "";
+    form_get(body, "p", p, sizeof(p));
+    form_get(body, "l", l, sizeof(l));
+    constexpr size_t kSize = 8192;
+    char *buf = static_cast<char *>(heap_caps_malloc(kSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!buf) {
+        return json_err(req, "503 Service Unavailable", "Мало пам'яті");
+    }
+    esp_err_t r = psirt_sev_web(atoi(p), atoi(l), buf, kSize)
+                      ? send_json(req, "200 OK", buf)
+                      : json_err(req, "500 Internal Server Error", "Помилка формування відповіді");
+    free(buf);
+    return r;
+}
+
 static esp_err_t h_psirt_post(httpd_req_t *req)
 {
     if (!require_auth(req)) {
@@ -1053,38 +991,12 @@ static esp_err_t h_psirt_post(httpd_req_t *req)
     PsirtSettings s;
     psirt_get_settings(&s);
     char v[16];
-    if (form_get(body, "enabled", v, sizeof(v))) {
-        s.enabled = !strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true");
-    }
-    if (form_get(body, "fsw", v, sizeof(v))) {
-        s.fsw = !strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true");
-    }
-    if (form_get(body, "fct", v, sizeof(v))) {
-        s.fct = !strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true");
-    }
-    if (form_get(body, "fac", v, sizeof(v))) {
-        s.fac = !strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true");
-    }
-    if (form_get(body, "fmg", v, sizeof(v))) {
-        s.fmg = !strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true");
-    }
-    if (form_get(body, "nac", v, sizeof(v))) {
-        s.nac = !strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true");
-    }
-    if (form_get(body, "fwb", v, sizeof(v))) {
-        s.fwb = !strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true");
-    }
-    if (form_get(body, "faz", v, sizeof(v))) {
-        s.faz = !strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true");
-    }
-    if (form_get(body, "siem", v, sizeof(v))) {
-        s.siem = !strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true");
-    }
-    if (form_get(body, "pam", v, sizeof(v))) {
-        s.pam = !strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true");
-    }
-    if (form_get(body, "soar", v, sizeof(v))) {
-        s.soar = !strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true");
+    // Вмикачі продуктів: поле форми — kProducts[p].web_ps ("enabled" для FortiOS, далі "fsw", "fct", …)
+    for (int p = 0; p < kProductCount; p++) {
+        if (form_get(body, kProducts[p].web_ps, v, sizeof(v))) {
+            const bool on = !strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true");
+            s.notify = on ? (s.notify | product_bit(p)) : (s.notify & ~product_bit(p));
+        }
     }
     if (form_get(body, "interval", v, sizeof(v))) {
         char *end = nullptr;
@@ -1442,6 +1354,7 @@ static esp_err_t start_server()
         {"/api/psirt", HTTP_GET, h_psirt_get},
         {"/api/psirt", HTTP_POST, h_psirt_post},
         {"/api/psirt/test", HTTP_POST, h_psirt_test},
+        {"/api/psirt/sev", HTTP_POST, h_psirt_sev},
         {"/api/restart", HTTP_POST, h_restart},
         {"/api/ota", HTTP_POST, h_ota_post},
         {"/api/ota", HTTP_GET, h_ota_get},
