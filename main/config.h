@@ -62,6 +62,13 @@ constexpr int kRepMaxVersions = 3;                   // версій одног�
 constexpr int kRepMaxItems = 200;                    // оголошень на одну версію
 constexpr int kRepMaxPages = 14;                     // сторінок списку (по 15 оголошень)
 constexpr uint32_t kRepRetryMs = 30UL * 60 * 1000;   // повтор планового звіту після збою
+// Пауза перед кожною сторінкою списку FortiGuard (було 3 с; 26 запитів поспіль по ~1,2 с — без 429). На 429 — повтор
+// через kRepRetry429Ms
+constexpr uint32_t kRepPageDelayMs = 1000;
+constexpr uint32_t kRepRetry429Ms = 20000;
+// Зібрані для звіту оголошення кожної версії тримаються в PSRAM стільки: «Report (Medium/Low)» після Critical/High
+// (і повторний звіт) — без повторного завантаження
+constexpr uint32_t kRepCacheMs = 30UL * 60 * 1000;
 constexpr uint32_t kRepStack = 8192;
 // Застаріла гілка (решта продуктів): немає нових релізів понад стільки місяців; 0 — не перевіряти
 constexpr uint32_t kStaleMonthsDefault = 12;
@@ -131,7 +138,7 @@ constexpr int kPsirtCsafRetries = 3;
 // з фільтром рівня (&severity=5 Critical … 2 Low), окрема задача на час запиту
 constexpr int kSevListMax = 5;
 constexpr uint32_t kSevListStack = 8192;
-constexpr uint32_t kSevListPauseMs = 3000;   // між запитами платформ FortiClient (FortiGuard відповідає 429 на часті)                   // CSAF не завантажується — після стількох перевірок вирішуємо за текстом
+constexpr uint32_t kSevListPauseMs = 1000;   // між запитами платформ FortiClient (FortiGuard відповідає 429 на часті)                   // CSAF не завантажується — після стількох перевірок вирішуємо за текстом
 
 // ---------------- Telegram ----------------
 constexpr const char *kTgHost = "https://api.telegram.org";

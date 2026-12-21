@@ -1814,7 +1814,7 @@ static int rep_collect(int p, uint8_t plat, const char *ver, ListScan *s, Recent
             // fortiguard.fortinet.com відповідає 429 на часті запити — пауза між сторінками і повтор
             int st = -1;
             for (int attempt = 0; attempt < 3; attempt++) {
-                vTaskDelay(pdMS_TO_TICKS(attempt ? 20000 : 3000));
+                vTaskDelay(pdMS_TO_TICKS(attempt ? cfg::kRepRetry429Ms : cfg::kRepPageDelayMs));
                 memset(s, 0, offsetof(ListScan, own));
                 s->out = all + n;
                 s->max = max - n;
@@ -1854,6 +1854,66 @@ static int rep_collect(int p, uint8_t plat, const char *ver, ListScan *s, Recent
         }
     }
     return any_ok ? n : -1;
+}
+
+// Кеш зібраних оголошень (лише задача звіту — одночасно один звіт, без м'ютекса)
+struct RepCache {
+    int p;
+    uint8_t plat;
+    char ver[16];
+    int n;
+    int64_t at_ms;
+    Recent *items;   // PSRAM, n записів
+};
+static RepCache s_rcache[kPsCount * cfg::kRepMaxVersions];
+
+static int rep_collect_cached(int p, uint8_t plat, const char *ver, ListScan *s, Recent *all, int max, bool *partial)
+{
+    const int64_t now = esp_timer_get_time() / 1000;
+    for (RepCache &c : s_rcache) {
+        if (c.items && c.p == p && c.plat == plat && !strcmp(c.ver, ver) && now - c.at_ms < cfg::kRepCacheMs) {
+            const int n = c.n < max ? c.n : max;
+            memcpy(all, c.items, n * sizeof(Recent));
+            *partial = false;
+            ESP_LOGI(TAG, "Звіт: %s %s — з кешу (%d)", kPsName[p], ver, n);
+            return n;
+        }
+    }
+    const int n = rep_collect(p, plat, ver, s, all, max, partial);
+    if (n < 0 || *partial) {
+        return n;   // неповні дані не кешуємо
+    }
+    // Слот: той самий ключ, вільний або найстаріший
+    RepCache *slot = &s_rcache[0];
+    for (RepCache &c : s_rcache) {
+        if ((c.items && c.p == p && c.plat == plat && !strcmp(c.ver, ver)) || !c.items) {
+            slot = &c;
+            break;
+        }
+        if (c.at_ms < slot->at_ms) {
+            slot = &c;
+        }
+    }
+    free(slot->items);
+    slot->items = nullptr;
+    if (n > 0) {
+        slot->items = static_cast<Recent *>(ps_alloc(n * sizeof(Recent)));
+        if (!slot->items) {
+            return n;
+        }
+        memcpy(slot->items, all, n * sizeof(Recent));
+    } else {
+        slot->items = static_cast<Recent *>(ps_alloc(sizeof(Recent)));   // «немає оголошень» теж кешуємо
+        if (!slot->items) {
+            return n;
+        }
+    }
+    slot->p = p;
+    slot->plat = plat;
+    util_copy(slot->ver, sizeof(slot->ver), ver);
+    slot->n = n;
+    slot->at_ms = now;
+    return n;
 }
 
 static void rep_send(const char *text, uint8_t kb = 0)
@@ -1918,7 +1978,7 @@ static bool rep_build(bool minor, bool sched)
         int nv = rep_split(rs.ver[p], vers, cfg::kRepMaxVersions);
         for (int v = 0; v < nv; v++) {
             bool partial = false;
-            int n = rep_collect(p, plat, vers[v], s, all, cfg::kRepMaxItems, &partial);
+            int n = rep_collect_cached(p, plat, vers[v], s, all, cfg::kRepMaxItems, &partial);
             char vesc[24];
             util_copy(vesc, sizeof(vesc), vers[v]);
             if (n < 0) {

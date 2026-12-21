@@ -1580,9 +1580,12 @@ static void handle_command(const char *chat, const char *text, int64_t msg_id, b
         send_text(chat, "Невідома команда. /info — список команд");
         return;
     }
-    if (is_report_act(act) && in_group(chat) && !rep_session_ok(chat, from)) {
-        ask_reppw(c, act);
-        return;
+    if (is_report_act(act) && in_group(chat)) {
+        if (!rep_session_ok(chat, from)) {
+            ask_reppw(c, act);
+            return;
+        }
+        rep_session_start(chat, from);   // користується — продовжити ще на kRepSessionSec
     }
     char what[40];
     snprintf(what, sizeof(what), "/%s", cmd);
@@ -1747,8 +1750,10 @@ static void handle_callback(const char *chat, const char *id, const char *data, 
         answer_callback(id, alert);
         return;
     }
-    if (is_report_act(act) && in_group(chat) && !rep_session_ok(chat, from)) {
-        char alert[200];
+    if (is_report_act(act) && in_group(chat) && rep_session_ok(chat, from)) {
+        rep_session_start(chat, from);   // користується — продовжити ще на kRepSessionSec
+    } else if (is_report_act(act) && in_group(chat)) {
+        char alert[256];
         snprintf(alert, sizeof(alert), "🔒 Звіт захищено паролем: надішліть /report і введіть пароль звіту (кнопки діють %u хв після пароля).",
                  (unsigned)(cfg::kRepSessionSec / 60));
         answer_callback(id, alert);
