@@ -78,3 +78,5 @@ bool report_json(char *buf, size_t size);
 // /reportstatus (brief = false) і рядки для /status (brief = true)
 // brief — стан і розклад для /System; інакше — версії обладнання для /Report
 void report_status_text(char *buf, size_t size, bool brief);
+// Кнопка «Report фільтр» під /System: версії обладнання, задані для звіту
+void report_filter_text(char *buf, size_t size);

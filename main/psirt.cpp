@@ -2021,10 +2021,10 @@ static bool rep_build(bool minor, bool sched)
                             cfg::kPsirtListUrl, kListName[p][0], vesc);
             }
             if (!minor && !shown && !hidden) {
-                util_append(blk, cfg::kTgMsgSize, "✅ Critical і High немає\n");
+                util_append(blk, cfg::kTgMsgSize, "✅ Critical та High відсутні\n");
             }
             if (minor && !shown && !hidden) {
-                util_append(blk, cfg::kTgMsgSize, "✅ Medium і Low немає\n");
+                util_append(blk, cfg::kTgMsgSize, "✅ Medium та Low відсутні\n");
             }
             if (!minor) {
                 int maj = 0, mn = 0;
@@ -2559,6 +2559,25 @@ static void rep_next_str(const ReportSettings &rs, char *next, size_t size)
     util_fmt_datetime(static_cast<int64_t>(tg), next, size);
 }
 
+void report_filter_text(char *buf, size_t size)
+{
+    ReportSettings rs;
+    report_get_settings(&rs);
+    snprintf(buf, size, "📊 <b>Фільтр звіту</b>\n<b>Версії обладнання:</b>\n");
+    bool any = false;
+    for (int p = 0; p < kPsCount; p++) {
+        if (rs.ver[p][0]) {
+            any = true;
+            char e[cfg::kRepVerLen * 2];
+            util_html_escape(e, sizeof(e), rs.ver[p]);
+            util_append(buf, size, "%s — %s\n", kPsName[p], e);
+        }
+    }
+    if (!any) {
+        util_append(buf, size, "не задано\n\nВерсії задаються у веб-інтерфейсі: «Звіт» → «Звіт вразливостей».");
+    }
+}
+
 void report_status_text(char *buf, size_t size, bool brief)
 {
     ReportSettings rs;
@@ -2574,20 +2593,10 @@ void report_status_text(char *buf, size_t size, bool brief)
     }
     rep_next_str(rs, next, sizeof(next));
     if (!brief) {
-        // /Report: стан і розклад — у /System; тут версії обладнання (і кнопки звіту)
-        snprintf(buf, size, "📊 <b>Звіт вразливостей</b>\n<b>Версії обладнання:</b>\n");
+        // /Report: лише заголовок і кнопки звіту; версії обладнання — кнопка «Report фільтр» під /System
+        snprintf(buf, size, "📊 <b>Звіт вразливостей</b>");
         if (!any) {
-            util_append(buf, size, "не задано\n");
-        }
-        for (int p = 0; p < kPsCount; p++) {
-            if (rs.ver[p][0]) {
-                char e[cfg::kRepVerLen * 2];
-                util_html_escape(e, sizeof(e), rs.ver[p]);
-                util_append(buf, size, "%s — %s\n", kPsName[p], e);
-            }
-        }
-        if (!any) {
-            util_append(buf, size, "\nВерсії й розклад задаються у веб-інтерфейсі: «Звіт» → «Звіт вразливостей».");
+            util_append(buf, size, "\nВерсії обладнання не задано — вкажіть їх у веб-інтерфейсі: «Звіт» → «Звіт вразливостей».");
         }
         return;
     }

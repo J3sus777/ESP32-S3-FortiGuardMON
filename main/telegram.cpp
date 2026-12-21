@@ -342,6 +342,7 @@ static void add_keyboard(cJSON *root, int kb)
         row = kb_row(rows);
         kb_button(row, "🛡 Firmware фільтр", "s:ff");
         kb_button(row, "🚨 CVE фільтр", "s:cf");
+        kb_button(kb_row(rows), "📊 Report фільтр", "s:rf");
         row = kb_row(rows);
         kb_button(row, "🗑 Обнулити Firmware", "a:rf");
         kb_button(row, "🗑 Обнулити CVE", "a:rc");
@@ -730,6 +731,7 @@ enum TgAct : uint8_t {
     kActCveSev,      // кнопки «Останні 5 Critical / High / Medium / Low» (arg = продукт × 10 + рівень)
     kActFwFilter,    // кнопка «Firmware фільтр» під /System
     kActCveFilter,   // кнопка «CVE фільтр» під /System
+    kActRepFilter,   // кнопка «Report фільтр» під /System
     kActReport,      // сформувати звіт Critical/High
     kActReportLow,   // сформувати звіт Medium/Low
     kActCheckFw,     // ручна перевірка релізів (власник)
@@ -814,6 +816,7 @@ static bool act_owner_only(TgAct a)
     case kActOtaInstall:
     case kActFwFilter:
     case kActCveFilter:
+    case kActRepFilter:
     case kActClearAsk:
     case kActClear:
         return true;
@@ -1281,6 +1284,9 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
     case kActCveFilter:
         psirt_filter_text(buf, size);
         return kKbNone;
+    case kActRepFilter:
+        report_filter_text(buf, size);
+        return kKbNone;
     case kActRepStatus:
         report_status_text(buf, size, false);
         return kKbReport;
@@ -1667,6 +1673,8 @@ static bool parse_callback(const char *data, TgAct *act, int *arg)
             *act = kActFwFilter;   // «Firmware фільтр» під /System (лише власник)
         } else if (!strcmp(v, "cf")) {
             *act = kActCveFilter;  // «CVE фільтр» під /System
+        } else if (!strcmp(v, "rf")) {
+            *act = kActRepFilter;  // «Report фільтр» під /System
         } else {
             return false;
         }
