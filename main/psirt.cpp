@@ -11,6 +11,7 @@
 
 #include "cJSON.h"
 #include "esp_heap_caps.h"
+#include "sdkconfig.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -216,9 +217,19 @@ static void psirt_tg_done(uint8_t origin, const uint32_t *refs, size_t n, bool d
 }
 
 // Поставити сповіщення в чергу Telegram (чекати місця до kTgEnqueueWaitMs); refs — «в дорозі» до колбека.
-// false — черга (або множина «в дорозі») повна: нічого не позначено
-static bool ps_enqueue(const char *text, const uint32_t *refs, size_t n)
+// false — черга (або множина «в дорозі») повна: нічого не позначено. origin ≠ kTgOrigPsirt — тестова пачка (без «в дорозі»)
+static bool ps_enqueue(const char *text, const uint32_t *refs, size_t n, uint8_t origin = kTgOrigPsirt)
 {
+    if (origin != kTgOrigPsirt) {
+        TgSendOpts o;
+        o.html = text;
+        o.targets = kTgAll;
+        o.wait_ms = cfg::kTgEnqueueWaitMs;
+        o.origin = origin;
+        o.refs = refs;
+        o.nrefs = n;
+        return telegram_send_ex(o);
+    }
     {
         Guard g;
         if (s_inflight_n + n > cfg::kPsirtInflightMax) {
@@ -1261,7 +1272,8 @@ static void overflow_header(int n, int part, int parts, char *buf, size_t size)
     }
 }
 
-static int send_overflow(const PsItem *items, const int *idx, const int16_t *cvss, int n, char *text)
+static int send_overflow(const PsItem *items, const int *idx, const int16_t *cvss, int n, char *text,
+                         uint8_t origin = kTgOrigPsirt)
 {
     char line[480];
     char head[128];
@@ -1295,7 +1307,7 @@ static int send_overflow(const PsItem *items, const int *idx, const int16_t *cvs
             util_append(text, cfg::kTgMsgSize, "%s", line);
             refs[nr++] = items[idx[k]].hash;
         }
-        if (!ps_enqueue(text, refs, static_cast<size_t>(nr))) {
+        if (!ps_enqueue(text, refs, static_cast<size_t>(nr), origin)) {
             ESP_LOGW(TAG, "Зведення: частину %d/%d не поставлено в чергу — решту наступного разу", p + 1, parts);
             break;
         }
@@ -1526,6 +1538,97 @@ int psirt_run(char *summary, size_t size)
 
 void psirt_reset_history() { s_reset_req = true; }
 
+#if CONFIG_FG_TEST_HOOKS
+// ---------------------------------------------------------------------------
+// Тестова пачка (/testburst N): N фіктивних сповіщень тим самим шляхом, що й справжня перевірка — перші
+// kPsirtMaxNotifyPerCheck окремо, решта зведенням частинами. Колбек лише рахує і пише в журнал
+// ---------------------------------------------------------------------------
+static std::atomic<int> s_tb_done{0};
+static int s_tb_n = 0;
+static std::atomic<bool> s_tb_busy{false};
+
+static void test_tg_done(uint8_t origin, const uint32_t *refs, size_t n, bool delivered)
+{
+    (void)origin;
+    (void)refs;
+    const int done = s_tb_done += static_cast<int>(n);
+    ESP_LOGI(TAG, "Тестова пачка: оброблено записів ще %u (усього %d з %d), доставлено: %s", (unsigned)n, done, s_tb_n,
+             delivered ? "так" : "ні");
+}
+
+static void test_burst_task(void *)
+{
+    const int n = s_tb_n;
+    PsItem *items = static_cast<PsItem *>(ps_alloc(n * sizeof(PsItem)));
+    Advisory *adv = static_cast<Advisory *>(ps_alloc(sizeof(Advisory)));
+    char *text = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
+    if (items && adv && text) {
+        static const char *const kWords[] = {"Improper", "neutralization", "of", "input", "in", "FortiOS", "SSL-VPN",
+                                             "allows", "remote", "unauthenticated", "attacker", "to", "execute",
+                                             "arbitrary", "code", "via", "crafted", "HTTP", "requests"};
+        const int64_t now = time_now();
+        for (int i = 0; i < n; i++) {
+            PsItem &it = items[i];
+            memset(&it, 0, sizeof(it));
+            snprintf(it.id, sizeof(it.id), "FG-IR-99-%03d", i + 1);
+            const size_t want = 90 + static_cast<size_t>(i % 30);   // назви 90–119 символів, як у справжніх
+            for (int w = i; strlen(it.title) < want; w++) {
+                util_append(it.title, sizeof(it.title), "%s%s", it.title[0] ? " " : "", kWords[w % 19]);
+            }
+            it.title[want] = '\0';
+            snprintf(it.link, sizeof(it.link), "%s%s", kArticlePrefix, it.id);
+            it.ts = now;
+            it.cvss10 = 40 + (i * 7) % 60;
+            it.hash = util_fnv1a(it.id) ^ 0x7e57u;
+        }
+        const int single = n < cfg::kPsirtMaxNotifyPerCheck ? n : cfg::kPsirtMaxNotifyPerCheck;
+        int queued = 0;
+        for (int i = 0; i < single; i++) {
+            memset(adv, 0, sizeof(*adv));
+            adv->mask = product_bit(kFortiOS);
+            adv->cvss10 = items[i].cvss10;
+            snprintf(adv->cves, sizeof(adv->cves), "CVE-2099-%05d", 10000 + i);
+            snprintf(adv->impact, sizeof(adv->impact), "Execute unauthorized code or commands");
+            snprintf(adv->affected, sizeof(adv->affected), "• FortiOS 7.4.0 — 7.4.8\n• FortiOS 7.2 all versions\n");
+            snprintf(adv->fixed, sizeof(adv->fixed), "• FortiOS 7.4.9 або новіша\n");
+            build_text(items[i], *adv, true, text, cfg::kTgMsgSize);
+            if (ps_enqueue(text, &items[i].hash, 1, kTgOrigTest)) {
+                queued++;
+            }
+        }
+        if (n > single) {
+            int idx[cfg::kPsirtMaxItems];
+            int16_t cvss[cfg::kPsirtMaxItems];
+            for (int i = single; i < n; i++) {
+                idx[i - single] = i;
+                cvss[i - single] = static_cast<int16_t>(items[i].cvss10);
+            }
+            queued += send_overflow(items, idx, cvss, n - single, text, kTgOrigTest);
+        }
+        ESP_LOGI(TAG, "Тестова пачка: %d записів, поставлено в чергу %d", n, queued);
+    }
+    free(items);
+    free(adv);
+    free(text);
+    s_tb_busy = false;
+    vTaskDelete(nullptr);
+}
+
+bool psirt_test_burst(int n)
+{
+    if (n < 1 || n > static_cast<int>(cfg::kPsirtMaxItems) || s_tb_busy.exchange(true)) {
+        return false;
+    }
+    s_tb_n = n;
+    s_tb_done = 0;
+    if (xTaskCreate(test_burst_task, "fgtest", 8192, nullptr, 3, nullptr) != pdPASS) {
+        s_tb_busy = false;
+        return false;
+    }
+    return true;
+}
+#endif
+
 bool psirt_request_test(int prod)
 {
     if (prod < 0 || prod >= kProductCount) {
@@ -1727,6 +1830,9 @@ void psirt_init()
     configASSERT(s_mtx);
     telegram_set_done_cb(kTgOrigPsirt, psirt_tg_done);
     telegram_set_done_cb(kTgOrigReport, rep_tg_done);
+#if CONFIG_FG_TEST_HOOKS
+    telegram_set_done_cb(kTgOrigTest, test_tg_done);
+#endif
     report_load();
     s_known = static_cast<uint32_t *>(ps_alloc(cfg::kPsirtKnownMax * sizeof(uint32_t)));
     configASSERT(s_known);

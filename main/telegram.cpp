@@ -14,6 +14,7 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -2106,6 +2107,17 @@ static void handle_command(const char *chat, const char *text, int64_t msg_id, b
         }
     }
     ESP_LOGI(TAG, "Команда /%s з чату %s", cmd, chat);
+#if CONFIG_FG_TEST_HOOKS
+    // Прихована тестова команда власника: /testburst N — N фіктивних сповіщень у чергу (CONFIG_FG_TEST_HOOKS)
+    if (!strcmp(cmd, "testburst")) {
+        if (sender_owner) {
+            const int n = *p == ' ' ? atoi(p + 1) : 12;
+            send_text(chat, psirt_test_burst(n) ? "🧪 Тестова пачка поставлена у формування — див. журнал"
+                                                : "🧪 Тестова пачка: N від 1 до 80, або попередня ще формується");
+        }
+        return;
+    }
+#endif
     const TgCtx c = {chat, msg_id, sender_owner, from};
     TgAct act;
     int arg;

@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "products.h"
+#include "sdkconfig.h"
 
 struct PsirtSettings {
     uint16_t notify;      // біти Product: сповіщати про нові вразливості продукту (NVS "ps_notify"; FortiClient — вибрані платформи)
@@ -13,6 +14,10 @@ struct PsirtSettings {
 };
 
 void psirt_init();
+#if CONFIG_FG_TEST_HOOKS
+// Тестова пачка: n (1–kPsirtMaxItems) фіктивних сповіщень у чергу Telegram (окрема задача). false — уже триває
+bool psirt_test_burst(int n);
+#endif
 
 void psirt_get_settings(PsirtSettings *out);
 bool psirt_save_settings(const PsirtSettings &in, char *err, size_t err_size);
