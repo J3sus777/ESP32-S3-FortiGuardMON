@@ -373,6 +373,23 @@ void ota_version_text(char *buf, size_t size)
     }
 }
 
+void ota_status_line(char *buf, size_t size)
+{
+    char latest[sizeof(s_latest)];
+    bool newer;
+    taskENTER_CRITICAL(&s_mux);
+    memcpy(latest, s_latest, sizeof(latest));
+    newer = s_latest_newer;
+    taskEXIT_CRITICAL(&s_mux);
+    if (newer) {
+        snprintf(buf, size, "⚠️ Рекомендовано оновити прошивку (доступна %s)", latest);
+    } else if (latest[0]) {
+        snprintf(buf, size, "✅ Актуальна прошивка");
+    } else {
+        snprintf(buf, size, "❔ Актуальність прошивки ще не перевірено (GitHub не відповідав)");
+    }
+}
+
 void ota_json(char *buf, size_t size)
 {
     char msg[sizeof(s_msg)];

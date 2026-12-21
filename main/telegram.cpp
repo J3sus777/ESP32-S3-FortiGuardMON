@@ -1149,7 +1149,9 @@ static void build_system(char *buf, size_t size)
     char *h = static_cast<char *>(ps_alloc(1536));
     if (h) {
         health_summary_text(h, 1536);
-        appendf(buf, size, &o, "%s\n\n", h);
+        char ol[128];
+        ota_status_line(ol, sizeof(ol));
+        appendf(buf, size, &o, "%s%s\n\n", h, ol);
         free(h);
     }
     if (web_server_enabled()) {
