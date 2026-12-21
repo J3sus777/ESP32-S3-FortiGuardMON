@@ -805,7 +805,36 @@ static void append_esc(char *buf, size_t size, const char *text)
     }
 }
 
-static void build_text(const PsItem &it, const Advisory &a, bool test, char *buf, size_t size)
+// Перелік («Уражені версії», «Виправлення»): не довше max байтів — цілими рядками і «… (повністю — у статті)»
+static void append_list(char *buf, size_t size, const char *title, const char *list, size_t max)
+{
+    if (!list[0]) {
+        return;
+    }
+    util_append(buf, size, "\n<b>%s</b>\n", title);
+    const size_t l = strlen(list);
+    if (l <= max) {
+        append_esc(buf, size, list);
+        return;
+    }
+    char tmp[sizeof(Advisory::affected)];
+    size_t cut = 0;
+    for (size_t i = 0; i < l && i < max && i < sizeof(tmp) - 1; i++) {
+        if (list[i] == '\n') {
+            cut = i + 1;
+        }
+    }
+    memcpy(tmp, list, cut);
+    tmp[cut] = '\0';
+    append_esc(buf, size, tmp);
+    util_append(buf, size, "… (повністю — у статті)\n");
+}
+
+// Скорочення задовгого сповіщення: рівень 0 — повністю; далі — коротший опис, потім коротші переліки
+static const uint16_t kDescMax[] = {359, 180, 0, 0, 0};
+static const uint16_t kListMax[] = {700, 700, 400, 200, 0};
+
+static void build_text_lv(const PsItem &it, const Advisory &a, bool test, char *buf, size_t size, int lv)
 {
     int cvss = a.cvss10 >= 0 ? a.cvss10 : it.cvss10;
     char date[24];
@@ -847,12 +876,13 @@ static void build_text(const PsItem &it, const Advisory &a, bool test, char *buf
         util_append(buf, size, "\n");
     }
     const char *descr = a.summary[0] ? a.summary : it.desc;
-    if (descr[0]) {
+    if (descr[0] && kDescMax[lv]) {
         char d[360];
-        util_copy(d, sizeof(d), descr);
+        const size_t dmax = static_cast<size_t>(kDescMax[lv]) + 1;
+        util_copy(d, dmax < sizeof(d) ? dmax : sizeof(d), descr);
         // Не обрізати посередині UTF-8 символу
         size_t l = strlen(d);
-        if (l == sizeof(d) - 1) {
+        if (l < strlen(descr)) {
             while (l > 0 && (static_cast<unsigned char>(d[l - 1]) & 0xC0) == 0x80) {
                 l--;
             }
@@ -869,17 +899,25 @@ static void build_text(const PsItem &it, const Advisory &a, bool test, char *buf
             util_append(buf, size, "</i>\n");
         }
     }
-    if (a.affected[0]) {
-        util_append(buf, size, "\n<b>Уражені версії:</b>\n");
-        append_esc(buf, size, a.affected);
-    }
-    if (a.fixed[0]) {
-        util_append(buf, size, "\n<b>Виправлення:</b>\n");
-        append_esc(buf, size, a.fixed);
-    }
+    append_list(buf, size, "Уражені версії:", a.affected, kListMax[lv]);
+    append_list(buf, size, "Виправлення:", a.fixed, kListMax[lv]);
     util_append(buf, size, "\nОпубліковано: %s\n", date);
     util_append(buf, size, "📄 <a href=\"%s\">Стаття FortiGuard PSIRT %s</a>", it.link[0] ? it.link : kArticlePrefix,
                 it.id);
+}
+
+// Сповіщення про вразливість не довше ліміту Telegram (kTgVisibleMax): задовге — скоротити спершу опис, потім
+// «Уражені версії» і «Виправлення»; посилання на статтю лишається завжди
+static void build_text(const PsItem &it, const Advisory &a, bool test, char *buf, size_t size)
+{
+    constexpr int kLevels = sizeof(kDescMax) / sizeof(kDescMax[0]);
+    for (int lv = 0; lv < kLevels; lv++) {
+        build_text_lv(it, a, test, buf, size, lv);
+        if (util_tg_visible_len(buf) <= cfg::kTgVisibleMax && strstr(buf, "📄 <a href=")) {
+            return;
+        }
+        ESP_LOGW(TAG, "%s: сповіщення задовге — скорочую (рівень %d)", it.id, lv + 1);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1681,12 +1719,14 @@ bool psirt_json(char *buf, size_t size)
 }
 
 static void report_load();
+static void rep_tg_done(uint8_t origin, const uint32_t *refs, size_t n, bool delivered);
 
 void psirt_init()
 {
     s_mtx = xSemaphoreCreateMutex();
     configASSERT(s_mtx);
     telegram_set_done_cb(kTgOrigPsirt, psirt_tg_done);
+    telegram_set_done_cb(kTgOrigReport, rep_tg_done);
     report_load();
     s_known = static_cast<uint32_t *>(ps_alloc(cfg::kPsirtKnownMax * sizeof(uint32_t)));
     configASSERT(s_known);
@@ -1739,6 +1779,20 @@ static int64_t s_rep_retry_ms = 0;
 static char s_rep_chat[24];
 static bool s_rep_minor = false;
 static bool s_rep_sched = false;
+// Доставка звіту (під Guard): частини — окремі повідомлення черги з refs = {номер звіту}. rep_ts / rep_key
+// зберігаються лише тоді, коли Telegram підтвердив усі частини (rep_tg_done)
+struct RepDelivery {
+    uint32_t seq;      // номер поточного звіту
+    int parts;         // поставлено в чергу
+    int done;          // оброблено (доставлено або остаточна помилка)
+    int ok;            // з них доставлено
+    bool built;        // формування завершено — частин більше не буде
+    bool build_ok;     // дані отримано (rep_build повернув true)
+    bool enq_fail;     // частину не вдалося поставити в чергу
+    bool await;        // чекаємо підтвердження
+    bool sched;        // плановий
+};
+static RepDelivery s_rd;
 
 // FwProduct для рекомендації версії (FortiClient — перша вибрана платформа)
 static int rep_fw_prod(int p, uint8_t plat)
@@ -1925,6 +1979,12 @@ static int rep_collect_cached(int p, uint8_t plat, const char *ver, ListScan *s,
 static void rep_send(const char *text, uint8_t kb = 0)
 {
     // Звіт формується лише з паролем звіту (rep_start); видалиться через 30 хв. Повна черга — чекати місця
+    uint32_t seq;
+    {
+        Guard g;
+        seq = s_rd.seq;
+        s_rd.parts++;   // до постановки: колбек може спрацювати раніше, ніж ми повернемося
+    }
     TgSendOpts o;
     o.chat = s_rep_chat[0] ? s_rep_chat : nullptr;
     o.targets = kTgAll;
@@ -1932,13 +1992,23 @@ static void rep_send(const char *text, uint8_t kb = 0)
     o.kb = kb;
     o.temp = true;
     o.wait_ms = cfg::kTgEnqueueWaitMs;
-    telegram_send_ex(o);
+    o.origin = kTgOrigReport;
+    o.refs = &seq;
+    o.nrefs = 1;
+    if (!telegram_send_ex(o)) {
+        Guard g;
+        s_rd.parts--;
+        s_rd.enq_fail = true;
+        ESP_LOGW(TAG, "Звіт: частину не поставлено в чергу Telegram");
+    }
 }
 
-// Дописати блок у повідомлення; не вміщується — надіслати накопичене і почати нове
+// Дописати блок у повідомлення; не вміщується (байти kTgMsgSize або видимі символи kTgVisibleMax) — надіслати
+// накопичене і почати нове
 static void rep_add(char *msg, const char *block)
 {
-    if (strlen(msg) + strlen(block) + 1 >= cfg::kTgMsgSize) {
+    if (msg[0] && (strlen(msg) + strlen(block) + 1 >= cfg::kTgMsgSize ||
+                   util_tg_visible_len(msg) + util_tg_visible_len(block) > cfg::kTgVisibleMax)) {
         rep_send(msg);
         msg[0] = '\0';
     }
@@ -2009,6 +2079,8 @@ static bool rep_build(bool minor, bool sched)
                 util_append(blk, cfg::kTgMsgSize, "⚠️ <i>Частину даних отримати не вдалося — перелік може бути неповним</i>\n");
             }
             int shown = 0, hidden = 0;
+            // Блок версії — не більше kTgVisibleMax − 300 видимих символів (запас на рекомендацію й «… і ще N»)
+            size_t blk_vis = util_tg_visible_len(blk);
             for (int want = minor ? 2 : 4; minor ? want >= 1 : want >= 3; want--) {
                 for (int i = 0; i < n; i++) {
                     if (all[i].sev != want) {
@@ -2020,8 +2092,10 @@ static bool rep_build(bool minor, bool sched)
                     snprintf(line, sizeof(line), "%s <a href=\"%s%s\">%s</a> %s%s%s\n",
                              want == 4 ? "🔴" : want == 3 ? "🟠" : want == 2 ? "🟡" : "🟢", kArticlePrefix, all[i].id,
                              all[i].id, t, all[i].cve[0] ? " · " : "", all[i].cve);
-                    if (strlen(blk) + strlen(line) + 400 < cfg::kTgMsgSize) {
+                    const size_t lv = util_tg_visible_len(line);
+                    if (strlen(blk) + strlen(line) + 400 < cfg::kTgMsgSize && blk_vis + lv <= cfg::kTgVisibleMax - 300) {
                         util_append(blk, cfg::kTgMsgSize, "%s", line);
+                        blk_vis += lv;
                         shown++;
                     } else {
                         hidden++;
@@ -2107,6 +2181,47 @@ static uint32_t rep_key(uint8_t freq, time_t target)
     return static_cast<uint32_t>((d.tm_year + 1900) * 10000 + (d.tm_mon + 1) * 100 + d.tm_mday) + freq * 100000000u;
 }
 
+// Звіт сформовано і всі частини оброблено (під Guard): rep_ts / rep_key — лише якщо дані отримано і Telegram
+// підтвердив доставку всіх частин; інакше плановий — повтор через kRepRetryMs
+static void rep_finish_locked()
+{
+    if (!s_rd.await || !s_rd.built || s_rd.done < s_rd.parts) {
+        return;
+    }
+    s_rd.await = false;
+    const bool delivered = !s_rd.enq_fail && s_rd.ok == s_rd.parts;
+    if (s_rd.build_ok && delivered) {
+        const int64_t now = time_now();
+        s_rep_last_ts = now;
+        storage_set_blob("rep_ts", &s_rep_last_ts, sizeof(s_rep_last_ts));
+        if (s_rd.sched) {
+            s_rep_last_key = rep_key(s_rep.freq, rep_target(s_rep, static_cast<time_t>(now), 0));
+            storage_set_u32("rep_key", s_rep_last_key);
+        }
+        s_rep_retry_ms = 0;
+        ESP_LOGI(TAG, "Звіт вразливостей доставлено (частин: %d)", s_rd.parts);
+    } else if (s_rd.sched) {
+        s_rep_retry_ms = esp_timer_get_time() / 1000 + cfg::kRepRetryMs;
+        ESP_LOGW(TAG, "Плановий звіт %s — повтор за %u хв", s_rd.build_ok ? "не доставлено" : "не вдався",
+                 (unsigned)(cfg::kRepRetryMs / 60000));
+    } else if (!delivered) {
+        ESP_LOGW(TAG, "Звіт вразливостей не доставлено (доставлено частин: %d з %d)", s_rd.ok, s_rd.parts);
+    }
+}
+
+// Колбек Telegram: частину звіту оброблено
+static void rep_tg_done(uint8_t origin, const uint32_t *refs, size_t n, bool delivered)
+{
+    (void)origin;
+    Guard g;
+    if (!n || refs[0] != s_rd.seq || !s_rd.await) {
+        return;   // частина попереднього звіту (поточний уже інший)
+    }
+    s_rd.done++;
+    s_rd.ok += delivered ? 1 : 0;
+    rep_finish_locked();
+}
+
 static void report_task(void *)
 {
     health_task_beat(kTaskReport);   // далі — на кожній сторінці списку
@@ -2114,23 +2229,26 @@ static void report_task(void *)
     const bool sched = s_rep_sched;
     ESP_LOGI(TAG, "Звіт вразливостей (%s, %s) — формую", minor ? "Medium і Low" : "Critical і High",
              sched ? "плановий" : "на запит");
+    {
+        Guard g;
+        s_rd.seq++;
+        s_rd.parts = s_rd.done = s_rd.ok = 0;
+        s_rd.built = s_rd.build_ok = s_rd.enq_fail = false;
+        s_rd.await = true;
+        s_rd.sched = sched;
+    }
     bool ok = rep_build(minor, sched);
-    const int64_t now = time_now();
-    if (ok) {
-        s_rep_last_ts = now;
-        storage_set_blob("rep_ts", &s_rep_last_ts, sizeof(s_rep_last_ts));
-        if (sched) {
-            Guard g;
-            s_rep_last_key = rep_key(s_rep.freq, rep_target(s_rep, static_cast<time_t>(now), 0));
-            storage_set_u32("rep_key", s_rep_last_key);
-        }
-        s_rep_retry_ms = 0;
-    } else if (sched) {
-        s_rep_retry_ms = esp_timer_get_time() / 1000 + cfg::kRepRetryMs;
-        ESP_LOGW(TAG, "Плановий звіт не вдався — повтор за %u хв", (unsigned)(cfg::kRepRetryMs / 60000));
+    int parts;
+    {
+        Guard g;
+        s_rd.built = true;
+        s_rd.build_ok = ok;
+        parts = s_rd.parts;
+        rep_finish_locked();   // частин немає або всі вже доставлено — одразу
     }
     health_task_done(kTaskReport);
-    ESP_LOGI(TAG, "Звіт вразливостей: %s", ok ? "надіслано" : "не вдалося");
+    ESP_LOGI(TAG, "Звіт вразливостей: %s, частин у черзі Telegram: %d", ok ? "сформовано" : "дані отримати не вдалося",
+             parts);
     s_rep_busy = false;
     vTaskDelete(nullptr);
 }
@@ -2423,10 +2541,15 @@ void report_tick()
 {
     ReportSettings r;
     uint32_t last;
+    bool awaiting;
     {
         Guard g;
         r = s_rep;
         last = s_rep_last_key;
+        awaiting = s_rd.await && s_rd.sched;   // плановий звіт ще доставляється
+    }
+    if (awaiting) {
+        return;
     }
     if (r.freq == kRepOff || !time_is_synced() || !g_have_ip || s_rep_busy || !auth_has_reppw()) {
         return;   // без пароля звіту плановий звіт не надсилається

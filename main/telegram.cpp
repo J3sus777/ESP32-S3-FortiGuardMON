@@ -538,6 +538,10 @@ static StepRes send_step(const char *chat, const char *text, int kb, bool temp, 
     const char *body = text;
     bool plain_part = false;
     int nparts = 1;
+    // Страховка для будь-якого повідомлення (і відповідей на команди): довше ліміту Telegram — одразу частинами
+    if (!d.vis_max && d.part == 0 && util_tg_visible_len(text) > cfg::kTgVisibleMax) {
+        d.vis_max = static_cast<uint16_t>(cfg::kTgVisibleMax);
+    }
     if (d.vis_max) {
         nparts = msg_part(text, d.vis_max, d.part, &plain_part);
         if (d.part >= nparts) {
