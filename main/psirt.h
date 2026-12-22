@@ -19,6 +19,8 @@ void psirt_init();
 bool psirt_test_burst(int n);
 // Забути n найновіших відомих оголошень — наступна перевірка надішле їх справжнім шляхом. Повертає, скільки забуто
 int psirt_test_forget(int n);
+// Зменшити збережену дату перегляду n оголошень — наступна перевірка вважатиме їх оновленими. Повертає, скільки змінено
+int psirt_test_rev(int n);
 #endif
 
 void psirt_get_settings(PsirtSettings *out);
@@ -49,6 +51,8 @@ struct ReportSettings {
     uint8_t mday;                  // раз на місяць: 1–31 (якщо днів у місяці менше — останній день)
 };
 void report_get_settings(ReportSettings *out);
+// Версії продукту з налаштувань ("7.4.8, 7.2.11"), до cfg::kRepMaxVersions; повертає кількість, -1 — помилка формату
+int report_split(const char *in, char out[][16], int max);
 bool report_save_settings(const ReportSettings &in, char *err, size_t err_size);
 // Результат report_request
 enum RepReq {

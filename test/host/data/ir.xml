@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+<channel>
+<item>
+<title>Short title 26-280</title>
+<link>https://fortiguard.fortinet.com/psirt/FG-IR-26-280</link>
+<description><![CDATA[
+<p>
+ <strong>
+  CVSSv3 Score:
+ </strong>
+ 9.8
+</p>
+<p>
+ Short description. This vulnerability is currently under active exploitation.
+</p>
+<p>
+ <em>
+  Revised on 2026-12-18 00:00:00
+ </em>
+</p>
+]]></description>
+<pubDate>Wed, 09 Dec 2026 00:00:00 -0700</pubDate><csaf:link>https://filestore.fortinet.com/fortiguard/psirt/csaf_path-confusion-vulnerability-in-gui_fg-ir-26-280.json</csaf:link>
+</item>
+<item>
+<title>Short title 26-291</title>
+<link>https://fortiguard.fortinet.com/psirt/FG-IR-26-291</link>
+<description><![CDATA[
+<p>
+ <strong>
+  CVSSv3 Score:
+ </strong>
+ 7.5
+</p>
+<p>
+ Short description. 
+</p>
+<p>
+ <em>
+  Revised on 2026-12-10 00:00:00
+ </em>
+</p>
+]]></description>
+<pubDate>Wed, 09 Dec 2026 00:00:00 -0700</pubDate><csaf:link>https://filestore.fortinet.com/fortiguard/psirt/csaf_missing-release-of-memory-after-effective-lifetime-in-iked_fg-ir-26-291.json</csaf:link>
+</item>
+<item>
+<title>Short title 26-278</title>
+<link>https://fortiguard.fortinet.com/psirt/FG-IR-26-278</link>
+<description><![CDATA[
+<p>
+ <strong>
+  CVSSv3 Score:
+ </strong>
+ 8.1
+</p>
+<p>
+ Short description. 
+</p>
+<p>
+ <em>
+  Revised on 2026-12-08 00:00:00
+ </em>
+</p>
+]]></description>
+<pubDate>Wed, 18 Nov 2026 00:00:00 -0700</pubDate><csaf:link>https://filestore.fortinet.com/fortiguard/psirt/csaf_java4shell-vulnerability-cve-2026-114938_fg-ir-26-278.json</csaf:link>
+</item>
+<item>
+<title>Short title 26-182</title>
+<link>https://fortiguard.fortinet.com/psirt/FG-IR-26-182</link>
+<description><![CDATA[
+<p>
+ <strong>
+  CVSSv3 Score:
+ </strong>
+ 2.1
+</p>
+<p>
+ Short description. 
+</p>
+<p>
+ <em>
+  Revised on 2026-12-04 00:00:00
+ </em>
+</p>
+]]></description>
+<pubDate>Tue, 13 Oct 2026 00:00:00 -0700</pubDate><csaf:link>https://filestore.fortinet.com/fortiguard/psirt/csaf_double-free-in-signal-handler_fg-ir-26-182.json</csaf:link>
+</item>
+<item>
+<title>Short title 25-122</title>
+<link>https://fortiguard.fortinet.com/psirt/FG-IR-25-122</link>
+<description><![CDATA[
+<p>
+ <strong>
+  CVSSv3 Score:
+ </strong>
+ 5.7
+</p>
+<p>
+ Short description. 
+</p>
+<p>
+ <em>
+  Revised on 2026-11-18 00:00:00
+ </em>
+</p>
+]]></description>
+<pubDate>Tue, 11 Mar 2025 00:00:00 -0700</pubDate><csaf:link>https://filestore.fortinet.com/fortiguard/psirt/csaf_pre-authentication-denial-of-service-attack-in-openssh-cve-2025-26466_fg-ir-25-122.json</csaf:link>
+</item>
+<item>
+<title>Short title 26-273</title>
+<link>https://fortiguard.fortinet.com/psirt/FG-IR-26-273</link>
+<description><![CDATA[
+<p>
+ <strong>
+  CVSSv3 Score:
+ </strong>
+ 9.0
+</p>
+<p>
+ Short description. 
+</p>
+<p>
+ <em>
+  Revised on 2026-11-16 00:00:00
+ </em>
+</p>
+]]></description>
+<pubDate>Tue, 10 Nov 2026 00:00:00 -0700</pubDate><csaf:link>https://filestore.fortinet.com/fortiguard/psirt/csaf_unauthenticated-adjacent-command-execution-via-ha_fg-ir-26-273.json</csaf:link>
+</item>
+</channel>
+</rss>

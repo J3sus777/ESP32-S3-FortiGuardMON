@@ -45,6 +45,8 @@ constexpr const char *kFswChangeLogPath = "/831496/change-log";
 constexpr int kRnDatePerCheck = 8;   // скільки дат Release Notes (Change log / PDF) шукати за одну перевірку
 // Product Lifecycle Fortinet (кінець розробки й підтримки кожної гілки прошивки) — раз на добу
 constexpr const char *kLifecycleUrl = "https://support.fortinet.com/rss/Software.xml";
+// Нагадування про кінець підтримки гілок введених версій: за скільки днів (спадний порядок, останній — у день закінчення)
+constexpr uint8_t kEolRemindDays[] = {90, 30, 7, 0};
 constexpr uint32_t kEolEveryMs = 24UL * 3600 * 1000;
 // Джерело даних (прошивки, PSIRT, Product Lifecycle) недоступне стільки — сповіщення власнику і в групу
 constexpr int64_t kHealthAlertSec = 7LL * 24 * 3600;
@@ -127,6 +129,8 @@ constexpr int kFctDocsBranches = 3;                    // фільтр поро�
 constexpr uint32_t kFctDocsEveryMs = 12UL * 3600 * 1000;   // docs.fortinet.com для FortiClient — раз на 12 год
 constexpr int kFosMaxNotifyPerCheck = 5;               // більше нових за раз — одним зведеним повідомленням
 constexpr size_t kRnTitleScanBytes = 32 * 1024;        // скільки читати зі сторінки Release Notes до <title>
+constexpr int64_t kReissueMaxAgeSec = 14LL * 24 * 3600;   // повторний випуск, старіший за це, — запам'ятати мовчки
+constexpr size_t kReissueMax = 16;                       // повторних випусків за одну перевірку (і в дорозі)
 constexpr size_t kRnPendingMax = 8;                    // релізи, чиї Release Notes ще не опубліковано
 constexpr int64_t kRnPendingMaxSec = 14LL * 24 * 3600; // скільки чекати на Release Notes
 constexpr int kHttpTimeoutMs = 15000;
@@ -149,7 +153,8 @@ constexpr size_t kPsirtLostMax = 64;                   // Advisory: рядки �
 constexpr size_t kPsirtLineLen = 200;                  // один рядок переліку версій
 constexpr int kPsirtCvesShown = 10;                    // CVE у сповіщенні, далі «і ще N»
 constexpr size_t kPsirtProdsLen = 200;                 // назви всіх продуктів через кому (138 Б) + платформи FortiClient
-constexpr size_t kPsirtOvLineLen = 768;                // рядок зведення: посилання, назви продуктів, назва оголошення
+constexpr size_t kPsirtHwLen = 1024;                   // рядки 🎯 / ✅ / ❔: до 3 версій кожного продукту
+constexpr size_t kPsirtRowLen = 768 + kPsirtHwLen + 256;   // запис зведення: посилання, продукти, назва, зміни, 🎯
 constexpr const char *kPsirtListUrl = "https://fortiguard.fortinet.com/psirt?product=";   // список оголошень продукту
 constexpr const char *kPsirtArticleUrl = "https://fortiguard.fortinet.com/psirt/";   // + FG-IR-yy-nnn
 constexpr const char *kPsirtCsafPrefix = "https://filestore.fortinet.com/fortiguard/psirt/csaf_";   // посилання на CSAF у статті
@@ -157,6 +162,8 @@ constexpr uint32_t kPsirtListEveryMs = 12UL * 3600 * 1000;   // доповнен
 constexpr int kPsirtCsafRetries = 3;
 // Оголошення «в дорозі»: поставлено в чергу Telegram, доставку ще не підтверджено (відомим стане після підтвердження)
 constexpr size_t kPsirtInflightMax = 64;
+constexpr int64_t kPsirtOldSec = 30LL * 24 * 3600;     // нове для плати, але опубліковане за стільки до перегляду — «Оновлена»
+constexpr int kPsirtSeedFailMax = 3;                   // перше заповнення ps_rev: стільки CSAF поспіль недоступні — далі без них
 // Кнопки «Останні 5 Critical / High / Medium / Low» під вразливостями продукту: перша сторінка списку FortiGuard
 // з фільтром рівня (&severity=5 Critical … 2 Low), окрема задача на час запиту
 constexpr int kSevListMax = 5;

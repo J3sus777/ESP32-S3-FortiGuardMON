@@ -1,0 +1,49 @@
+# Перевірка кожного pull request і main: host-тести і збірка прошивки (звичайна й з тестовими командами)
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: sh test/host/run.sh
+
+  firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: espressif/idf:v6.1.1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      # GitHub не запускає entrypoint образу — середовище ESP-IDF вмикаємо самі
+      - name: Збірка (CONFIG_FG_TEST_HOOKS=n і =y)
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          . "$IDF_PATH/export.sh"
+          for hooks in n y; do
+            dir="$PWD/build_$hooks"
+            mkdir -p "$dir"
+            echo "CONFIG_FG_TEST_HOOKS=$hooks" > "$dir/hooks.defaults"
+            idf.py -B "$dir" -D SDKCONFIG="$dir/sdkconfig" \
+              -D SDKCONFIG_DEFAULTS="$PWD/sdkconfig.defaults;$dir/hooks.defaults" build
+            if [ "$hooks" = y ]; then
+              grep -q '^CONFIG_FG_TEST_HOOKS=y' "$dir/sdkconfig"
+            else
+              grep -q '^# CONFIG_FG_TEST_HOOKS is not set' "$dir/sdkconfig"
+            fi
+          done
