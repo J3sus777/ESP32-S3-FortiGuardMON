@@ -722,6 +722,198 @@ static void test_burst()
     CHECK_EQ_INT(lines, 30);
 }
 
+// ---------------------------------------------------------------------------
+// 3. Переліки версій і CVE — без тихого обрізання
+// ---------------------------------------------------------------------------
+// Рядки розділу повідомлення «title» (до порожнього рядка)
+static Strs section(const std::string &t, const std::string &title)
+{
+    Strs o;
+    const std::string h = "<b>" + title + "</b>\n";
+    size_t p = t.find(h);
+    if (p == std::string::npos) {
+        return o;
+    }
+    p += h.size();
+    while (p < t.size() && t[p] != '\n') {
+        const size_t e = t.find('\n', p);
+        o.push_back(t.substr(p, e - p));
+        p = e + 1;
+    }
+    return o;
+}
+
+static const char *const kAffTitle = "Уражені версії:";
+static const char *const kFixTitle = "Виправлення:";
+
+// Одне оголошення -> текст сповіщення
+static std::string one_message(const std::vector<Vuln> &v, const std::string &desc = "Short text.")
+{
+    reset();
+    set_feed({{"FG-IR-26-900", "Test title", 9, "5.7", desc, make_csaf(true, v)}});
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), 1);
+    const std::string t = g_tg.empty() ? "" : g_tg[0].text;
+    CHECK(util_tg_visible_len(t.c_str()) <= cfg::kTgVisibleMax);
+    CHECK(t.size() < cfg::kTgMsgSize);
+    CHECK(has(t, "📄 <a href=\"https://fortiguard.fortinet.com/psirt/FG-IR-26-900\">Стаття FortiGuard PSIRT FG-IR-26-900</a>"));
+    return t;
+}
+
+// Продукт -> гілки "7.0", "7.1", … (по рядку уражених версій і виправлень на гілку), окремою вразливістю на продукт
+static std::vector<Vuln> many(const Strs &products, int branches, const std::string &summary)
+{
+    std::vector<Vuln> o;
+    for (const std::string &p : products) {
+        Vuln v = {"CVE-2026-1", {p}, 5.7, "MEDIUM", {}, "", summary};
+        for (int b = 0; b < branches; b++) {
+            const std::string br = "7." + std::to_string(b);
+            v.affected.push_back(p + " >=" + br + ".0|<=" + br + ".12");
+            v.fixed += (b ? "\n" : "") + p + " " + br + ": Upgrade to " + br + ".13 or above";
+        }
+        o.push_back(v);
+    }
+    return o;
+}
+
+static const std::string kLongText = [] {
+    std::string s;
+    while (s.size() < 600) {
+        s += "Long description of the problem. ";
+    }
+    return s;
+}();
+
+static void test_lists_122()
+{
+    // FG-IR-25-122 (OpenSSH): продукти й версії — як у справжньому CSAF
+    const std::string mig = ": Migrate to a fixed release", na = ": Not Applicable";
+    const std::string t = one_message({
+        {"CVE-2025-26466", {"FortiADC"}, 5.7, "MEDIUM", {"FortiADC 7.6.1"}, "FortiADC 7.6: Upgrade to 7.6.2 or above", ""},
+        {"CVE-2025-26466", {"FortiAnalyzer"}, 5.7, "MEDIUM",
+         {"FortiAnalyzer >=7.6.0|<=7.6.2", "FortiAnalyzer >=7.4.3|<=7.4.6", "FortiAnalyzer >=7.2.5|<=7.2.10",
+          "FortiAnalyzer >=7.0.12|<=7.0.16", "FortiAnalyzer >=6.4.14|<=6.4.15"},
+         "FortiAnalyzer 7.6: Upgrade to 7.6.3 or above\nFortiAnalyzer 7.4: Upgrade to 7.4.7 or above\n"
+         "FortiAnalyzer 7.2: Upgrade to 7.2.11 or above\nFortiAnalyzer 7.0" + mig + "\nFortiAnalyzer 6.4" + mig, kLongText},
+        {"CVE-2025-26466", {"FortiManager"}, 5.7, "MEDIUM",
+         {"FortiManager >=7.6.0|<=7.6.2", "FortiManager >=7.4.3|<=7.4.6", "FortiManager >=7.2.5|<=7.2.10",
+          "FortiManager >=7.0.12|<=7.0.16"},
+         "FortiManager 7.6: Upgrade to 7.6.3 or above\nFortiManager 7.4: Upgrade to 7.4.7 or above\n"
+         "FortiManager 7.2: Upgrade to 7.2.11 or above\nFortiManager 7.0" + mig, ""},
+        {"CVE-2025-26466", {"FortiSwitch"}, 5.7, "MEDIUM",
+         {"FortiSwitch >=7.6.0|<=7.6.4", "FortiSwitch >=7.4.4|<=7.4.7", "FortiSwitch >=7.2.8|<=7.2.10"},
+         "FortiSwitch 7.6: Upgrade to 7.6.5 or above\nFortiSwitch 7.4: Upgrade to 7.4.8 or above\n"
+         "FortiSwitch 7.2" + mig + "\nFortiSwitch 7.0" + na, ""},
+        {"CVE-2025-26466", {"FortiWeb"}, 5.7, "MEDIUM",
+         {"FortiWeb >=7.6.0|<=7.6.4", "FortiWeb >=7.4.3|<=7.4.8", "FortiWeb >=7.2.8|<=7.2.13"},
+         "FortiWeb 8.0" + na + "\nFortiWeb 7.6: Upgrade to 7.6.5 or above\nFortiWeb 7.4: Upgrade to 7.4.9 or above\n"
+         "FortiWeb 7.2" + mig + "\nFortiWeb 7.0" + na + "\nFortiWeb 6.4" + na, ""},
+    });
+    CHECK_EQ_INT(section(t, kAffTitle).size(), 15);
+    CHECK_EQ_INT(section(t, kFixTitle).size(), 19);
+    CHECK(has(t, "• FortiWeb 6.4: Not Applicable\n"));
+    CHECK(!has(t, "повністю у статті"));
+    CHECK(has(t, "CVE: CVE-2025-26466\n"));
+}
+
+static void test_lists_30()
+{
+    const std::string t = one_message(
+        many({"FortiOS", "FortiManager", "FortiAnalyzer", "FortiSwitch", "FortiWeb", "FortiAuthenticator"}, 5, kLongText));
+    CHECK_EQ_INT(section(t, kAffTitle).size(), 30);
+    CHECK_EQ_INT(section(t, kFixTitle).size(), 30);
+    CHECK(has(t, "• FortiAuthenticator 7.4.0 – 7.4.12\n"));
+    CHECK(!has(t, "повністю у статті"));
+}
+
+static void test_lists_77()
+{
+    Strs all;
+    for (int p = 0; p < kProductCount; p++) {
+        all.push_back(p == kFortiClient ? "FortiClientWindows" : kProducts[p].csaf);
+    }
+    const std::string t = one_message(many(all, 7, kLongText));
+    // Заголовок — усі 11 продуктів
+    CHECK(has(t, "Нова вразливість FortiOS, FortiSwitchOS, FortiClient (Windows), FortiAuthenticator, FortiManager, "
+                 "FortiNAC-F, FortiWeb, FortiAnalyzer, FortiSIEM, FortiPAM, FortiSOAR</b>"));
+    for (const char *title : {kAffTitle, kFixTitle}) {
+        Strs l = section(t, title);
+        CHECK(!l.empty());
+        if (l.empty()) {
+            continue;
+        }
+        int n = 0;
+        CHECK_EQ_INT(sscanf(l.back().c_str(), "… і ще %d — повністю у статті", &n), 1);
+        CHECK(has(l.back(), "повністю у статті"));
+        CHECK_EQ_INT(l.size() - 1 + n, 77);
+        CHECK_EQ_INT(std::set<std::string>(l.begin(), l.end()).size(), l.size());
+        for (size_t i = 0; i < all.size(); i++) {   // спершу — по рядку на продукт, у порядку переліку
+            CHECK(i < l.size() && has(l[i], "• " + all[i] + " 7.0"));
+        }
+        CHECK(l.size() > 15);   // місце не марнується: крім обов'язкових рядків є й інші
+    }
+}
+
+static void test_lists_over_buffer()
+{
+    // Рядків більше, ніж вміщує буфер, і всі повторюються у двох вразливостях: N однаково точне
+    std::vector<Vuln> v = many({"FortiAuthenticator"}, 130, "");
+    v.push_back(v[0]);
+    const std::string t = one_message(v);
+    for (const char *title : {kAffTitle, kFixTitle}) {
+        const Strs l = section(t, title);
+        int n = 0;
+        CHECK(!l.empty() && sscanf(l.back().c_str(), "… і ще %d", &n) == 1);
+        CHECK_EQ_INT(l.size() - 1 + n, 130);
+    }
+}
+
+static void test_cves()
+{
+    const auto msg = [](int n) {
+        std::vector<Vuln> v;
+        for (int i = 0; i < n; i++) {
+            Vuln x = kV296;
+            x.cve = "CVE-2026-1" + std::to_string(10000 + i);
+            v.push_back(x);
+        }
+        v.push_back(v[0]);   // повтор
+        const std::string t = one_message(v);
+        const size_t p = t.find("CVE: ");
+        return p == std::string::npos ? std::string() : t.substr(p, t.find('\n', p) - p);
+    };
+    const std::string ten = "CVE: CVE-2026-110000, CVE-2026-110001, CVE-2026-110002, CVE-2026-110003, CVE-2026-110004, "
+                            "CVE-2026-110005, CVE-2026-110006, CVE-2026-110007, CVE-2026-110008, CVE-2026-110009";
+    CHECK_EQ_STR(msg(10), ten);
+    CHECK_EQ_STR(msg(11), ten + " і ще 1");
+    CHECK_EQ_STR(msg(30), ten + " і ще 20");
+    CHECK_EQ_STR(msg(90), ten + " і ще 80");   // більше, ніж вміщує буфер
+    // Коротший номер — не частина довшого
+    std::vector<Vuln> v = {kV296, kV296};
+    v[0].cve = "CVE-2026-12345";
+    v[1].cve = "CVE-2026-1234";
+    CHECK(has(one_message(v), "CVE: CVE-2026-12345, CVE-2026-1234\n"));
+}
+
+static void test_short_desc_first()
+{
+    // Задовге — спершу коротшає опис, переліки ще повні
+    const Strs p = {"FortiOS", "FortiManager", "FortiAnalyzer", "FortiSwitch", "FortiWeb", "FortiAuthenticator"};
+    bool shortened = false;
+    for (int b = 5; b <= 10; b++) {
+        const std::string t = one_message(many(p, b, kLongText));
+        const size_t a = t.find("<i>"), e = t.find("</i>");
+        const size_t desc = a == std::string::npos ? 0 : e - a;
+        if (desc < 300) {
+            shortened = true;
+        }
+        if (has(t, "повністю у статті")) {
+            CHECK_EQ_INT(desc, 0);
+        }
+    }
+    CHECK(shortened);
+}
+
 int main()
 {
     psirt_init();
@@ -743,6 +935,12 @@ int main()
         {"мало пам'яті — у зведення", test_low_memory},
         {"повтор номера у стрічці", test_feed_duplicate},
         {"тестова пачка /testburst", test_burst},
+        {"переліки: FG-IR-25-122 — повністю", test_lists_122},
+        {"переліки: 30 рядків — повністю", test_lists_30},
+        {"переліки: 11 продуктів по 7 гілок", test_lists_77},
+        {"переліки: більше за буфер", test_lists_over_buffer},
+        {"CVE: до 10, далі «і ще N»", test_cves},
+        {"спершу коротшає опис", test_short_desc_first},
     };
     for (const auto &t : tests) {
         const int before = g_fail;

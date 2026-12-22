@@ -47,16 +47,25 @@ struct PsItem {
     uint32_t hash;
 };
 
-// Розбір CSAF
+// Рядки, що не вмістилися в буфер переліку: для точного «… і ще N» (hash — щоб не рахувати повтори)
+struct Lost {
+    uint16_t n;
+    uint32_t hash[cfg::kPsirtLostMax];
+};
+
+// Розбір CSAF (~13 КБ — лише в PSRAM, не на стеку)
 struct Advisory {
     uint16_t mask;        // уражені продукти: bit kFortiOS / kFortiSwitch / kFortiClient / kFortiAuth
     uint8_t fc_plat;      // платформи FortiClient (біти kFctPlat…; 0 — невідомо)
-    char cves[120];
+    char cves[cfg::kPsirtCvesSize];   // через ", "
     int cvss10;        // -1 — немає
     char sev[16];
     char impact[120];
-    char affected[700];   // рядки "• …\n"
-    char fixed[700];
+    char affected[cfg::kPsirtAffectedSize];   // рядки "• …\n"
+    char fixed[cfg::kPsirtFixedSize];
+    Lost cves_lost;
+    Lost affected_lost;
+    Lost fixed_lost;
     char summary[420];
     bool has_score;       // у CSAF є хоч одна оцінка CVSS v3 (будь-якої вразливості)
     bool exploited;       // у references[].summary сказано, що вразливість експлуатують
@@ -606,14 +615,55 @@ static bool text_mentions(const char *text, const char *name)
     return false;
 }
 
-// Додати рядок "• text\n", якщо такого ще немає
-static void add_line(char *buf, size_t size, const char *text)
+static void lost_add(Lost *l, const char *s)
 {
-    char line[200];
+    const uint32_t h = util_fnv1a(s);
+    for (size_t i = 0; i < l->n && i < cfg::kPsirtLostMax; i++) {
+        if (l->hash[i] == h) {
+            return;
+        }
+    }
+    if (l->n < cfg::kPsirtLostMax) {
+        l->hash[l->n] = h;
+    }
+    l->n++;
+}
+
+// Дописати s у buf; не вміщується — врахувати в lost
+static void append_or_lost(char *buf, size_t size, const char *s, Lost *lost)
+{
+    const size_t before = strlen(buf);
+    util_append(buf, size, "%s", s);
+    if (strlen(buf) == before) {
+        lost_add(lost, s);
+    }
+}
+
+// Додати рядок "• text\n", якщо такого ще немає
+static void add_line(char *buf, size_t size, const char *text, Lost *lost)
+{
+    char line[cfg::kPsirtLineLen];
     snprintf(line, sizeof(line), "• %s\n", text);
     if (!strstr(buf, line)) {
-        util_append(buf, size, "%s", line);
+        append_or_lost(buf, size, line, lost);
     }
+}
+
+// Додати CVE в a->cves, якщо такого ще немає (цілим номером: CVE-2026-1234 — не частина CVE-2026-12345)
+static void add_cve(Advisory *a, const char *cve)
+{
+    const size_t l = strlen(cve);
+    if (!l) {
+        return;
+    }
+    for (const char *p = strstr(a->cves, cve); p; p = strstr(p + 1, cve)) {
+        if (p[l] == '\0' || p[l] == ',') {
+            return;
+        }
+    }
+    char item[48];
+    snprintf(item, sizeof(item), "%s%.40s", a->cves[0] ? ", " : "", cve);
+    append_or_lost(a->cves, sizeof(a->cves), item, &a->cves_lost);
 }
 
 // "FortiOS >=7.6.0|<=7.6.7" -> "FortiOS 7.6.0 – 7.6.7"; "FortiOS 7.2 all versions" -> "FortiOS 7.2 (усі версії)"
@@ -676,9 +726,7 @@ static void cves_from_text(const char *t, Advisory *a)
         char cve[25];
         memcpy(cve, p, l);
         cve[l] = '\0';
-        if (!strstr(a->cves, cve)) {
-            util_append(a->cves, sizeof(a->cves), "%s%s", a->cves[0] ? ", " : "", cve);
-        }
+        add_cve(a, cve);
     }
 }
 
@@ -730,8 +778,8 @@ static CsafRes parse_csaf(const char *json, Advisory *a)
             continue;
         }
         const cJSON *cve = cJSON_GetObjectItem(v, "cve");
-        if (cJSON_IsString(cve) && !strstr(a->cves, cve->valuestring)) {
-            util_append(a->cves, sizeof(a->cves), "%s%s", a->cves[0] ? ", " : "", cve->valuestring);
+        if (cJSON_IsString(cve)) {
+            add_cve(a, cve->valuestring);
         }
         const cJSON *s;
         cJSON_ArrayForEach(s, vuln_scores(v))
@@ -770,7 +818,7 @@ static CsafRes parse_csaf(const char *json, Advisory *a)
             a->fc_plat |= pl;
             char line[96];
             fmt_affected(ka->valuestring, line, sizeof(line));
-            add_line(a->affected, sizeof(a->affected), line);
+            add_line(a->affected, sizeof(a->affected), line, &a->affected_lost);
         }
         const cJSON *rm;
         cJSON_ArrayForEach(rm, cJSON_GetObjectItem(v, "remediations"))
@@ -791,7 +839,7 @@ static CsafRes parse_csaf(const char *json, Advisory *a)
                 memcpy(line, p, l);
                 line[l] = '\0';
                 if (product_of_csaf_name(line) >= 0) {
-                    add_line(a->fixed, sizeof(a->fixed), line);
+                    add_line(a->fixed, sizeof(a->fixed), line, &a->fixed_lost);
                 }
                 p += e ? l + 1 : l;
                 if (e && *p == '\0') {
@@ -925,34 +973,91 @@ static void append_esc(char *buf, size_t size, const char *text)
     }
 }
 
-// Перелік («Уражені версії», «Виправлення»): не довше max байтів — цілими рядками і «… (повністю — у статті)»
-static void append_list(char *buf, size_t size, const char *title, const char *list, size_t max)
+// Продукт рядка переліку ("• FortiClientMac 7.4…") — біт для «цей продукт уже був»; платформи FortiClient — окремо
+static uint32_t line_product(const char *line)
+{
+    const char *name = line + strlen("• ");
+    uint8_t plat = 0;
+    const int p = product_of_csaf_name(name, &plat);
+    if (p < 0) {
+        return 0;
+    }
+    return p == kFortiClient ? 1u << (16 + (plat & kFctPlatAll)) : 1u << p;
+}
+
+// Перелік («Уражені версії», «Виправлення») — цілими рядками, не довше max байтів. Не вміщується — спершу по одному
+// рядку на кожен продукт, далі решта за порядком і «… і ще N — повністю у статті» (N — скільки рядків пропущено,
+// разом із тими, що не вмістилися в буфер Advisory)
+static void append_list(char *buf, size_t size, const char *title, const char *list, const Lost &lost, size_t max)
 {
     if (!list[0]) {
         return;
     }
     util_append(buf, size, "\n<b>%s</b>\n", title);
-    const size_t l = strlen(list);
-    if (l <= max) {
+    int skipped = lost.n;
+    if (strlen(list) <= max) {
         append_esc(buf, size, list);
-        return;
-    }
-    char tmp[sizeof(Advisory::affected)];
-    size_t cut = 0;
-    for (size_t i = 0; i < l && i < max && i < sizeof(tmp) - 1; i++) {
-        if (list[i] == '\n') {
-            cut = i + 1;
+    } else {
+        size_t used = 0;
+        bool full = false;
+        for (int pass = 0; pass < 2; pass++) {   // 0 — перший рядок кожного продукту, 1 — решта
+            uint32_t seen = 0;
+            for (const char *p = list; *p;) {
+                const char *e = strchr(p, '\n');
+                const size_t l = e ? static_cast<size_t>(e + 1 - p) : strlen(p);
+                char line[cfg::kPsirtLineLen];
+                const size_t c = l < sizeof(line) ? l : sizeof(line) - 1;
+                memcpy(line, p, c);
+                line[c] = '\0';
+                p += l;
+                const uint32_t prod = line_product(line);
+                const bool first = prod && !(seen & prod);
+                seen |= prod;
+                if (first != (pass == 0)) {
+                    continue;
+                }
+                full = full || used + l > max;
+                if (full) {
+                    skipped++;
+                    continue;
+                }
+                append_esc(buf, size, line);
+                used += l;
+            }
         }
     }
-    memcpy(tmp, list, cut);
-    tmp[cut] = '\0';
-    append_esc(buf, size, tmp);
-    util_append(buf, size, "… (повністю — у статті)\n");
+    if (skipped) {
+        util_append(buf, size, "… і ще %d — повністю у статті\n", skipped);
+    }
 }
 
-// Скорочення задовгого сповіщення: рівень 0 — повністю; далі — коротший опис, потім коротші переліки
-static const uint16_t kDescMax[] = {359, 180, 0, 0, 0};
-static const uint16_t kListMax[] = {700, 700, 400, 200, 0};
+// "CVE: …" — до kPsirtCvesShown номерів, далі «і ще N»
+static void append_cves(char *buf, size_t size, const Advisory &a)
+{
+    if (!a.cves[0]) {
+        return;
+    }
+    int n = 1;
+    size_t cut = strlen(a.cves);   // скільки байтів показати
+    for (const char *p = strstr(a.cves, ", "); p; p = strstr(p + 2, ", ")) {
+        if (n == cfg::kPsirtCvesShown) {
+            cut = static_cast<size_t>(p - a.cves);
+        }
+        n++;
+    }
+    const int more = (n > cfg::kPsirtCvesShown ? n - cfg::kPsirtCvesShown : 0) + a.cves_lost.n;
+    util_append(buf, size, "CVE: %.*s", static_cast<int>(cut), a.cves);
+    if (more) {
+        util_append(buf, size, " і ще %d", more);
+    }
+    util_append(buf, size, "\n");
+}
+
+// Скорочення задовгого сповіщення, рівні: 0 — усе повністю; далі — коротший опис (символи), потім без опису й коротші
+// переліки (байти кожного). Останній рівень — лише «… і ще N»: вміщується завжди
+static const uint16_t kDescMax[] = {359, 180, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static const uint16_t kListMax[] = {UINT16_MAX, UINT16_MAX, UINT16_MAX, 3000, 2500, 2000, 1600, 1300, 1000, 500, 0};
+static_assert(sizeof(kDescMax) == sizeof(kListMax), "рівні скорочення");
 
 // Відстежувані продукти оголошення: "FortiOS, FortiClient (Windows, macOS)"
 static void prod_names(uint16_t mask, uint8_t fc_plat, char *out, size_t size)
@@ -979,7 +1084,7 @@ static void build_text_lv(const PsItem &it, const Advisory &a, bool test, char *
     int cvss = a.cvss10 >= 0 ? a.cvss10 : it.cvss10;
     char date[24];
     util_fmt_datetime(it.ts, date, sizeof(date));
-    char prods[96];
+    char prods[cfg::kPsirtProdsLen];
     prod_names(a.mask, a.fc_plat, prods, sizeof(prods));
     snprintf(buf, size, "%s🚨 <b>Нова вразливість %s</b>\n", test ? "🧪 <i>Тестове надсилання останньої вразливості</i>\n\n" : "",
              prods[0] ? prods : "Fortinet");
@@ -994,9 +1099,7 @@ static void build_text_lv(const PsItem &it, const Advisory &a, bool test, char *
     }
     append_esc(buf, size, it.title);
     util_append(buf, size, "\n");
-    if (a.cves[0]) {
-        util_append(buf, size, "CVE: %s\n", a.cves);
-    }
+    append_cves(buf, size, a);
     if (a.impact[0]) {
         util_append(buf, size, "Вплив: ");
         append_esc(buf, size, a.impact);
@@ -1026,8 +1129,8 @@ static void build_text_lv(const PsItem &it, const Advisory &a, bool test, char *
             util_append(buf, size, "</i>\n");
         }
     }
-    append_list(buf, size, "Уражені версії:", a.affected, kListMax[lv]);
-    append_list(buf, size, "Виправлення:", a.fixed, kListMax[lv]);
+    append_list(buf, size, "Уражені версії:", a.affected, a.affected_lost, kListMax[lv]);
+    append_list(buf, size, "Виправлення:", a.fixed, a.fixed_lost, kListMax[lv]);
     util_append(buf, size, "\nОпубліковано: %s\n", date);
     util_append(buf, size, "📄 <a href=\"%s\">Стаття FortiGuard PSIRT %s</a>", it.link[0] ? it.link : kArticlePrefix,
                 it.id);
@@ -1041,9 +1144,11 @@ static void build_text(const PsItem &it, const Advisory &a, bool test, char *buf
     for (int lv = 0; lv < kLevels; lv++) {
         build_text_lv(it, a, test, buf, size, lv);
         if (util_tg_visible_len(buf) <= cfg::kTgVisibleMax && strstr(buf, "📄 <a href=")) {
+            if (lv) {
+                ESP_LOGW(TAG, "%s: сповіщення задовге — скорочено (рівень %d)", it.id, lv);
+            }
             return;
         }
-        ESP_LOGW(TAG, "%s: сповіщення задовге — скорочую (рівень %d)", it.id, lv + 1);
     }
 }
 
