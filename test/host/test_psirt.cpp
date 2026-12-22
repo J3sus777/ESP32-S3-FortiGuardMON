@@ -1405,6 +1405,119 @@ static void test_rev_parts()
     CHECK_EQ_INT(g_tg.size(), 0);
 }
 
+// ---------------------------------------------------------------------------
+// 6. Розбір стрічки, CSAF і сторінки списку
+// ---------------------------------------------------------------------------
+static int feed(const std::string &body, std::vector<PsItem> *out)
+{
+    g_web[cfg::kPsirtFeedUrl] = body;
+    out->assign(cfg::kPsirtMaxItems, PsItem{});
+    char err[96] = "";
+    const int n = fetch_feed(out->data(), out->size(), err, sizeof(err));
+    CHECK_EQ_INT(n < 0, err[0] != '\0');
+    out->resize(n > 0 ? static_cast<size_t>(n) : 0);
+    return n;
+}
+
+static std::string date_of(int64_t ts)
+{
+    char b[16];
+    util_fmt_date(ts, b, sizeof(b));
+    return b;
+}
+
+static void test_feed_parse()
+{
+    reset();
+    std::vector<PsItem> v;
+    const std::string body = data_file("ir.xml");
+    CHECK_EQ_INT(feed(body, &v), 6);
+    CHECK(s_feed_full);
+    const struct {
+        const char *id, *pub, *rev;
+        int cvss10;
+        bool ex;
+    } k[] = {{"FG-IR-26-280", "09.12.2026", "18.12.2026", 98, true},  {"FG-IR-26-291", "09.12.2026", "10.12.2026", 75, false},
+             {"FG-IR-26-278", "18.11.2026", "08.12.2026", 81, false}, {"FG-IR-26-182", "13.10.2026", "04.12.2026", 21, false},
+             {"FG-IR-25-122", "11.03.2025", "18.11.2026", 57, false}, {"FG-IR-26-273", "10.11.2026", "16.11.2026", 90, false}};
+    for (size_t i = 0; i < v.size() && i < 6; i++) {
+        CHECK_EQ_STR(v[i].id, k[i].id);
+        CHECK_EQ_STR(date_of(v[i].ts), k[i].pub);
+        CHECK_EQ_STR(date_of(v[i].rev), k[i].rev);
+        CHECK_EQ_INT(v[i].cvss10, k[i].cvss10);
+        CHECK_EQ_INT(v[i].exploited, k[i].ex);
+        CHECK(!strncmp(v[i].csaf, cfg::kPsirtCsafPrefix, strlen(cfg::kPsirtCsafPrefix)));
+    }
+    // Дата перегляду — після опису, довшого за PsItem::desc; без дати або із зіпсованою — дата публікації
+    std::string longd = body;
+    longd.insert(longd.find("Short description."), std::string(2000, 'z') + " ");
+    feed(longd, &v);
+    CHECK(!v.empty() && date_of(v[0].rev) == "18.12.2026");
+    for (const char *bad : {"Revised on 2026-13-18 00:00:00", "Revised on soon", "Updated 2026-12-18"}) {
+        std::string b = body;
+        b.replace(b.find("Revised on 2026-12-18 00:00:00"), 30, bad);
+        feed(b, &v);
+        CHECK(!v.empty() && v[0].rev == v[0].ts);
+    }
+    // Обірвана, порожня, HTML замість RSS, немає відповіді
+    CHECK_EQ_INT(feed(body.substr(0, body.find("FG-IR-26-182")), &v), 3);
+    CHECK(!s_feed_full);
+    CHECK_EQ_INT(feed("", &v), -2);
+    CHECK_EQ_INT(feed("<rss><channel></channel></rss>", &v), -2);
+    CHECK_EQ_INT(feed("<!DOCTYPE html><html><body>Maintenance</body></html>", &v), -2);
+    g_web.clear();
+    char err[96] = "";
+    v.resize(4);
+    CHECK_EQ_INT(fetch_feed(v.data(), v.size(), err, sizeof(err)), -1);
+}
+
+static void test_csaf_bad()
+{
+    {
+        Adv x;
+        CHECK_EQ_INT(parse_csaf(data_file("csaf-26-278.json").c_str(), x.a), kCsafEmpty);
+        CHECK_EQ_STR(x.a->cves, "CVE-2026-114938");
+        CHECK_EQ_INT(x.a->mask, 0);
+    }
+    for (const char *bad : {"", "<html>Not found</html>", "[]", "{}", "{\"document\":{}", "{\"document\":{},\"vulnerabilities\":{}}",
+                            "{\"product_tree\":{},\"vulnerabilities\":\"x\"}"}) {
+        Adv x;
+        CHECK_EQ_INT(parse_csaf(bad, x.a), kCsafBad);
+    }
+    const std::string ok = data_file("csaf-26-280.json");
+    Adv x;
+    CHECK_EQ_INT(parse_csaf(ok.substr(0, ok.size() / 2).c_str(), x.a), kCsafBad);   // обірваний файл
+}
+
+static void test_list_rows()
+{
+    // Рядки таблиці fortiguard.fortinet.com розриваються між порціями будь-де
+    std::string page = "<html>";
+    for (int i = 1; i <= 4; i++) {
+        const std::string n = std::to_string(i);
+        page += "<div id=\"fwb_id_" + n + "\"><b>FG-IR-26-10" + n + " Title &amp; more " + n + "</b> <span class=\"cve\">CVE-2026-500" + n +
+                "</span><p>Published:<br> Dec 0" + n + ", 2026</p><p><b> High </b></p>" + std::string(700, ' ') + "</div>";
+    }
+    ListScan *s = static_cast<ListScan *>(malloc(sizeof(ListScan)));
+    for (size_t chunk = 1; chunk < page.size(); chunk += chunk < 40 ? 1 : 97) {
+        memset(s, 0, sizeof(*s));
+        s->out = s->own;
+        s->max = static_cast<int>(cfg::kPsirtRecentMax);
+        for (size_t o = 0; o < page.size(); o += chunk) {
+            list_chunk(page.data() + o, std::min(chunk, page.size() - o), s);
+        }
+        list_row(s, s->buf);   // останній рядок сторінки
+        CHECK_EQ_INT(s->n, 4);
+        for (int i = 0; i < s->n; i++) {
+            const std::string n = std::to_string(i + 1);
+            CHECK(!strcmp(s->own[i].id, ("FG-IR-26-10" + n).c_str()) && !strcmp(s->own[i].title, ("Title & more " + n).c_str()));
+            CHECK(!strcmp(s->own[i].cve, ("CVE-2026-500" + n).c_str()) && s->own[i].sev == 3);
+            CHECK_EQ_STR(date_of(s->own[i].ts), "0" + n + ".12.2026");
+        }
+    }
+    free(s);
+}
+
 int main()
 {
     psirt_init();
@@ -1442,6 +1555,9 @@ int main()
         {"оновлені: збої, фільтри, повернення у стрічку", test_rev_rules},
         {"оновлені: давнє оголошення, нове для плати", test_rev_old_new},
         {"оновлені: частинами", test_rev_parts},
+        {"стрічка PSIRT: дати, обрив, не RSS", test_feed_parse},
+        {"CSAF: заготовка, не JSON, обрив", test_csaf_bad},
+        {"список FortiGuard: рядки на межі порцій", test_list_rows},
     };
     for (const auto &t : tests) {
         const int before = g_fail;

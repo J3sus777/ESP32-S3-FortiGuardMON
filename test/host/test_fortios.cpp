@@ -545,6 +545,117 @@ static void test_eol_rules()
     CHECK(!s_first_run);
 }
 
+// ---------------------------------------------------------------------------
+// 3. Розбір стрічок і сторінок
+// ---------------------------------------------------------------------------
+static int feed(const std::string &body, std::vector<FosItem> *out)
+{
+    g_web[cfg::kFwFeedUrl] = body;
+    out->assign(cfg::kFosMaxItems, FosItem{});
+    char err[96] = "";
+    const int n = fetch_feed(out->data(), out->size(), err, sizeof(err));
+    CHECK_EQ_INT(n < 0, err[0] != '\0');
+    out->resize(n > 0 ? static_cast<size_t>(n) : 0);
+    return n;
+}
+
+static void test_feed()
+{
+    reset();
+    std::vector<FosItem> v;
+    const std::string body = data_file("firmware.xml");
+    CHECK_EQ_INT(feed(body, &v), 33);   // 35 записів, з них 2 — FortiAnalyzer-BigData
+    int fips = 0, fac = 0;
+    for (const FosItem &i : v) {
+        fips += i.fips;
+        CHECK(i.ts > 0 && i.build[0] == 'B');
+        if (!strcmp(i.title, "FortiAuthenticator 8.0.4")) {
+            CHECK_EQ_STR(i.build, fac++ ? "B0187" : "B0191");
+            CHECK_EQ_INT(i.ts, fac == 1 ? at("Thu, 22 Oct 2026 23:59:03 GMT") : at("Fri, 2 Oct 2026 23:04:33 GMT"));
+        }
+        CHECK(i.prod != kProdFortiAnalyzer);
+    }
+    CHECK_EQ_INT(fips, 3);
+    CHECK_EQ_INT(fac, 2);
+    // Обірвана стрічка — повні записи; порожня і HTML — «формат»; немає — «мережа»
+    CHECK_EQ_INT(feed(body.substr(0, body.find("FortiOS 7.4.14") + 20), &v), 11);
+    CHECK_EQ_INT(feed("", &v), -2);
+    CHECK_EQ_INT(feed("<rss><channel></channel></rss>", &v), -2);
+    CHECK_EQ_INT(feed("<!DOCTYPE html><html><body>Maintenance</body></html>", &v), -2);
+    CHECK_EQ_INT(feed(fw_feed({kA3}), &v), -2);   // FortiOS у стрічці є завжди
+    g_web.clear();
+    char err[96] = "";
+    v.resize(4);
+    CHECK_EQ_INT(fetch_feed(v.data(), v.size(), err, sizeof(err)), -1);
+    // Збірки: 3–5 цифр
+    const struct {
+        const char *in, *out;
+    } k[] = {{"X 7.6.2 B784 and", "B784"}, {"X B12345.", "B12345"}, {"X B12 and", ""}, {"X B123456", ""}, {"X AB1234", ""},
+             {"X b9563-FIPS", "B9563"}, {"no build", ""}};
+    for (const auto &c : k) {
+        char b[kBuildLen];
+        parse_build(c.in, b, sizeof(b));
+        CHECK_EQ_STR(b, c.out);
+    }
+}
+
+static void test_lifecycle()
+{
+    const std::string body = data_file("software.xml");
+    LcScan *s = static_cast<LcScan *>(malloc(sizeof(LcScan)));
+    for (size_t chunk : {1, 7, 333, 2047, 2048, 2049, 100000}) {   // запис розривається між порціями будь-де
+        for (size_t pad = 0; pad < (chunk == 2048 ? 700u : 1u); pad += 13) {
+            memset(s, 0, sizeof(*s));
+            const std::string b = std::string(pad, ' ') + body;
+            for (size_t o = 0; o < b.size(); o += chunk) {
+                lc_chunk(b.data() + o, std::min(chunk, b.size() - o), s);
+            }
+            CHECK_EQ_INT(s->n, 8);   // усі, крім FortiADC
+        }
+    }
+    bool found = false;
+    for (size_t i = 0; i < s->n; i++) {
+        const FosEol &e = s->out[i];
+        if (e.prod == kProdFortiNac && e.maj == 7 && e.min == 2) {
+            found = true;
+            CHECK_EQ_INT(e.eol, at("Mon, 17 May 2027 12:00:00 GMT"));
+            CHECK_EQ_INT(e.support, at("Mon, 17 Nov 2025 12:00:00 GMT"));
+        }
+    }
+    CHECK(found);
+    // Дати: N/A і зіпсовані — невідомо; давно закінчена гілка не зберігається
+    memset(s, 0, sizeof(*s));
+    s->min_eol = at("Thu, 1 Jan 2026 00:00:00 GMT");
+    for (const char *d : {"End of Engineering Support: N/A, End of Support: N/A", "End of Support: 2027-13-40", "",
+                          "End of Support: 2025-12-31"}) {
+        util_copy(s->title, sizeof(s->title), "FortiOS 9.1 ");
+        lc_item(s, d);
+    }
+    CHECK_EQ_INT(s->n, 3);
+    CHECK(s->out[0].eol == 0 && s->out[1].eol == 0 && s->out[2].eol == 0);
+    free(s);
+}
+
+static void test_doc_links()
+{
+    static const DocRn kRn[] = {{"/release-notes", 0}, {nullptr, 0}};
+    DocScan *s = static_cast<DocScan *>(malloc(sizeof(DocScan)));
+    const std::string links = "<a href=\"/product/fortinac-f/7.4\">7.4</a><a href=\"/document/fortinac-f/7.4.12/release-notes\">RN</a>"
+                              "<a href=\"/document/fortinac-f/7.4.9/release-notes/1/x\">RN</a>"
+                              "<a href=\"/document/fortinac-f/8.0.1/fortilink-compatibility\">C</a>";
+    for (size_t pad = 1700; pad < 2100; pad += 3) {   // посилання — на межі порцій по 2 КБ
+        doc_init(s, "/document/fortinac-f/", kRn, "/product/fortinac-f/");
+        const std::string b = std::string(pad, 'x') + links + std::string(200, 'y');
+        for (size_t o = 0; o < b.size(); o += 2048) {
+            doc_chunk(b.data() + o, std::min<size_t>(2048, b.size() - o), s);
+        }
+        const DocVer *v = doc_best(s, 0, 7, 4);
+        CHECK(v && v->pat == 12);
+        CHECK(s->nbr == 1 && s->br[0].maj == 7 && s->br[0].min == 4);
+        CHECK(s->flc.maj == 8 && s->flc.pat == 1);
+    }
+    free(s);
+}
 
 int main()
 {
@@ -560,6 +671,9 @@ int main()
         {"повторний випуск: коли мовчки, черга, список", test_reissue_quiet},
         {"кінець підтримки: по днях, з перезапусками", test_eol_days},
         {"кінець підтримки: пропуски, перенесення, збої", test_eol_rules},
+        {"стрічка прошивок", test_feed},
+        {"Product Lifecycle: дати й межі порцій", test_lifecycle},
+        {"docs.fortinet.com: посилання на межі порцій", test_doc_links},
     };
     for (const auto &t : tests) {
         const int before = g_fail;
