@@ -1,0 +1,103 @@
+{
+ "document": {
+  "csaf_version": "2.0",
+  "title": "A signal handler frees memory twice."
+ },
+ "product_tree": {
+  "branches": []
+ },
+ "vulnerabilities": [
+  {
+   "cve": "CVE-2026-106175",
+   "scores": [
+    {
+     "products": [
+      "FortiOS"
+     ],
+     "cvss_v3": {
+      "baseScore": 2.1,
+      "baseSeverity": "LOW"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiOS >=7.6.0|<=7.6.9",
+     "FortiOS 7.4 all versions",
+     "FortiOS 7.2 all versions"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiOS 8.0: Not Applicable\nFortiOS 7.6: Upgrade to upcoming  7.6.10 or above\nFortiOS 7.4: Migrate to a fixed release\nFortiOS 7.2: Migrate to a fixed release"
+    }
+   ],
+   "references": [
+    {
+     "summary": "A signal handler frees memory twice."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2026-106175",
+   "scores": [
+    {
+     "products": [
+      "FortiProxy"
+     ],
+     "cvss_v3": {
+      "baseScore": 2.1,
+      "baseSeverity": "LOW"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiProxy >=7.6.0|<=7.6.6",
+     "FortiProxy 7.4 all versions",
+     "FortiProxy 7.2 all versions"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiProxy 7.6: Upgrade to 7.6.7 or above\nFortiProxy 7.4: Migrate to a fixed release\nFortiProxy 7.2: Migrate to a fixed release"
+    }
+   ],
+   "references": [
+    {
+     "summary": "A signal handler frees memory twice."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2026-106175",
+   "scores": [
+    {
+     "products": [
+      "FortiSwitch"
+     ],
+     "cvss_v3": {
+      "baseScore": 2.1,
+      "baseSeverity": "LOW"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiSwitch >=7.6.0|<=7.6.6",
+     "FortiSwitch 7.4 all versions"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiSwitch 8.0: Not Applicable\nFortiSwitch 7.6: Upgrade to 7.6.7 or above\nFortiSwitch 7.4: Migrate to a fixed release"
+    }
+   ],
+   "references": [
+    {
+     "summary": "A signal handler frees memory twice."
+    }
+   ]
+  }
+ ]
+}

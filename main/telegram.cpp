@@ -726,10 +726,33 @@ struct TgMsg {
     TgDeliv d[2];                        // стан доставки: [0] — власник (або chat), [1] — група
     int64_t enq_ms;                      // коли поставлено в чергу (mono_ms)
     char *text;                          // у PSRAM, звільняє задача
+    char *text_group;                    // окремий текст для групи (PSRAM); nullptr — спільний text
     uint32_t *refs;                      // посилання на записи (PSRAM) — для колбека завершення
     uint16_t nrefs;
     uint8_t origin;                      // TgOrigin
 };
+
+// Копія тексту в PSRAM (не довше kTgMsgSize); nullptr — мало пам'яті
+static char *text_dup(const char *s)
+{
+    const size_t len = strnlen(s, cfg::kTgMsgSize - 1);
+    char *p = static_cast<char *>(ps_alloc(len + 1));
+    if (p) {
+        memcpy(p, s, len);
+        p[len] = '\0';
+    }
+    return p;
+}
+
+static void msg_free(TgMsg &m)
+{
+    free(m.text);
+    free(m.text_group);
+    free(m.refs);
+    m.text = nullptr;
+    m.text_group = nullptr;
+    m.refs = nullptr;
+}
 
 static TgDoneCb s_done_cb[kTgOrigCount];
 static std::atomic<uint32_t> s_dropped{0};   // відкинуто (черга повна, wait_ms = 0) з моменту запуску
@@ -757,18 +780,17 @@ bool telegram_send_ex(const TgSendOpts &o)
     m.temp = o.temp ? 1 : 0;
     m.origin = o.origin < kTgOrigCount ? o.origin : static_cast<uint8_t>(kTgOrigNone);
     m.enq_ms = mono_ms();
-    size_t len = strnlen(o.html, cfg::kTgMsgSize - 1);
-    m.text = static_cast<char *>(ps_alloc(len + 1));
-    if (!m.text) {
+    m.text = text_dup(o.html);
+    m.text_group = o.html_group ? text_dup(o.html_group) : nullptr;
+    if (!m.text || (o.html_group && !m.text_group)) {   // без тексту групи не надсилати: у спільному — версії обладнання
+        msg_free(m);
         return false;
     }
-    memcpy(m.text, o.html, len);
-    m.text[len] = '\0';
     if (o.refs && o.nrefs) {
         const size_t n = o.nrefs < UINT16_MAX ? o.nrefs : UINT16_MAX;
         m.refs = static_cast<uint32_t *>(ps_alloc(n * sizeof(uint32_t)));
         if (!m.refs) {
-            free(m.text);
+            msg_free(m);
             return false;
         }
         memcpy(m.refs, o.refs, n * sizeof(uint32_t));
@@ -776,8 +798,7 @@ bool telegram_send_ex(const TgSendOpts &o)
     }
     // Повна черга: нічого не викидаємо — сповіщення чекає місця (wait_ms), решта повертає false
     if (xQueueSend(s_queue, &m, o.wait_ms ? pdMS_TO_TICKS(o.wait_ms) : 0) != pdTRUE) {
-        free(m.text);
-        free(m.refs);
+        msg_free(m);
         if (!o.wait_ms) {
             s_dropped++;
             ESP_LOGW(TAG, "Черга повна — повідомлення відкинуто (усього з запуску: %u)", (unsigned)s_dropped.load());
@@ -1144,7 +1165,7 @@ static int64_t deliver_step(TgMsg &m)
         if (s_last_sent_ms[slot] && now < ready) {
             return ready;
         }
-        switch (send_step(chat, m.text, m.kb, m.temp, m.d[t])) {
+        switch (send_step(chat, slot == 1 && m.text_group ? m.text_group : m.text, m.kb, m.temp, m.d[t])) {
         case kStepDone:
             m.sent |= bit;
             m.ok |= bit;
@@ -1191,10 +1212,7 @@ static void msg_done(TgMsg &m)
     if (m.origin != kTgOrigNone && m.origin < kTgOrigCount && s_done_cb[m.origin]) {
         s_done_cb[m.origin](m.origin, m.refs, m.nrefs, delivered);
     }
-    free(m.text);
-    free(m.refs);
-    m.text = nullptr;
-    m.refs = nullptr;
+    msg_free(m);
 }
 
 // ---------------------------------------------------------------------------

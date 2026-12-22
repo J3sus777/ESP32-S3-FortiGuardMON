@@ -45,6 +45,7 @@ struct TgSendOpts {
     const char *chat = nullptr;      // конкретний чат; nullptr — за targets
     uint8_t targets = kTgAll;        // kTgOwner / kTgGroup; без групи — лише власнику
     const char *html = nullptr;      // текст у форматі HTML Telegram
+    const char *html_group = nullptr;   // окремий текст для групи (без версій обладнання); nullptr — спільний
     uint8_t kb = 0;                  // kTgKb…
     bool temp = false;               // звіт: бот видалить повідомлення через cfg::kTempMsgTtlSec
     uint32_t wait_ms = 0;            // > 0 — чекати місця в черзі до стількох мс; 0 — черга повна → false

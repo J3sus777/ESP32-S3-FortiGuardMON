@@ -149,7 +149,8 @@ constexpr size_t kPsirtLostMax = 64;                   // Advisory: рядки �
 constexpr size_t kPsirtLineLen = 200;                  // один рядок переліку версій
 constexpr int kPsirtCvesShown = 10;                    // CVE у сповіщенні, далі «і ще N»
 constexpr size_t kPsirtProdsLen = 200;                 // назви всіх продуктів через кому (138 Б) + платформи FortiClient
-constexpr size_t kPsirtOvLineLen = 768;                // рядок зведення: посилання, назви продуктів, назва оголошення
+constexpr size_t kPsirtHwLen = 1024;                   // рядки 🎯 / ✅ / ❔: до 3 версій кожного продукту
+constexpr size_t kPsirtRowLen = 768 + kPsirtHwLen + 256;   // запис зведення: посилання, продукти, назва, зміни, 🎯
 constexpr const char *kPsirtListUrl = "https://fortiguard.fortinet.com/psirt?product=";   // список оголошень продукту
 constexpr const char *kPsirtArticleUrl = "https://fortiguard.fortinet.com/psirt/";   // + FG-IR-yy-nnn
 constexpr const char *kPsirtCsafPrefix = "https://filestore.fortinet.com/fortiguard/psirt/csaf_";   // посилання на CSAF у статті

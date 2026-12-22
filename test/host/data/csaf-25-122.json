@@ -1,0 +1,499 @@
+{
+ "document": {
+  "csaf_version": "2.0",
+  "title": "OpenSSH uses too much memory before login."
+ },
+ "product_tree": {
+  "branches": []
+ },
+ "vulnerabilities": [
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiADC"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiADC 7.6.1"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiADC 7.8: Not Applicable\nFortiADC 7.6: Upgrade to 7.6.2 or above\nFortiADC 7.4: Not Applicable\nFortiADC 7.2: Not Applicable\nFortiADC 7.1: Not Applicable\nFortiADC 7.0: Not Applicable\nFortiADC 6.2: Not Applicable\nFortiADC 6.1: Not Applicable"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiADCManager"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiADCManager 7.6.0"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiADCManager 7.6: Upgrade to 7.6.1 or above\nFortiADCManager 7.4: Not Applicable\nFortiADCManager 7.2: Not Applicable\nFortiADCManager 7.1: Not Applicable\nFortiADCManager 7.0: Not Applicable\nFortiADCManager 6.2: Not Applicable\nFortiADCManager 6.1: Not Applicable\nFortiADCManager 6.0: Not Applicable"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiAIOps"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiAIOps 2.1 all versions",
+     "FortiAIOps >=2.0.1|<=2.0.2"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiAIOps 3.2: Not Applicable\nFortiAIOps 3.0: Not Applicable\nFortiAIOps 2.1: Migrate to a fixed release\nFortiAIOps 2.0: Migrate to a fixed release\nFortiAIOps 1.1: Not Applicable\nFortiAIOps 1.0: Not Applicable"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiAnalyzer"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiAnalyzer >=7.6.0|<=7.6.2",
+     "FortiAnalyzer >=7.4.3|<=7.4.6",
+     "FortiAnalyzer >=7.2.5|<=7.2.10",
+     "FortiAnalyzer >=7.0.12|<=7.0.16",
+     "FortiAnalyzer >=6.4.14|<=6.4.15"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiAnalyzer 7.6: Upgrade to 7.6.3 or above\nFortiAnalyzer 7.4: Upgrade to 7.4.7 or above\nFortiAnalyzer 7.2: Upgrade to 7.2.11 or above\nFortiAnalyzer 7.0: Migrate to a fixed release\nFortiAnalyzer 6.4: Migrate to a fixed release"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiAnalyzer-BigData"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiAnalyzer-BigData >=7.4.2|<=7.4.3",
+     "FortiAnalyzer-BigData >=7.2.8|<=7.2.9"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiAnalyzer-BigData 7.6: Not Applicable\nFortiAnalyzer-BigData 7.4: Upgrade to 7.4.4 or above\nFortiAnalyzer-BigData 7.2: Upgrade to 7.2.10 or above\nFortiAnalyzer-BigData 7.0: Not Applicable\nFortiAnalyzer-BigData 6.4: Not Applicable\nFortiAnalyzer-BigData 6.2: Not Applicable"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiDDoS-F"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiDDoS-F >=7.0.1|<=7.0.4"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiDDoS-F 7.0: Upgrade to 7.0.5 or above\nFortiDDoS-F 6.6: Not Applicable\nFortiDDoS-F 6.5: Not Applicable\nFortiDDoS-F 6.4: Not Applicable\nFortiDDoS-F 6.3: Not Applicable\nFortiDDoS-F 6.2: Not Applicable\nFortiDDoS-F 6.1: Not Applicable"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiExtender"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiExtender >=7.6.0|<=7.6.2",
+     "FortiExtender >=7.4.4|<=7.4.7",
+     "FortiExtender 7.2.5",
+     "FortiExtender 7.0.5"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiExtender 7.6: Upgrade to 7.6.3 or above\nFortiExtender 7.4: Upgrade to 7.4.8 or above\nFortiExtender 7.2: Migrate to a fixed release\nFortiExtender 7.0: Migrate to a fixed release"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiMail"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiMail >=7.6.0|<=7.6.3",
+     "FortiMail >=7.4.2|<=7.4.5",
+     "FortiMail >=7.2.6|<=7.2.8",
+     "FortiMail >=7.0.8|<=7.0.9"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiMail 7.6: Upgrade to 7.6.4 or above\nFortiMail 7.4: Upgrade to 7.4.6 or above\nFortiMail 7.2: Upgrade to 7.2.9 or above\nFortiMail 7.0: Migrate to a fixed release"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiManager"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiManager >=7.6.0|<=7.6.2",
+     "FortiManager >=7.4.3|<=7.4.6",
+     "FortiManager >=7.2.5|<=7.2.10",
+     "FortiManager >=7.0.12|<=7.0.16"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiManager 7.6: Upgrade to 7.6.3 or above\nFortiManager 7.4: Upgrade to 7.4.7 or above\nFortiManager 7.2: Upgrade to 7.2.11 or above\nFortiManager 7.0: Migrate to a fixed release"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiNDR"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiNDR >=7.6.0|<=7.6.1",
+     "FortiNDR >=7.4.3|<=7.4.8",
+     "FortiNDR >=7.2.2|<=7.2.5",
+     "FortiNDR >=7.0.6|<=7.0.7"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiNDR 7.6: Upgrade to 7.6.2 or above\nFortiNDR 7.4: Upgrade to 7.4.9 or above\nFortiNDR 7.2: Migrate to a fixed release\nFortiNDR 7.1: Not Applicable\nFortiNDR 7.0: Migrate to a fixed release\nFortiNDR 1.5: Not Applicable\nFortiNDR 1.4: Not Applicable"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiRecorder"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiRecorder >=7.2.0|<=7.2.4"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiRecorder 7.6: Not Applicable\nFortiRecorder 7.2: Upgrade to 7.2.5 or above"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiSandbox"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiSandbox >=5.0.0|<=5.0.1",
+     "FortiSandbox >=4.4.4|<=4.4.7"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiSandbox 5.0: Upgrade to 5.0.2 or above\nFortiSandbox 4.4: Upgrade to 4.4.8 or above\nFortiSandbox 4.0: Not Applicable"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiSwitch"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiSwitch >=7.6.0|<=7.6.4",
+     "FortiSwitch >=7.4.4|<=7.4.7",
+     "FortiSwitch >=7.2.8|<=7.2.10"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiSwitch 7.6: Upgrade to 7.6.5 or above\nFortiSwitch 7.4: Upgrade to 7.4.8 or above\nFortiSwitch 7.2: Migrate to a fixed release\nFortiSwitch 7.0: Not Applicable"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiTester"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiTester 7.4 all versions"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiTester 7.6: Not Applicable\nFortiTester 7.4: Migrate to a fixed release\nFortiTester 7.3: Not Applicable\nFortiTester 7.2: Not Applicable\nFortiTester 7.1: Not Applicable\nFortiTester 7.0: Not Applicable\nFortiTester 4.2: Not Applicable\nFortiTester 4.1: Not Applicable"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiVoice"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiVoice >=7.2.0|<=7.2.1",
+     "FortiVoice >=7.0.2|<=7.0.7"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiVoice 7.2: Upgrade to 7.2.2 or above\nFortiVoice 7.0: Upgrade to 7.0.8 or above"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2025-26466",
+   "scores": [
+    {
+     "products": [
+      "FortiWeb"
+     ],
+     "cvss_v3": {
+      "baseScore": 5.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiWeb >=7.6.0|<=7.6.4",
+     "FortiWeb >=7.4.3|<=7.4.8",
+     "FortiWeb >=7.2.8|<=7.2.13"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiWeb 8.0: Not Applicable\nFortiWeb 7.6: Upgrade to 7.6.5 or above\nFortiWeb 7.4: Upgrade to 7.4.9 or above\nFortiWeb 7.2: Migrate to a fixed release\nFortiWeb 7.0: Not Applicable\nFortiWeb 6.4: Not Applicable"
+    }
+   ],
+   "references": [
+    {
+     "summary": "OpenSSH uses too much memory before login."
+    }
+   ]
+  }
+ ]
+}

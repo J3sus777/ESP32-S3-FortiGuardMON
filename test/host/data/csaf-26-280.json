@@ -1,0 +1,45 @@
+{
+ "document": {
+  "csaf_version": "2.1",
+  "title": "Request path confusion in the web interface."
+ },
+ "product_tree": {
+  "branches": []
+ },
+ "vulnerabilities": [
+  {
+   "cve": "CVE-2026-142383",
+   "metrics": [
+    {
+     "products": [
+      "FortiWeb"
+     ],
+     "content": {
+      "cvss_v3": {
+       "baseScore": 9.8,
+       "baseSeverity": "CRITICAL"
+      }
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiWeb >=8.0.2|<=8.0.5",
+     "FortiWeb >=7.6.5|<=7.6.9",
+     "FortiWeb >=7.4.10|<=7.4.13",
+     "FortiWeb 7.2.12"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiWeb 8.0: Upgrade to 8.0.6 or above\nFortiWeb 7.6: Upgrade to 7.6.10 or above\nFortiWeb 7.4: Upgrade to 7.4.14 or above\nFortiWeb 7.2: Upgrade to 7.2.13 or above"
+    }
+   ],
+   "references": [
+    {
+     "summary": "Request path confusion in the web interface. It is currently under active exploitation."
+    }
+   ]
+  }
+ ]
+}

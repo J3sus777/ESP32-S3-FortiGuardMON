@@ -1,0 +1,71 @@
+{
+ "document": {
+  "csaf_version": "2.0",
+  "title": "A one-time code can be used again."
+ },
+ "product_tree": {
+  "branches": []
+ },
+ "vulnerabilities": [
+  {
+   "cve": "CVE-2026-23708",
+   "scores": [
+    {
+     "products": [
+      "FortiSOAR PaaS"
+     ],
+     "cvss_v3": {
+      "baseScore": 6.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiSOAR PaaS >=7.6.0|<=7.6.3",
+     "FortiSOAR PaaS >=7.5.0|<=7.5.2"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiSOAR PaaS 7.6: Upgrade to 7.6.4 or above\nFortiSOAR PaaS 7.5: Upgrade to 7.5.3 or above\nFortiSOAR PaaS 7.4: Not Applicable\nFortiSOAR PaaS 7.3: Not Applicable"
+    }
+   ],
+   "references": [
+    {
+     "summary": "A one-time code can be used again."
+    }
+   ]
+  },
+  {
+   "cve": "CVE-2026-23708",
+   "scores": [
+    {
+     "products": [
+      "FortiSOAR on-premise"
+     ],
+     "cvss_v3": {
+      "baseScore": 6.7,
+      "baseSeverity": "MEDIUM"
+     }
+    }
+   ],
+   "product_status": {
+    "known_affected": [
+     "FortiSOAR on-premise >=7.6.0|<=7.6.3",
+     "FortiSOAR on-premise >=7.5.0|<=7.5.2"
+    ]
+   },
+   "remediations": [
+    {
+     "details": "FortiSOAR on-premise 7.6: Upgrade to 7.6.4 or above\nFortiSOAR on-premise 7.5: Upgrade to 7.5.3 or above\nFortiSOAR on-premise 7.4: Not Applicable\nFortiSOAR on-premise 7.3: Not Applicable"
+    }
+   ],
+   "references": [
+    {
+     "summary": "A one-time code can be used again."
+    }
+   ]
+  }
+ ]
+}

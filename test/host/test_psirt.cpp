@@ -80,7 +80,8 @@ struct Health {
 static std::vector<Health> g_health;
 
 struct Msg {
-    std::string text;
+    std::string text;    // власнику
+    std::string group;   // у групу
     uint8_t origin;
     std::vector<uint32_t> refs;
 };
@@ -161,7 +162,7 @@ bool telegram_send_ex(const TgSendOpts &o)
     if (g_tg_room != SIZE_MAX) {
         g_tg_room--;
     }
-    g_tg.push_back({o.html, o.origin, std::vector<uint32_t>(o.refs, o.refs + o.nrefs)});
+    g_tg.push_back({o.html, o.html_group ? o.html_group : o.html, o.origin, std::vector<uint32_t>(o.refs, o.refs + o.nrefs)});
     if (!g_tg_later) {
         tg_deliver();
     }
@@ -181,7 +182,8 @@ void health_task_done(HealthTask) {}
 bool auth_has_reppw() { return false; }
 int64_t time_now() { return 1797900000; }
 bool time_is_synced() { return true; }
-uint8_t fortios_fct_platforms() { return kFctPlatAll; }
+static uint8_t g_fct_plat = kFctPlatAll;
+uint8_t fortios_fct_platforms() { return g_fct_plat; }
 void fortios_get_settings(FosSettings *out) { *out = {}; }
 bool fortios_branch_newest(int, int, int, char *, size_t, char *, size_t) { return false; }
 void fortios_fct_plat_text(char *buf, size_t size) { util_copy(buf, size, ""); }
@@ -286,6 +288,8 @@ static void reset()
     }
     s_set.notify = kAllProducts;
     s_set.min_cvss10 = 0;
+    memset(s_rep.ver, 0, sizeof(s_rep.ver));
+    g_fct_plat = kFctPlatAll;
 }
 
 static std::string run_check()
@@ -914,6 +918,211 @@ static void test_short_desc_first()
     CHECK(shortened);
 }
 
+// ---------------------------------------------------------------------------
+// 4. Чи зачіпає вразливість версії обладнання
+// ---------------------------------------------------------------------------
+// Файл фікстури test/host/data
+static std::string data_file(const std::string &name)
+{
+    std::string path = __FILE__;
+    path = path.substr(0, path.find_last_of("/\\") + 1) + "data/" + name;
+    std::string o;
+    FILE *f = fopen(path.c_str(), "rb");
+    CHECK(f != nullptr);
+    for (int c; f && (c = fgetc(f)) != EOF;) {
+        o += static_cast<char>(c);
+    }
+    if (f) {
+        fclose(f);
+    }
+    return o;
+}
+
+static void set_hw(int p, const char *vers) { util_copy(s_rep.ver[p], sizeof(s_rep.ver[p]), vers); }
+
+// Рядки 🎯 / ✅ / ❔ для CSAF json і введених версій
+static std::string hw_of(const std::string &json)
+{
+    hw_load();
+    Adv x;
+    parse_csaf(json.c_str(), x.a);
+    char b[cfg::kPsirtHwLen] = "";
+    hw_lines(x.a->mask, x.a->hw, false, b, sizeof(b));
+    return b;
+}
+
+static std::string hw_rows(const Strs &rows)
+{
+    return hw_of(make_csaf(false, {{"CVE-2026-1", {}, 5.0, "", rows, "", ""}}));
+}
+
+static void test_hw_table()
+{
+    reset();
+    const std::string hit = "🎯 Зачіпає ваше обладнання: ", no = "✅ Не в переліку уражених: ", unk = "❔ Не вдалося перевірити: ",
+                      see = " — дивіться статтю\n";
+    set_hw(kFortiOS, "7.6.9, 7.4.14, 8.0.1");
+    CHECK_EQ_STR(hw_of(data_file("csaf-26-182.json")), hit + "FortiOS 7.6.9, 7.4.14\n" + no + "FortiOS 8.0.1\n");
+    set_hw(kFortiOS, "7.6.9");
+    CHECK_EQ_STR(hw_rows({"FortiOS >=8.0.0|<=8.0.3"}), no + "FortiOS 7.6.9\n");
+    set_hw(kFortiOS, "");
+    set_hw(kFortiWeb, "7.2.12, 7.4.9");
+    CHECK_EQ_STR(hw_of(data_file("csaf-25-122.json")), hit + "FortiWeb 7.2.12\n" + no + "FortiWeb 7.4.9\n");
+    CHECK_EQ_STR(hw_rows({"FortiWeb >=7.4.3|<=7.4.8", "FortiWeb 7.2.8 and above"}),
+                 hit + "FortiWeb 7.2.12\n" + no + "FortiWeb 7.4.9\n");
+    set_hw(kFortiWeb, "");
+    set_hw(kFortiSoar, "7.6.2, 7.4.1");
+    CHECK_EQ_STR(hw_of(data_file("csaf-26-101.json")), hit + "FortiSOAR 7.6.2\n" + no + "FortiSOAR 7.4.1\n");
+    // Числа, а не рядки: 7.4.9 < 7.4.13
+    set_hw(kFortiOS, "7.4.9, 7.4.13, 7.4.14");
+    CHECK_EQ_STR(hw_rows({"FortiOS >=7.4.10|<=7.4.13"}), hit + "FortiOS 7.4.13\n" + no + "FortiOS 7.4.9, 7.4.14\n");
+    // Незнайомі форми — «не знаю», якщо інший рядок не каже «так»
+    set_hw(kFortiOS, "7.4.9");
+    for (const char *s : {"FortiOS 7.4", "FortiOS 7.4.x", "FortiOS 7.4.9 build 5", "FortiOS >=7.4|<=7.6", "FortiOS FIPS 7.4.1",
+                          "FortiOS", "FortiOS >=7.4.0|", "FortiOS >=7.2.0", "FortiOS 7.4.1 and below", "FortiOS 7.4.9.1",
+                          "FortiOS-6K7K >=7.0.0|<=7.6.9"}) {
+        const bool ok_end = !strcmp(s, "FortiOS >=7.4.0|");   // зайва «|» у кінці — межа без верхньої у тій самій гілці
+        CHECK_EQ_STR(hw_rows({s}), ok_end ? hit + "FortiOS 7.4.9\n" : unk + "FortiOS 7.4.9" + see);
+        CHECK_EQ_STR(hw_rows({s, "FortiOS 7.4 all versions"}), hit + "FortiOS 7.4.9\n");
+    }
+    CHECK_EQ_STR(hw_rows({"FortiOS-6K7K >=7.0.0|<=7.6.9", "FortiOS 7.2.1"}), no + "FortiOS 7.4.9\n");
+    CHECK_EQ_STR(hw_rows({"FortiOS >=7.4.0|<7.4.9"}), no + "FortiOS 7.4.9\n");
+    CHECK_EQ_STR(hw_rows({"FortiOS >=7.5.0"}), no + "FortiOS 7.4.9\n");
+    // Версій ураженого продукту не введено
+    CHECK_EQ_STR(hw_rows({"FortiWeb 7.4.1"}), "");
+    // FortiClient — лише вибрані платформи
+    set_hw(kFortiClient, "7.4.3");
+    g_fct_plat = 1;
+    CHECK_EQ_STR(hw_rows({"FortiClientWindows >=7.4.0|<=7.4.5", "FortiClientMac 7.2.1"}), hit + "FortiClient 7.4.3\n");
+    CHECK_EQ_STR(hw_rows({"FortiClientMac >=7.4.0|<=7.4.5", "FortiClientWindows 7.2.1"}), no + "FortiClient 7.4.3\n");
+    // Кілька продуктів
+    set_hw(kFortiMgr, "7.4.7");
+    CHECK_EQ_STR(hw_rows({"FortiOS 7.4 all versions", "FortiManager 7.4.7"}), hit + "FortiOS 7.4.9; FortiManager 7.4.7\n");
+}
+
+// Повідомлення з даними про обладнання: у групі — той самий текст без цих рядків
+static void test_hw_message()
+{
+    reset();
+    set_hw(kFortiOS, "7.4.77, 7.6.66");
+    set_hw(kFortiWeb, "8.0.55");
+    set_feed({
+        {"FG-IR-26-501", "Both", 9, "9.0", "Text.", make_csaf(true, {{"CVE-2026-1", {}, 9.0, "", {"FortiOS 7.4 all versions"}, "", ""}})},
+        {"FG-IR-26-278", "FortiWeb stub", 9, "", "FortiWeb text.", data_file("csaf-26-278.json")},
+        {"FG-IR-26-502", "No CSAF for FortiWeb", 9, "5.0", "Text.", "{}"},
+    });
+    g_web.erase(std::string(cfg::kPsirtCsafPrefix) + "FG-IR-26-502.json");
+    for (int i = 0; i < cfg::kPsirtCsafRetries; i++) {
+        run_check();
+    }
+    CHECK_EQ_INT(g_tg.size(), 3);
+    if (g_tg.size() != 3) {
+        return;
+    }
+    CHECK(has(g_tg[0].text, "🚨 <b>Нова вразливість FortiOS</b>\n🎯 Зачіпає ваше обладнання: FortiOS 7.4.77\n"
+                            "✅ Не в переліку уражених: FortiOS 7.6.66\n\n<b>FG-IR-26-501"));
+    CHECK(has(g_tg[1].text, "❔ Не вдалося перевірити: FortiWeb 8.0.55 — дивіться статтю\n"));
+    CHECK(has(g_tg[2].text, "❔ Не вдалося перевірити: FortiWeb 8.0.55 — дивіться статтю\n"));
+    for (const Msg &m : g_tg) {
+        std::string t = m.text;
+        for (const char *e : {"🎯", "✅", "❔"}) {
+            const size_t p = t.find(e);
+            if (p != std::string::npos) {
+                t.erase(p, t.find('\n', p) + 1 - p);
+            }
+        }
+        CHECK_EQ_STR(m.group, t);
+    }
+}
+
+static void test_hw_overflow()
+{
+    reset();
+    std::vector<FeedItem> f = dec_feed(kDec);
+    // Найнижчий бал, але зачіпає введену версію — перше, повним текстом; друге таке — теж
+    set_hw(kFortiSiem, "7.4.3");
+    set_hw(kFortiOS, "7.4.4");
+    set_feed(f);
+    run_check();
+    Strs full, rest;
+    sent(&full, &rest);
+    CHECK_EQ_STR(join(full), "284 291 283 288 289");
+    CHECK_EQ_STR(join(rest), "287 285 286 280 290 295 296 294 293 292");
+    std::string own, grp;
+    for (const Msg &m : g_tg) {
+        own += m.text;
+        grp += m.group;
+    }
+    CHECK_EQ_INT(count(own, "\n• 🎯🟡 4.9 <a"), 1);
+    CHECK_EQ_INT(count(own, "🎯"), 8);
+    CHECK(!has(grp, "🎯"));
+    CHECK(has(grp, "\n• 🟡 4.9 <a"));
+}
+
+// Жодного номера версії обладнання в тексті групи — для всіх видів повідомлень про вразливості
+static void test_hw_group_leak()
+{
+    reset();
+    std::vector<FeedItem> f;
+    for (int p = 0; p < kProductCount; p++) {
+        char v[40];
+        snprintf(v, sizeof(v), "91.%d.71, 92.%d.72, 93.%d.73", p, p, p);
+        set_hw(p, v);
+    }
+    std::string big;
+    while (big.size() < 180) {
+        big += "Long title ";
+    }
+    for (int i = 0; i < 70; i++) {   // зведення на кілька частин
+        Strs aff;
+        for (int p = 0; p < kProductCount; p++) {
+            const char *n = p == kFortiClient ? "FortiClientMac" : kProducts[p].csaf;
+            aff.push_back(std::string(n) + " >=91.0.0|<=92.99.0");
+            aff.push_back(std::string(n) + " strange form");
+        }
+        f.push_back({"FG-IR-26-" + std::to_string(200 + i), big, 9, "5.0", "Text.",
+                     make_csaf(true, {{"CVE-2026-1", {}, 5.0, "", aff, "", ""}})});
+    }
+    set_feed(f);
+    run_check();
+    CHECK(psirt_request_test(kFortiWeb));
+    psirt_poll_test();
+    CHECK(g_tg.size() > 8);
+    CHECK(has(g_tg.back().text, "🧪"));
+    int marks = 0;
+    for (const Msg &m : g_tg) {
+        marks += count(m.text, "🎯");
+        CHECK(util_tg_visible_len(m.text.c_str()) <= cfg::kTgVisibleMax);
+        for (const char *bad : {"🎯", "✅", "❔", ".71", ".72", ".73"}) {
+            CHECK(!has(m.group, bad));
+        }
+        CHECK_EQ_STR(join(ids_in(m.group)), join(ids_in(m.text)));
+    }
+    CHECK_EQ_INT(marks, 71);
+}
+
+static void test_fmt_affected()
+{
+    reset();
+    set_feed({{"FG-IR-26-101", "Token replay", 9, "6.0", "Text.", data_file("csaf-26-101.json")}});
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), 1);
+    const std::string t = g_tg.empty() ? "" : g_tg[0].text;
+    CHECK(has(t, "• FortiSOAR on-premise 7.6.0 – 7.6.3\n"));
+    CHECK(has(t, "• FortiSOAR on-premise 7.5.0 – 7.5.2\n"));
+    CHECK(!has(t, "PaaS"));
+    const struct {
+        const char *in, *out;
+    } k[] = {{"FortiOS >=7.6.0|<=7.6.7", "FortiOS 7.6.0 – 7.6.7"}, {"FortiOS 8.0.0", "FortiOS 8.0.0"},
+             {"FortiOS 7.0 all versions", "FortiOS 7.0 (усі версії)"}, {"FortiWeb 7.2.8 and above", "FortiWeb 7.2.8 and above"},
+             {"FortiOS >=7.6.0", "FortiOS 7.6.0+"}, {"FortiOS-6K7K >=7.0.1|<=7.0.2", "FortiOS-6K7K 7.0.1 – 7.0.2"}};
+    for (const auto &c : k) {
+        char b[96];
+        fmt_affected(c.in, b, sizeof(b));
+        CHECK_EQ_STR(b, c.out);
+    }
+}
+
 int main()
 {
     psirt_init();
@@ -941,6 +1150,11 @@ int main()
         {"переліки: більше за буфер", test_lists_over_buffer},
         {"CVE: до 10, далі «і ще N»", test_cves},
         {"спершу коротшає опис", test_short_desc_first},
+        {"версії обладнання: форми known_affected", test_hw_table},
+        {"версії обладнання: повне сповіщення", test_hw_message},
+        {"версії обладнання: порядок і зведення", test_hw_overflow},
+        {"версії обладнання: у групу не потрапляють", test_hw_group_leak},
+        {"переліки: уточнення перед діапазоном", test_fmt_affected},
     };
     for (const auto &t : tests) {
         const int before = g_fail;
