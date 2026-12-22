@@ -101,6 +101,9 @@ static size_t s_pend_n = 0;
 static int64_t s_last_check_ts = 0;
 static int64_t s_last_ok_ts = 0;
 static int64_t s_next_check_ms = 0;
+static bool s_docs_retry = false;     // найближча перевірка релізів — повтор після збою docs.fortinet.com (під Guard)
+static bool s_docs_fail = false;      // у поточній перевірці docs.fortinet.com відповів не на все (лише задача fortios)
+static int s_docs_fails = 0;          // таких перевірок поспіль (лише задача fortios)
 static int64_t s_ps_last_ms = 0;      // остання перевірка вразливостей (0 — ще не було)
 static bool s_ps_failed = false;      // остання перевірка вразливостей не вдалася — повтор за kFosRetryMin
 static int s_feed_items = 0;
@@ -476,6 +479,7 @@ bool fortios_save_settings(const FosSettings &in, char *err, size_t err_size)
         s_set.notify &= kAllProducts;
         s_set.fct_plat &= kFctPlatAll;
         if (interval_changed && s_last_check_ts) {
+            s_docs_retry = false;
             s_next_check_ms = mono_ms() + static_cast<int64_t>(in.interval_min) * 60000;
         }
     }
@@ -690,6 +694,7 @@ static void docs_health(const char *what, int st, const char *err, bool parsed)
     } else {
         snprintf(he, sizeof(he), "%s: HTTP %d %s", what, st, err ? err : "");
         health_report(kSrcDocs, false, he);
+        s_docs_fail = true;
     }
 }
 
@@ -1225,6 +1230,7 @@ static int64_t fetch_changelog(const char *url, int prod, const char *ver)
     snprintf(want, sizeof(want), "%s %s |", kPlatforms[prod].rn_title, ver);
     if (st != 200) {
         ESP_LOGW(TAG, "Change log %s %s: HTTP %d %s", kPlatforms[prod].name, ver, st, err);
+        s_docs_fail = s_docs_fail || st != 404;
     } else if (!strstr(s->title, want)) {
         ESP_LOGW(TAG, "Change log %s %s: інша сторінка «%.80s»", kPlatforms[prod].name, ver, s->title);
     } else if (!s->ts) {
@@ -1345,6 +1351,7 @@ static int64_t fetch_rn_date(int prod, const char *ver)
     int64_t ts = 0;
     if (st != 200) {
         ESP_LOGW(TAG, "Release Notes %s %s: HTTP %d %s", kPlatforms[prod].name, ver, st, err);
+        s_docs_fail = s_docs_fail || st != 404;
     } else if (!strstr(s->title, want)) {
         ESP_LOGW(TAG, "Release Notes %s %s: інша сторінка «%.80s»", kPlatforms[prod].name, ver, s->title);
     } else {
@@ -1370,7 +1377,7 @@ static int64_t fetch_rn_date(int prod, const char *ver)
 // дати зі стрічки (з docs.fortinet.com), щоб перевіряти застарілість гілок. Приблизну дату (PDF) уточнюємо раз за запуск.
 static void update_rn_dates(const FosSettings &set)
 {
-    static uint32_t tried[32];   // невдалі спроби в цьому запуску — не повторювати
+    static uint32_t tried[32];   // дати на сторінці немає — у цьому запуску не повторювати
     static size_t tried_n = 0;
     static Latest list[kLatestMax];   // лише задача перевірки; не на стеку
     size_t n;
@@ -1397,9 +1404,13 @@ static void update_rn_dates(const FosSettings &set)
             continue;
         }
         fetched++;
+        const bool failed = s_docs_fail;
+        s_docs_fail = false;
         int64_t ts = fetch_rn_date(prod, list[i].ver);
-        if (ts <= 0 && tried_n < sizeof(tried) / sizeof(tried[0])) {
-            tried[tried_n++] = h;   // не вдалося або лише приблизна дата — не повторювати до перезапуску
+        const bool net = s_docs_fail;   // сторінка не завантажилась — дату ще можна отримати
+        s_docs_fail = failed || net;
+        if (ts <= 0 && !net && tried_n < sizeof(tried) / sizeof(tried[0])) {
+            tried[tried_n++] = h;   // немає або лише приблизна дата — не повторювати до перезапуску
         }
         if (!ts || (ts < 0 && list[i].rn_ts < 0)) {
             continue;
@@ -2381,10 +2392,25 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
     }
 }
 
+// Наприкінці перевірки релізів: docs.fortinet.com відповів не на все — повторити раніше за звичайний інтервал
+static void plan_docs_retry()
+{
+    s_docs_fails = s_docs_fail ? s_docs_fails + 1 : 0;
+    if (!s_docs_fail) {
+        return;
+    }
+    Guard g;
+    const uint32_t min = util_backoff(cfg::kDocsRetryMin, s_docs_fails, s_set.interval_min);
+    s_next_check_ms = mono_ms() + static_cast<int64_t>(min) * 60000;
+    s_docs_retry = true;
+    ESP_LOGW(TAG, "docs.fortinet.com: не все завантажено — повтор через %u хв", (unsigned)min);
+}
+
 // Релізи: true — стрічку оброблено; t — підсумок
 static bool check_releases(char *t, size_t tsize)
 {
     char err[96] = "";
+    s_docs_fail = false;
     FosItem *items = static_cast<FosItem *>(ps_alloc(cfg::kFosMaxItems * sizeof(FosItem)));
     if (!items) {
         snprintf(err, sizeof(err), "мало пам'яті");
@@ -2397,6 +2423,7 @@ static bool check_releases(char *t, size_t tsize)
     {
         Guard g;
         s_last_check_ts = now;
+        s_docs_retry = false;
         s_next_check_ms = mono_ms() + static_cast<int64_t>(n < 0 ? cfg::kFosRetryMin : s_set.interval_min) * 60000;
         if (n < 0) {
             util_copy(s_last_err, sizeof(s_last_err), err);
@@ -2492,6 +2519,7 @@ static bool check_releases(char *t, size_t tsize)
     free(derr);
     free(items);
     recheck_pending();
+    plan_docs_retry();
     return true;
 }
 
@@ -2645,8 +2673,10 @@ static void fortios_task(void *)
             }
         }
         bool due;
+        bool docs_retry;
         {
             Guard g;
+            docs_retry = s_docs_retry;
             due = s_next_check_ms ? now >= s_next_check_ms : now - ready_since >= cfg::kFosFirstDelayMs;
         }
         PsirtSettings ps;
@@ -2660,7 +2690,7 @@ static void fortios_task(void *)
         if (s_check_req.exchange(false)) {
             do_check(s_check_scope.exchange(0));   // на запит: усе, лише релізи або лише вразливості
         } else if (due) {
-            do_check();   // релізи і вразливості
+            do_check(docs_retry ? 1 : 0);   // релізи і вразливості; повтор через docs.fortinet.com — лише релізи
         } else if (ps_due) {
             // Вразливості — за власним розкладом
             s_checking = true;

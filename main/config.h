@@ -98,6 +98,9 @@ constexpr uint32_t kPsirtIntervalDefaultMin = 60;      // перевірка в�
 constexpr uint32_t kFosIntervalMinMin = 15;
 constexpr uint32_t kFosIntervalMaxMin = 1440;
 constexpr uint32_t kFosRetryMin = 5;                   // повтор після помилки
+// Збій docs.fortinet.com (стрічка прошивок при цьому отримана): повторна перевірка релізів через стільки хвилин, далі
+// вдвічі рідше — до звичайного інтервалу. Сторінки, які вже завантажилися, здебільшого вдруге не запитуються
+constexpr uint32_t kDocsRetryMin = 30;
 constexpr uint32_t kFosFirstDelayMs = 5000;            // перша перевірка після NTP
 constexpr size_t kFosFeedMaxBytes = 512 * 1024;        // захист від нескінченної відповіді
 constexpr size_t kFosMaxItems = 160;                   // записів FortiOS у стрічці (зазвичай 10–20)
