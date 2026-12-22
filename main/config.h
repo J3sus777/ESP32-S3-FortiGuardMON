@@ -138,7 +138,15 @@ constexpr size_t kPsirtKnownMax = 400;                 // відомі огол�
 constexpr size_t kPsirtCsafMaxBytes = 256 * 1024;      // CSAF одного оголошення (зазвичай 2–50 КБ)
 constexpr size_t kPsirtRecentMax = 5;                  // останні оголошення FortiOS для /psirt і веб-інтерфейсу
 constexpr size_t kPsirtSeedScan = 40;                  // перший запуск: скільки CSAF переглянути для «останніх»
-constexpr int kPsirtMaxNotifyPerCheck = 5;             // більше за раз — одним зведеним повідомленням
+constexpr int kPsirtMaxNotifyPerCheck = 5;             // найважливіші — повним текстом, решта — зведенням
+constexpr size_t kPsirtCvesSize = 1024;                // Advisory: CVE оголошення (~60 номерів)
+constexpr size_t kPsirtAffectedSize = 4096;            // Advisory: уражені версії (~90 рядків)
+constexpr size_t kPsirtFixedSize = 6144;               // Advisory: виправлення (~100 рядків)
+constexpr size_t kPsirtLostMax = 64;                   // Advisory: рядки понад буфер, які відрізняємо від повторів
+constexpr size_t kPsirtLineLen = 200;                  // один рядок переліку версій
+constexpr int kPsirtCvesShown = 10;                    // CVE у сповіщенні, далі «і ще N»
+constexpr size_t kPsirtProdsLen = 200;                 // назви всіх продуктів через кому (138 Б) + платформи FortiClient
+constexpr size_t kPsirtOvLineLen = 768;                // рядок зведення: посилання, назви продуктів, назва оголошення
 constexpr const char *kPsirtListUrl = "https://fortiguard.fortinet.com/psirt?product=";   // список оголошень продукту
 constexpr const char *kPsirtArticleUrl = "https://fortiguard.fortinet.com/psirt/";   // + FG-IR-yy-nnn
 constexpr const char *kPsirtCsafPrefix = "https://filestore.fortinet.com/fortiguard/psirt/csaf_";   // посилання на CSAF у статті

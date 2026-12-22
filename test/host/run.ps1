@@ -1,6 +1,6 @@
-﻿# Host-тести чистих функцій (util.cpp) — на ПК, без ESP-IDF.
+﻿# Host-тести — на ПК, без ESP-IDF: чисті функції (util.cpp) і сповіщення про вразливості (psirt.cpp).
 # Windows: powershell -File test\host\run.ps1
-# Потрібен g++: у PATH (MSYS2 / MinGW) або в WSL (тоді скрипт запускає run.sh у WSL).
+# Потрібні g++ і gcc: у PATH (MSYS2 / MinGW) або в WSL (тоді скрипт запускає run.sh у WSL).
 $ErrorActionPreference = 'Stop'
 $dir = $PSScriptRoot
 $root = (Resolve-Path (Join-Path $dir '..\..')).Path
@@ -8,11 +8,24 @@ $gpp = Get-Command g++ -ErrorAction SilentlyContinue
 if ($gpp) {
     $out = Join-Path $dir 'build'
     New-Item -ItemType Directory -Force $out | Out-Null
-    $exe = Join-Path $out 'test_util.exe'
-    & g++ -std=c++17 -O1 -g -Wall -Wextra -Werror "-I$dir\stub" "-I$root\main" "$root\main\util.cpp" "$dir\test_util.cpp" -o $exe
+    $cjson = Join-Path $dir 'third_party\cjson'
+    $flags = @('-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-format-truncation', "-I$dir\stub", "-I$root\main", "-I$cjson")
+    $util = Join-Path $out 'test_util.exe'
+    $psirt = Join-Path $out 'test_psirt.exe'
+    $obj = Join-Path $out 'cJSON.o'
+    & g++ @flags "$root\main\util.cpp" "$dir\test_util.cpp" -o $util
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & $exe
-    exit $LASTEXITCODE
+    & gcc -O1 -g -c "$cjson\cJSON.c" -o $obj
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & g++ @flags "$root\main\util.cpp" "$root\main\products.cpp" "$dir\test_psirt.cpp" $obj -o $psirt
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    # Обидва тести — завжди, навіть якщо перший не пройшов
+    $rc = 0
+    & $util
+    if ($LASTEXITCODE -ne 0) { $rc = 1 }
+    & $psirt
+    if ($LASTEXITCODE -ne 0) { $rc = 1 }
+    exit $rc
 }
 $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
 if ($wsl) {
