@@ -58,6 +58,7 @@ struct Advisory {
     char affected[700];   // рядки "• …\n"
     char fixed[700];
     char summary[420];
+    bool has_score;       // у CSAF є хоч одна оцінка CVSS v3 (будь-якої вразливості)
 };
 
 // Останні оголошення продукту (NVS kRecentKey)
@@ -526,11 +527,31 @@ static uint16_t tree_mask(const cJSON *n, uint8_t *plat)
     return m;
 }
 
-// Чи стосується вразливість (елемент vulnerabilities) відстежуваних продуктів: за scores.products і known_affected
+// Масив оцінок вразливості: CSAF 2.0 — "scores", CSAF 2.1 — "metrics" (за наявним ключем, а не за csaf_version)
+static const cJSON *vuln_scores(const cJSON *v)
+{
+    const cJSON *s = cJSON_GetObjectItem(v, "scores");
+    return cJSON_GetArraySize(s) > 0 ? s : cJSON_GetObjectItem(v, "metrics");
+}
+
+// CVSS v3 з елемента масиву оцінок: 2.0 — одразу в елементі, 2.1 — у "content"; nullptr — немає
+static const cJSON *score_cvss3(const cJSON *s)
+{
+    const cJSON *c3 = cJSON_GetObjectItem(s, "cvss_v3");
+    return c3 ? c3 : cJSON_GetObjectItem(cJSON_GetObjectItem(s, "content"), "cvss_v3");
+}
+
+// Рівень за балом CVSS v3 (коли в CSAF немає baseSeverity)
+static const char *sev_of_cvss(int cvss10)
+{
+    return cvss10 >= 90 ? "CRITICAL" : cvss10 >= 70 ? "HIGH" : cvss10 >= 40 ? "MEDIUM" : "LOW";
+}
+
+// Чи стосується вразливість (елемент vulnerabilities) відстежуваних продуктів: за products оцінок і known_affected
 static bool vuln_relevant(const cJSON *v)
 {
     const cJSON *s;
-    cJSON_ArrayForEach(s, cJSON_GetObjectItem(v, "scores"))
+    cJSON_ArrayForEach(s, vuln_scores(v))
     {
         const cJSON *pr;
         cJSON_ArrayForEach(pr, cJSON_GetObjectItem(s, "products"))
@@ -674,6 +695,11 @@ static CsafRes parse_csaf(const char *json, Advisory *a)
     cJSON_ArrayForEach(v, cJSON_GetObjectItem(root, "vulnerabilities"))
     {
         any_relevant = any_relevant || vuln_relevant(v);
+        const cJSON *s;
+        cJSON_ArrayForEach(s, vuln_scores(v))
+        {
+            a->has_score = a->has_score || cJSON_IsNumber(cJSON_GetObjectItem(score_cvss3(s), "baseScore"));
+        }
     }
     cJSON_ArrayForEach(v, cJSON_GetObjectItem(root, "vulnerabilities"))
     {
@@ -685,16 +711,16 @@ static CsafRes parse_csaf(const char *json, Advisory *a)
             util_append(a->cves, sizeof(a->cves), "%s%s", a->cves[0] ? ", " : "", cve->valuestring);
         }
         const cJSON *s;
-        cJSON_ArrayForEach(s, cJSON_GetObjectItem(v, "scores"))
+        cJSON_ArrayForEach(s, vuln_scores(v))
         {
-            const cJSON *c3 = cJSON_GetObjectItem(s, "cvss_v3");
+            const cJSON *c3 = score_cvss3(s);
             const cJSON *bs = cJSON_GetObjectItem(c3, "baseScore");
             const cJSON *sv = cJSON_GetObjectItem(c3, "baseSeverity");
             if (cJSON_IsNumber(bs)) {
                 int x = static_cast<int>(bs->valuedouble * 10 + 0.5);
                 if (x > a->cvss10) {
                     a->cvss10 = x;
-                    util_copy(a->sev, sizeof(a->sev), cJSON_IsString(sv) ? sv->valuestring : "");
+                    util_copy(a->sev, sizeof(a->sev), cJSON_IsString(sv) && sv->valuestring[0] ? sv->valuestring : sev_of_cvss(x));
                 }
             }
         }
@@ -821,7 +847,15 @@ static int analyze(const PsItem &it, Advisory *a)
             snprintf(err, sizeof(err), "вміст не схожий на CSAF");
         }
         if (json) {
-            health_report(kSrcCsaf, true, nullptr);
+            if (!a->has_score && it.cvss10 >= 0) {
+                // У стрічці CVSS є, а в CSAF не знайдено в жодному з відомих місць — схоже, формат знову змінився.
+                // Сповіщення йде з балом зі стрічки
+                char he[128];
+                snprintf(he, sizeof(he), "%s: у CSAF немає оцінки CVSS", it.id);
+                health_report(kSrcCsaf, false, he, true);
+            } else {
+                health_report(kSrcCsaf, true, nullptr);
+            }
             free(json);
             ESP_LOGI(TAG, "%s: FortiOS %s, FortiSwitch %s, FortiClient %s (0x%x), FortiAuthenticator %s, FortiManager %s, FortiNAC-F %s, "
                      "FortiWeb %s, FortiAnalyzer %s, FortiSIEM %s, FortiPAM %s, FortiSOAR %s, CVSS %d, %s",
