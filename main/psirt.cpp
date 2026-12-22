@@ -59,7 +59,11 @@ struct Advisory {
     char fixed[700];
     char summary[420];
     bool has_score;       // у CSAF є хоч одна оцінка CVSS v3 (будь-якої вразливості)
+    bool exploited;       // у references[].summary сказано, що вразливість експлуатують
 };
+
+// Експлуатується — за стрічкою або за CSAF
+static bool is_exploited(const PsItem &it, const Advisory &a) { return it.exploited || a.exploited; }
 
 // Останні оголошення продукту (NVS kRecentKey)
 struct Recent {
@@ -281,6 +285,9 @@ static void recent_add(int p, const PsItem &it, const Advisory &a)
     size_t &rn = s_recent_n[p];
     for (size_t i = 0; i < rn; i++) {
         if (!strcmp(rec[i].id, it.id)) {
+            if (is_exploited(it, a)) {
+                rec[i].exploited = 1;   // запис зі списку FortiGuard цієї ознаки не має
+            }
             return;
         }
     }
@@ -295,7 +302,7 @@ static void recent_add(int p, const PsItem &it, const Advisory &a)
     memcpy(r.cve, a.cves, n);
     r.cve[n] = '\0';
     r.cvss10 = static_cast<int16_t>(a.cvss10 >= 0 ? a.cvss10 : it.cvss10);
-    r.exploited = it.exploited ? 1 : 0;
+    r.exploited = is_exploited(it, a) ? 1 : 0;
     r.ts = it.ts;
     // Вставка за датою (новіші першими)
     size_t pos = 0;
@@ -371,6 +378,23 @@ static bool contains_ci(const char *hay, const char *needle)
         }
     }
     return false;
+}
+
+// Текст (HTML, len байтів) каже, що вразливість експлуатують. Шукає в копії без тегів і переносів, у PSRAM
+static bool text_exploited(const char *text, size_t len)
+{
+    char *t = static_cast<char *>(ps_alloc(len + 1));
+    if (!t) {
+        return false;
+    }
+    memcpy(t, text, len);
+    t[len] = '\0';
+    util_xml_decode(t);
+    strip_tags(t);
+    const bool ex = contains_ci(t, "active exploitation") || contains_ci(t, "actively exploited") ||
+                    contains_ci(t, "exploited in the wild");
+    free(t);
+    return ex;
 }
 
 // "9.8" -> 98; -1 — не число
@@ -476,8 +500,7 @@ static int fetch_feed(PsItem *items, size_t max, char *err, size_t err_size)
         if (cv) {
             it.cvss10 = parse_cvss10(cv + 13);
         }
-        it.exploited = contains_ci(it.desc, "active exploitation") || contains_ci(it.desc, "actively exploited") ||
-                       contains_ci(it.desc, "exploited in the wild");
+        it.exploited = text_exploited(p, static_cast<size_t>(e - p));   // увесь запис: desc — лише початок опису
         it.hash = util_fnv1a(it.id);
         if (it.id[0]) {
             n++;
@@ -776,16 +799,18 @@ static CsafRes parse_csaf(const char *json, Advisory *a)
                 }
             }
         }
-        if (!a->summary[0]) {
-            const cJSON *ref;
-            cJSON_ArrayForEach(ref, cJSON_GetObjectItem(v, "references"))
-            {
-                const cJSON *sm = cJSON_GetObjectItem(ref, "summary");
-                if (cJSON_IsString(sm) && strlen(sm->valuestring) > 20) {
-                    util_copy(a->summary, sizeof(a->summary), sm->valuestring);
-                    break;
-                }
+        const cJSON *ref;
+        cJSON_ArrayForEach(ref, cJSON_GetObjectItem(v, "references"))
+        {
+            const cJSON *sm = cJSON_GetObjectItem(ref, "summary");
+            if (!cJSON_IsString(sm)) {
+                continue;
             }
+            const size_t l = strlen(sm->valuestring);
+            if (!a->summary[0] && l > 20) {
+                util_copy(a->summary, sizeof(a->summary), sm->valuestring);
+            }
+            a->exploited = a->exploited || text_exploited(sm->valuestring, l);
         }
     }
     cJSON_Delete(root);
@@ -929,29 +954,36 @@ static void append_list(char *buf, size_t size, const char *title, const char *l
 static const uint16_t kDescMax[] = {359, 180, 0, 0, 0};
 static const uint16_t kListMax[] = {700, 700, 400, 200, 0};
 
+// Відстежувані продукти оголошення: "FortiOS, FortiClient (Windows, macOS)"
+static void prod_names(uint16_t mask, uint8_t fc_plat, char *out, size_t size)
+{
+    out[0] = '\0';
+    for (int p = 0; p < kProductCount; p++) {
+        if (mask & (1u << p)) {
+            util_append(out, size, "%s%s", out[0] ? ", " : "", kProducts[p].name);
+            if (p == kFortiClient && fc_plat && fc_plat != kFctPlatAll) {
+                char pl[48] = "";
+                for (int i = 0; i < kFctPlatCount; i++) {
+                    if (fc_plat & (1u << i)) {
+                        util_append(pl, sizeof(pl), "%s%s", pl[0] ? ", " : "", kPlatforms[kProdFctWindows + (i)].plat);
+                    }
+                }
+                util_append(out, size, " (%s)", pl);
+            }
+        }
+    }
+}
+
 static void build_text_lv(const PsItem &it, const Advisory &a, bool test, char *buf, size_t size, int lv)
 {
     int cvss = a.cvss10 >= 0 ? a.cvss10 : it.cvss10;
     char date[24];
     util_fmt_datetime(it.ts, date, sizeof(date));
-    char prods[96] = "";
-    for (int p = 0; p < kProductCount; p++) {
-        if (a.mask & (1u << p)) {
-            util_append(prods, sizeof(prods), "%s%s", prods[0] ? ", " : "", kProducts[p].name);
-            if (p == kFortiClient && a.fc_plat && a.fc_plat != kFctPlatAll) {
-                char pl[48] = "";
-                for (int i = 0; i < kFctPlatCount; i++) {
-                    if (a.fc_plat & (1u << i)) {
-                        util_append(pl, sizeof(pl), "%s%s", pl[0] ? ", " : "", kPlatforms[kProdFctWindows + (i)].plat);
-                    }
-                }
-                util_append(prods, sizeof(prods), " (%s)", pl);
-            }
-        }
-    }
+    char prods[96];
+    prod_names(a.mask, a.fc_plat, prods, sizeof(prods));
     snprintf(buf, size, "%s🚨 <b>Нова вразливість %s</b>\n", test ? "🧪 <i>Тестове надсилання останньої вразливості</i>\n\n" : "",
              prods[0] ? prods : "Fortinet");
-    if (it.exploited) {
+    if (is_exploited(it, a)) {
         util_append(buf, size, "🔥 <b>Активно експлуатується!</b>\n");
     }
     util_append(buf, size, "\n<b>%s</b> · %s ", it.id, sev_emoji(cvss));
@@ -1337,14 +1369,78 @@ static void csaf_fail_clear(uint32_t h)
     }
 }
 
-// Зведення «Ще нові вразливості (N)» (idx — номери в items, cvss — рівень кожного): кожне оголошення — у тексті;
-// не вміщується в ліміт Telegram (kTgVisibleMax, kTgMsgSize) — частинами «… · частина k», refs кожної частини — лише
-// її оголошення. Повертає, скільки оголошень поставлено в чергу; решта лишається невідомою — наступна перевірка
-static void overflow_line(const PsItem &it, int cvss, char *line, size_t size)
+// Нове оголошення, про яке треба сповістити
+struct PsNew {
+    int idx;           // номер в items
+    int16_t cvss10;    // -1 — невідомий
+    bool exploited;
+    uint8_t fc_plat;   // як в Advisory
+    uint16_t mask;
+    Advisory *adv;     // PSRAM; лише в перших kPsirtMaxNotifyPerCheck, nullptr — у зведення
+};
+
+// Номер оголошення для порівняння: "FG-IR-26-290" -> 26 000 290
+static int64_t fgir_num(const char *id)
+{
+    int y = 0, n = 0;
+    return sscanf(id, "FG-IR-%d-%d", &y, &n) == 2 ? y * 1000000LL + n : 0;
+}
+
+// Чи важливіше x за y: експлуатується → більший CVSS (невідомий — останній) → новіша публікація → більший номер
+static bool more_urgent(const PsItem *items, const PsNew &x, const PsNew &y)
+{
+    if (x.exploited != y.exploited) {
+        return x.exploited;
+    }
+    if (x.cvss10 != y.cvss10) {
+        return x.cvss10 > y.cvss10;
+    }
+    if (items[x.idx].ts != items[y.idx].ts) {
+        return items[x.idx].ts > items[y.idx].ts;
+    }
+    return fgir_num(items[x.idx].id) > fgir_num(items[y.idx].id);
+}
+
+// Додати в список, упорядкований за more_urgent. Повний розбір (копія a) — лише для перших kPsirtMaxNotifyPerCheck:
+// решта однаково піде у зведення, тож у PSRAM їх не більше kPsirtMaxNotifyPerCheck + 1
+static void new_add(PsNew *list, int *n, const PsItem *items, PsNew x, const Advisory &a)
+{
+    int pos = *n;
+    while (pos > 0 && more_urgent(items, x, list[pos - 1])) {
+        pos--;
+    }
+    x.adv = nullptr;
+    if (pos < cfg::kPsirtMaxNotifyPerCheck) {
+        x.adv = static_cast<Advisory *>(ps_alloc(sizeof(Advisory)));
+        if (x.adv) {
+            *x.adv = a;
+        } else {
+            ESP_LOGW(TAG, "%s: мало пам'яті — піде у зведення", items[x.idx].id);
+        }
+    }
+    memmove(&list[pos + 1], &list[pos], static_cast<size_t>(*n - pos) * sizeof(PsNew));
+    list[pos] = x;
+    (*n)++;
+    if (*n > cfg::kPsirtMaxNotifyPerCheck) {
+        PsNew &out = list[cfg::kPsirtMaxNotifyPerCheck];
+        free(out.adv);
+        out.adv = nullptr;
+    }
+}
+
+// Рядок зведення: "• 🔥🔴 9.6 FG-IR-26-290 · FortiManager, FortiAnalyzer — назва" (номер — посилання)
+static void overflow_line(const PsItem &it, const PsNew &x, char *line, size_t size)
 {
     char t[220];
     util_html_escape(t, sizeof(t), it.title);
-    snprintf(line, size, "• %s <a href=\"%s\">%s</a> — %s\n", sev_emoji(cvss), it.link, it.id, t);
+    char prods[cfg::kPsirtProdsLen];
+    prod_names(x.mask, x.fc_plat, prods, sizeof(prods));
+    char score[8] = "";
+    if (x.cvss10 >= 0) {
+        snprintf(score, sizeof(score), " %d.%d", x.cvss10 / 10, x.cvss10 % 10);
+    }
+    snprintf(line, size, "• %s%s%s <a href=\"%s\">%s</a> · %s — %s\n", x.exploited ? "🔥" : "", sev_emoji(x.cvss10), score,
+             it.link, it.id, prods[0] ? prods : "Fortinet", t);
 }
 
 static void overflow_header(int n, int part, int parts, char *buf, size_t size)
@@ -1356,10 +1452,12 @@ static void overflow_header(int n, int part, int parts, char *buf, size_t size)
     }
 }
 
-static int send_overflow(const PsItem *items, const int *idx, const int16_t *cvss, int n, char *text,
-                         uint8_t origin = kTgOrigPsirt)
+// Зведення «Ще нові вразливості (N)» (у порядку list): кожне оголошення — у тексті; не вміщується в ліміт Telegram
+// (kTgVisibleMax, kTgMsgSize) — частинами «… · частина k», refs кожної частини — лише її оголошення. Повертає,
+// скільки оголошень поставлено в чергу; решта лишається невідомою — наступна перевірка
+static int send_overflow(const PsItem *items, const PsNew *list, int n, char *text, uint8_t origin = kTgOrigPsirt)
 {
-    char line[480];
+    char line[cfg::kPsirtOvLineLen];
     char head[128];
     // Межі частин: заголовок — з найдовшим «частина NN»
     overflow_header(n, 99, 99, head, sizeof(head));
@@ -1369,7 +1467,7 @@ static int send_overflow(const PsItem *items, const int *idx, const int16_t *cvs
     int parts = 0;
     size_t vis = 0, bytes = 0;
     for (int k = 0; k < n; k++) {
-        overflow_line(items[idx[k]], cvss[k], line, sizeof(line));
+        overflow_line(items[list[k].idx], list[k], line, sizeof(line));
         const size_t lv = util_tg_visible_len(line);
         const size_t lb = strlen(line);
         if (!parts || vis + lv > max_vis || bytes + lb > max_bytes) {
@@ -1387,9 +1485,9 @@ static int send_overflow(const PsItem *items, const int *idx, const int16_t *cvs
         overflow_header(n, p + 1, parts, text, cfg::kTgMsgSize);
         int nr = 0;
         for (int k = starts[p]; k < starts[p + 1]; k++) {
-            overflow_line(items[idx[k]], cvss[k], line, sizeof(line));
+            overflow_line(items[list[k].idx], list[k], line, sizeof(line));
             util_append(text, cfg::kTgMsgSize, "%s", line);
-            refs[nr++] = items[idx[k]].hash;
+            refs[nr++] = items[list[k].idx].hash;
         }
         if (!ps_enqueue(text, refs, static_cast<size_t>(nr), origin)) {
             ESP_LOGW(TAG, "Зведення: частину %d/%d не поставлено в чергу — решту наступного разу", p + 1, parts);
@@ -1428,9 +1526,10 @@ int psirt_run(char *summary, size_t size)
     char err[96] = "";
     PsItem *items = static_cast<PsItem *>(ps_alloc(cfg::kPsirtMaxItems * sizeof(PsItem)));
     Advisory *adv = static_cast<Advisory *>(ps_alloc(sizeof(Advisory)));
+    PsNew *fresh = static_cast<PsNew *>(ps_alloc(cfg::kPsirtMaxItems * sizeof(PsNew)));
     char *text = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
-    int n = (items && adv && text) ? fetch_feed(items, cfg::kPsirtMaxItems, err, sizeof(err)) : -1;
-    if (!items || !adv || !text) {
+    int n = (items && adv && fresh && text) ? fetch_feed(items, cfg::kPsirtMaxItems, err, sizeof(err)) : -1;
+    if (!items || !adv || !fresh || !text) {
         snprintf(err, sizeof(err), "мало пам'яті");
     } else {
         health_report(kSrcPsirt, n >= 0, err, n == -2);
@@ -1452,6 +1551,7 @@ int psirt_run(char *summary, size_t size)
         snprintf(summary, size, "Вразливості: не вдалося завантажити стрічку PSIRT: %s", err);
         free(items);
         free(adv);
+        free(fresh);
         free(text);
         return -1;
     }
@@ -1525,26 +1625,27 @@ int psirt_run(char *summary, size_t size)
         ESP_LOGI(TAG, "%s", summary);
         free(items);
         free(adv);
+        free(fresh);
         free(text);
         return 1;
     }
 
-    // Нові оголошення — від старішого до новішого. Відомим запис стає, лише коли Telegram підтвердив доставку
-    // (psirt_tg_done); поки сповіщення в дорозі — не аналізуємо його вдруге
+    // Нові оголошення: спершу проаналізувати всі, потім надсилати — від найважливішого (more_urgent). Відомим запис
+    // стає, лише коли Telegram підтвердив доставку (psirt_tg_done); поки сповіщення в дорозі — не аналізуємо його вдруге
     const bool tg_ok = telegram_configured();
     int new_n = 0;
     int notified = 0;
     int fortios_n = 0;   // нових оголошень про відстежувані продукти
-    int ov_idx[cfg::kPsirtMaxItems];     // решта (понад kPsirtMaxNotifyPerCheck) — зведенням
-    int16_t ov_cvss[cfg::kPsirtMaxItems];
-    int ov_n = 0;
-    bool queue_full = false;
-    for (int i = n - 1; i >= 0 && !queue_full; i--) {
+    int fresh_n = 0;
+    for (int i = n - 1; i >= 0; i--) {
         const PsItem &it = items[i];
         bool skip;
         {
             Guard g;
             skip = known_has(it.hash) || inflight_has(it.hash);
+        }
+        for (int k = 0; k < fresh_n && !skip; k++) {
+            skip = items[fresh[k].idx].hash == it.hash;   // той самий номер двічі у стрічці
         }
         if (skip) {
             continue;
@@ -1580,21 +1681,36 @@ int psirt_run(char *summary, size_t size)
         if (!wanted || !tg_ok) {
             continue;
         }
-        if (notified < cfg::kPsirtMaxNotifyPerCheck) {
-            build_text(it, *adv, false, text, cfg::kTgMsgSize);
+        PsNew x = {};
+        x.idx = i;
+        x.cvss10 = static_cast<int16_t>(cvss);
+        x.exploited = is_exploited(it, *adv);
+        x.fc_plat = adv->fc_plat;
+        x.mask = adv->mask;
+        new_add(fresh, &fresh_n, items, x, *adv);
+    }
+    // Перші kPsirtMaxNotifyPerCheck — повним текстом; решта (і те, на що не вистачило пам'яті) — зведенням
+    bool queue_full = false;
+    int ov_n = 0;   // зведення збирається на початку fresh, порядок той самий
+    for (int k = 0; k < fresh_n; k++) {
+        const PsNew x = fresh[k];
+        if (!x.adv) {
+            fresh[ov_n++] = x;
+            continue;
+        }
+        if (!queue_full) {
+            const PsItem &it = items[x.idx];
+            build_text(it, *x.adv, false, text, cfg::kTgMsgSize);
             if (ps_enqueue(text, &it.hash, 1)) {
                 notified++;
             } else {
                 queue_full = true;   // решту нових — наступна перевірка
                 ESP_LOGW(TAG, "Черга Telegram повна — %s і решту нових оголошень перевірю наступного разу", it.id);
             }
-        } else {
-            ov_idx[ov_n] = i;
-            ov_cvss[ov_n] = static_cast<int16_t>(cvss);
-            ov_n++;
         }
+        free(x.adv);
     }
-    const int ov_queued = ov_n ? send_overflow(items, ov_idx, ov_cvss, ov_n, text) : 0;
+    const int ov_queued = ov_n && !queue_full ? send_overflow(items, fresh, ov_n, text) : 0;
     {
         Guard g;
         if (new_n) {
@@ -1603,6 +1719,7 @@ int psirt_run(char *summary, size_t size)
     }
     free(items);
     free(adv);
+    free(fresh);
     free(text);
     const int queued = notified + ov_queued;
     if (queued) {
@@ -1645,8 +1762,9 @@ static void test_burst_task(void *)
     const int n = s_tb_n;
     PsItem *items = static_cast<PsItem *>(ps_alloc(n * sizeof(PsItem)));
     Advisory *adv = static_cast<Advisory *>(ps_alloc(sizeof(Advisory)));
+    PsNew *fresh = static_cast<PsNew *>(ps_alloc(n * sizeof(PsNew)));
     char *text = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
-    if (items && adv && text) {
+    if (items && adv && fresh && text) {
         static const char *const kWords[] = {"Improper", "neutralization", "of", "input", "in", "FortiOS", "SSL-VPN",
                                              "allows", "remote", "unauthenticated", "attacker", "to", "execute",
                                              "arbitrary", "code", "via", "crafted", "HTTP", "requests"};
@@ -1681,18 +1799,20 @@ static void test_burst_task(void *)
             }
         }
         if (n > single) {
-            int idx[cfg::kPsirtMaxItems];
-            int16_t cvss[cfg::kPsirtMaxItems];
             for (int i = single; i < n; i++) {
-                idx[i - single] = i;
-                cvss[i - single] = static_cast<int16_t>(items[i].cvss10);
+                PsNew &x = fresh[i - single];
+                x = {};
+                x.idx = i;
+                x.cvss10 = static_cast<int16_t>(items[i].cvss10);
+                x.mask = product_bit(kFortiOS);
             }
-            queued += send_overflow(items, idx, cvss, n - single, text, kTgOrigTest);
+            queued += send_overflow(items, fresh, n - single, text, kTgOrigTest);
         }
         ESP_LOGI(TAG, "Тестова пачка: %d записів, поставлено в чергу %d", n, queued);
     }
     free(items);
     free(adv);
+    free(fresh);
     free(text);
     s_tb_busy = false;
     vTaskDelete(nullptr);
