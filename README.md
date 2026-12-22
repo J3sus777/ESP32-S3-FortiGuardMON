@@ -523,6 +523,19 @@ idf.py build
 idf.py -p COMx flash monitor     # erase-flash перед flash — повне скидання (зітре Wi-Fi, Telegram, пароль)
 ```
 
+**Перша прошивка без ESP-IDF** — повним образом `fortiguard-full-<версія>.bin` з
+[випуску](https://github.com/J3sus777/ESP32-S3-FortiGuardMON/releases/latest) (потрібен лише Python):
+
+```powershell
+pip install esptool
+esptool --chip esp32s3 -p COMx write-flash 0x0 fortiguard-full-1.2.0.bin
+```
+
+(esptool 5; у 4.x — `esptool.py … write_flash`.)
+
+> ⚠️ Образ — лише для **ESP32-S3-N16R8** і лише для **першої** прошивки. Він записує все від адреси 0, а проміжки
+> заповнює `0xFF`, тож налаштування Wi-Fi і Telegram, паролі й історія зітруться. Далі оновлюйте кнопкою «Оновитись».
+
 Плата підключена до роз'єму **USB** (вбудований USB Serial/JTAG, VID 303A:1001) — консоль іде через нього.
 
 ## Оновлення прошивки (кнопка «Оновитись»)
@@ -542,7 +555,9 @@ powershell -ExecutionPolicy Bypass -File tools\release.ps1 1.1.0 "Що змін�
 ```
 
 Скрипт записує версію у `version.txt`, збирає прошивку, комітить, ставить тег `v1.1.0`, пушить і створює GitHub
-Release з `build\fortiguard.bin`.
+Release з двома файлами: `fortiguard.bin` (його завантажує кнопка «Оновитись») і `fortiguard-full-<версія>.bin` (повний
+образ для чистої плати). Перед випуском скрипт перевіряє, що в повному образі на місці завантажувач, таблиця розділів і
+застосунок потрібної версії.
 
 ## Перше налаштування
 
