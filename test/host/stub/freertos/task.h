@@ -11,3 +11,5 @@ inline BaseType_t xTaskCreate(void (*fn)(void *), const char *, uint32_t, void *
 }
 inline void vTaskDelete(TaskHandle_t) {}
 inline void vTaskDelay(TickType_t) {}
+inline uint32_t ulTaskNotifyTake(BaseType_t, TickType_t) { return 0; }
+inline void xTaskNotifyGive(TaskHandle_t) {}

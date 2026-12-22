@@ -1,4 +1,4 @@
-﻿# Host-тести — на ПК, без ESP-IDF: чисті функції (util.cpp) і сповіщення про вразливості (psirt.cpp).
+﻿# Host-тести — на ПК, без ESP-IDF: чисті функції (util.cpp), вразливості (psirt.cpp) і релізи (fortios.cpp).
 # Windows: powershell -File test\host\run.ps1
 # Потрібні g++ і gcc: у PATH (MSYS2 / MinGW) або в WSL (тоді скрипт запускає run.sh у WSL).
 $ErrorActionPreference = 'Stop'
@@ -12,6 +12,7 @@ if ($gpp) {
     $flags = @('-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-format-truncation', "-I$dir\stub", "-I$root\main", "-I$cjson")
     $util = Join-Path $out 'test_util.exe'
     $psirt = Join-Path $out 'test_psirt.exe'
+    $fos = Join-Path $out 'test_fortios.exe'
     $obj = Join-Path $out 'cJSON.o'
     & g++ @flags "$root\main\util.cpp" "$dir\test_util.cpp" -o $util
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -19,11 +20,15 @@ if ($gpp) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & g++ @flags "$root\main\util.cpp" "$root\main\products.cpp" "$dir\test_psirt.cpp" $obj -o $psirt
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    # Обидва тести — завжди, навіть якщо перший не пройшов
+    & g++ @flags "$root\main\util.cpp" "$root\main\products.cpp" "$dir\test_fortios.cpp" -o $fos
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    # Усі тести — завжди, навіть якщо якийсь не пройшов
     $rc = 0
     & $util
     if ($LASTEXITCODE -ne 0) { $rc = 1 }
     & $psirt
+    if ($LASTEXITCODE -ne 0) { $rc = 1 }
+    & $fos
     if ($LASTEXITCODE -ne 0) { $rc = 1 }
     exit $rc
 }

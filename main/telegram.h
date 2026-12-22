@@ -39,6 +39,7 @@ enum TgOrigin : uint8_t {
     kTgOrigReport,     // частина звіту вразливостей (refs — номер звіту)
     kTgOrigTest,       // тестова пачка (CONFIG_FG_TEST_HOOKS)
     kTgOrigPsirtUpd,   // «Оновлені оголошення» (refs — хеші FG-IR)
+    kTgOrigReissue,    // «Повторний випуск» (refs — хеші назви й збірки)
     kTgOrigCount,
 };
 

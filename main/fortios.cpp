@@ -341,6 +341,21 @@ static uint32_t s_fly[cfg::kFosMaxItems];        // релізи (хеші за�
 static size_t s_fly_n = 0;
 static uint32_t s_rn_fly[cfg::kRnPendingMax];    // «Опубліковано Release Notes» (rn_hash)
 static size_t s_rn_fly_n = 0;
+// Повторний випуск: та сама версія з іншою збіркою (стан — збірка й дата в s_latest)
+struct Reissue {
+    uint32_t ref;      // хеш назви й нової збірки
+    uint8_t prod;
+    char ver[kVerLen];
+    char old_build[kBuildLen];
+    char build[kBuildLen];
+    int64_t ts;
+};
+static Reissue s_re_fly[cfg::kReissueMax];       // у дорозі: колбек запише збірку в s_latest
+static size_t s_re_fly_n = 0;
+static Reissue s_re_new[cfg::kReissueMax];       // знайдені цією перевіркою (лише задача fortios)
+static size_t s_re_new_n = 0;
+// Перша перевірка цієї прошивки (ключа eol_sent ще немає): збірки релізів — мовчки
+static bool s_first_run = false;
 
 static bool set_has(const uint32_t *a, size_t n, uint32_t h)
 {
@@ -371,6 +386,44 @@ static uint32_t rn_hash(int prod, const char *ver)
 }
 
 static void save_pending();
+
+// Записати нову збірку й дату актуального релізу, якщо це досі та сама версія
+static bool latest_set_build(const Reissue &r)
+{
+    for (size_t i = 0; i < s_latest_n; i++) {
+        Latest &l = s_latest[i];
+        if (l.prod == r.prod && !strcmp(l.ver, r.ver)) {
+            util_copy(l.build, kBuildLen, r.build);
+            l.ts = r.ts;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Колбек Telegram: «Повторний випуск» оброблено — тепер ця збірка й актуальна
+static void reissue_tg_done(uint8_t origin, const uint32_t *refs, size_t n, bool delivered)
+{
+    (void)origin;
+    Guard g;
+    bool changed = false;
+    for (size_t i = 0; i < n; i++) {
+        for (size_t k = 0; k < s_re_fly_n; k++) {
+            if (s_re_fly[k].ref == refs[i]) {
+                changed = latest_set_build(s_re_fly[k]) || changed;
+                memmove(&s_re_fly[k], &s_re_fly[k + 1], (s_re_fly_n - k - 1) * sizeof(Reissue));
+                s_re_fly_n--;
+                break;
+            }
+        }
+    }
+    if (changed) {
+        storage_set_blob("fos_latest2", s_latest, s_latest_n * sizeof(Latest));
+    }
+    if (!delivered) {
+        ESP_LOGW(TAG, "Сповіщення (повторний випуск, записів: %u) не доставлено — більше не надсилаю", (unsigned)n);
+    }
+}
 
 // Колбек Telegram: сповіщення оброблено (доставлено або остаточна помилка)
 static void fos_tg_done(uint8_t origin, const uint32_t *refs, size_t n, bool delivered)
@@ -1986,8 +2039,12 @@ void fortios_filter_text(char *buf, size_t size)
 // ---------------------------------------------------------------------------
 // Актуальні релізи: оновлюємо збережений список (а не замінюємо), бо стрічка містить лише ~100 останніх записів
 // усіх продуктів Fortinet і старіші гілки або FortiSwitchOS з неї випадають.
-static void update_latest(const FosItem *items, int n)
+// Повторні випуски (та сама версія, інша збірка, новіша дата) — у s_re_new: їх запише колбек після доставки
+static void update_latest(const FosItem *items, int n, const FosSettings &set)
 {
+    const bool tg_ok = telegram_configured();
+    const int64_t now = time_now();
+    s_re_new_n = 0;
     Guard g;
     bool changed = false;
     for (int i = 0; i < n; i++) {
@@ -2032,6 +2089,37 @@ static void update_latest(const FosItem *items, int n)
                         l.ts = it.ts;
                     }
                     changed = true;
+                    continue;
+                }
+                if (!l.build[0] || !it.build[0] || !strcmp(l.build, it.build) || it.ts <= l.ts ||
+                    set_has(s_fly, s_fly_n, it.hash)) {   // про саму версію ще не доставлено — наступного разу
+                    continue;
+                }
+                Reissue r = {};
+                char key[kTitleLen + kBuildLen + 2];
+                snprintf(key, sizeof(key), "%s|%s", it.title, it.build);
+                r.ref = util_fnv1a(key);
+                r.prod = it.prod;
+                util_copy(r.ver, sizeof(r.ver), it.ver);
+                util_copy(r.old_build, sizeof(r.old_build), l.build);
+                util_copy(r.build, sizeof(r.build), it.build);
+                r.ts = it.ts;
+                // Версію бачимо вперше — «Новий реліз» і так піде за найновішим записом
+                const bool quiet = !known_has(it.hash) || !prod_enabled(set, it.prod) || !tg_ok || s_first_run ||
+                                   now - it.ts > cfg::kReissueMaxAgeSec;
+                if (quiet) {
+                    ESP_LOGI(TAG, "Повторний випуск %s: %s замість %s — без сповіщення", it.title, r.build, r.old_build);
+                    changed = latest_set_build(r) || changed;
+                    continue;
+                }
+                size_t x = 0;
+                while (x < s_re_new_n && !(s_re_new[x].prod == r.prod && !strcmp(s_re_new[x].ver, r.ver))) {
+                    x++;
+                }
+                if (x == s_re_new_n && s_re_new_n < cfg::kReissueMax) {
+                    s_re_new[s_re_new_n++] = r;
+                } else if (x < s_re_new_n && r.ts > s_re_new[x].ts) {
+                    s_re_new[x] = r;   // випустили кілька разів — найновіший
                 }
                 continue;
             }
@@ -2049,6 +2137,83 @@ static void update_latest(const FosItem *items, int n)
     }
     if (changed) {
         storage_set_blob("fos_latest2", s_latest, s_latest_n * sizeof(Latest));
+    }
+}
+
+// Повідомлення про повторні випуски — одне на перевірку (не вміщується — ще одне)
+static void notify_reissues(char *text)
+{
+    size_t n = 0;
+    {
+        Guard g;
+        for (size_t i = 0; i < s_re_new_n; i++) {
+            bool fly = false;
+            for (size_t k = 0; k < s_re_fly_n; k++) {
+                fly = fly || s_re_fly[k].ref == s_re_new[i].ref;
+            }
+            if (!fly) {
+                s_re_new[n++] = s_re_new[i];
+            }
+        }
+    }
+    s_re_new_n = n;
+    static const char kNote[] = "Якщо цю версію вже встановлено — звірте номер збірки на пристрої.\n";
+    for (size_t i = 0; i < n;) {
+        text[0] = '\0';
+        if (n > 1) {
+            util_append(text, cfg::kTgMsgSize, "🔁 <b>Повторні випуски (%u)</b>\n%s\n", (unsigned)n, kNote);
+        }
+        uint32_t refs[cfg::kReissueMax];
+        size_t cnt = 0;
+        for (; i + cnt < n; cnt++) {
+            const Reissue &r = s_re_new[i + cnt];
+            const char *name = kPlatforms[r.prod].name;
+            char date[24];
+            char url[160];
+            char row[600];
+            util_fmt_datetime(r.ts, date, sizeof(date));
+            rn_url(r.prod, r.ver, url, sizeof(url));
+            if (n == 1) {
+                snprintf(row, sizeof(row),
+                         "🔁 <b>Повторний випуск %s %s</b>\nЗбірка <b>%s</b> замість %s · %s\n%s\n"
+                         "📄 <a href=\"%s\">%s %s Release Notes</a>\n",
+                         name, r.ver, r.build, r.old_build, date, kNote, url, name, r.ver);
+            } else {
+                snprintf(row, sizeof(row), "• <b>%s %s</b> — збірка <b>%s</b> замість %s · %s · <a href=\"%s\">Release Notes</a>\n",
+                         name, r.ver, r.build, r.old_build, date, url);
+            }
+            if (cnt && (util_tg_visible_len(text) + util_tg_visible_len(row) + 100 > cfg::kTgVisibleMax ||
+                        strlen(text) + strlen(row) + 200 > cfg::kTgMsgSize)) {
+                break;
+            }
+            util_append(text, cfg::kTgMsgSize, "%s", row);
+            refs[cnt] = r.ref;
+            ESP_LOGI(TAG, "Повторний випуск %s %s: %s замість %s — сповіщення", name, r.ver, r.build, r.old_build);
+        }
+        util_append(text, cfg::kTgMsgSize, "%s⬇️ <a href=\"%s\">Завантажити (Fortinet Support)</a>\n", n > 1 ? "\n" : "",
+                    cfg::kFwDownloadUrl);
+        const size_t base = i;
+        {
+            Guard g;   // до постановки: колбек може спрацювати раніше, ніж ми повернемося
+            if (s_re_fly_n + cnt > cfg::kReissueMax) {
+                return;
+            }
+            memcpy(&s_re_fly[s_re_fly_n], &s_re_new[base], cnt * sizeof(Reissue));
+            s_re_fly_n += cnt;
+        }
+        TgSendOpts o;
+        o.html = text;
+        o.wait_ms = cfg::kTgEnqueueWaitMs;
+        o.origin = kTgOrigReissue;
+        o.refs = refs;
+        o.nrefs = cnt;
+        if (!telegram_send_ex(o)) {
+            Guard g;
+            s_re_fly_n -= cnt;   // колбеку не буде; додано останніми
+            ESP_LOGW(TAG, "Черга Telegram повна — повторні випуски наступного разу");
+            return;
+        }
+        i += cnt;
     }
 }
 
@@ -2234,7 +2399,16 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
     {
         Guard g;
         for (int i = n - 1; i >= 0; i--) {
-            if ((gm & (1u << items[i].prod)) && !known_has(items[i].hash) && !set_has(s_fly, s_fly_n, items[i].hash)) {
+            if (!(gm & (1u << items[i].prod)) || known_has(items[i].hash) || set_has(s_fly, s_fly_n, items[i].hash)) {
+                continue;
+            }
+            // Кілька записів однієї версії (повторний випуск між перевірками) — одне повідомлення, за найновішим
+            bool dup = false;
+            for (int j = 0; j < n && !dup; j++) {
+                dup = j != i && items[j].hash == items[i].hash &&
+                      (items[j].ts > items[i].ts || (items[j].ts == items[i].ts && j < i));
+            }
+            if (!dup) {
                 new_idx[new_n++] = i;
             }
         }
@@ -2467,7 +2641,7 @@ static bool check_releases(char *t, size_t tsize)
         }
     }
     update_flc();   // FortiLink Compatibility — і для FortiOS, і для FortiSwitchOS
-    update_latest(items, n);
+    update_latest(items, n, set);
     update_eol();
     update_rn_dates(set);
     {
@@ -2515,6 +2689,7 @@ static bool check_releases(char *t, size_t tsize)
             util_append(t, tsize, " (docs.fortinet.com недоступний: %s)", e);
         }
     }
+    notify_reissues(text);
     free(text);
     free(derr);
     free(items);
@@ -2935,6 +3110,7 @@ void fortios_init()
     load_state();
     telegram_set_done_cb(kTgOrigFw, fos_tg_done);
     telegram_set_done_cb(kTgOrigRn, fos_tg_done);
+    telegram_set_done_cb(kTgOrigReissue, reissue_tg_done);
     ESP_LOGI(TAG, "Відомих релізів: %u, актуальних гілок: %u, очікують Release Notes: %u, перевірка кожні %u хв",
              (unsigned)s_known_n, (unsigned)s_latest_n, (unsigned)s_pend_n, (unsigned)s_set.interval_min);
 }
