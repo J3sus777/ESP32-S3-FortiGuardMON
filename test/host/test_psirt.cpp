@@ -249,6 +249,8 @@ struct FeedItem {
     std::string cvss;     // "" — у стрічці немає
     std::string desc;
     std::string csaf;     // тіло CSAF
+    std::string rev = "";   // дата перегляду "2026-12-18"
+    std::string pub = "";   // дата публікації "11 Mar 2025" (замість day)
 };
 
 static void set_feed(const std::vector<FeedItem> &items)
@@ -259,9 +261,12 @@ static void set_feed(const std::vector<FeedItem> &items)
         g_web[url] = i.csaf;
         char date[48];
         snprintf(date, sizeof(date), "Wed, %02d Dec 2026 00:00:00 -0700", i.day);
+        if (!i.pub.empty()) {
+            snprintf(date, sizeof(date), "Wed, %s 00:00:00 -0700", i.pub.c_str());
+        }
         f += "<item><title>" + i.title + "</title><link>" + cfg::kPsirtArticleUrl + i.id + "</link><description><![CDATA[<p>" +
              (i.cvss.empty() ? "" : "<strong>\nCVSSv3 Score:\n</strong>\n" + i.cvss + "\n</p><p>") + i.desc +
-             "</p>]]></description><pubDate>" + date + "</pubDate><csaf:link>" + url + "</csaf:link></item>";
+             (i.rev.empty() ? "" : "</p>\n<p>\n <em>\n  Revised on " + i.rev + " 00:00:00\n </em>\n") + "</p>]]></description><pubDate>" + date + "</pubDate><csaf:link>" + url + "</csaf:link></item>";
     }
     g_web[cfg::kPsirtFeedUrl] = f + "</channel></rss>";
 }
@@ -278,6 +283,11 @@ static void reset()
     g_alloc_size = 0;
     s_known_n = 0;
     s_inflight_n = 0;
+    s_rev_n = 0;
+    s_rev_fly_n = 0;
+    s_rev_ready = true;
+    s_rev_dirty = false;
+    g_nvs.clear();
     s_seeded = true;
     s_csaf_ms = g_timer_us / 1000;
     memset(s_fail, 0, sizeof(s_fail));
@@ -1123,6 +1133,278 @@ static void test_fmt_affected()
     }
 }
 
+// ---------------------------------------------------------------------------
+// 5. Оновлені оголошення
+// ---------------------------------------------------------------------------
+// Перезапуск плати: у пам'яті — лише те, що в NVS
+static void reboot()
+{
+    free(s_known);
+    free(s_hw);
+    free(s_rev);
+    free(s_rev_fly);
+    s_known_n = 0;
+    s_inflight_n = 0;
+    memset(s_fail, 0, sizeof(s_fail));
+    psirt_init();
+    s_csaf_ms = g_timer_us / 1000;
+    g_tg.clear();
+    g_tg_done = 0;
+    g_tg_later = false;
+}
+
+static std::string csaf_of(double score, const Strs &aff, const std::string &fix, const std::string &sum = "Short.")
+{
+    return make_csaf(true, {{"CVE-2026-7", {}, score, "", aff, fix, sum}});
+}
+
+static const std::string kUpd = "🔄 <b>Оновлені оголошення (";
+
+static void test_rev_upgrade()
+{
+    // 1.1.0 -> 1.2.0: оголошення відомі, ключа ps_rev немає — усе мовчки
+    reset();
+    s_rev_ready = false;
+    std::vector<FeedItem> f = dec_feed(kDec);
+    for (size_t i = 0; i < f.size(); i++) {
+        f[i].rev = i % 2 ? "2026-12-09" : "2026-12-18";
+        known_add(util_fnv1a(f[i].id.c_str()));
+    }
+    f.push_back({"FG-IR-26-278", "Stub FortiOS", 10, "", "Text.", data_file("csaf-26-278.json"), "2026-12-14"});
+    known_add(util_fnv1a("FG-IR-26-278"));
+    save_state();
+    set_feed(f);
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), 0);
+    CHECK_EQ_INT(g_nvs["ps_rev"].size(), f.size() * 20);
+    int csaf = 0;
+    for (size_t i = 0; i < s_rev_n; i++) {
+        csaf += (s_rev[i].flags & kRevCsaf) != 0;
+    }
+    CHECK_EQ_INT(csaf, f.size());
+    run_check();
+    reboot();
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), 0);
+    // CSAF недоступний під час заповнення: 3 спроби, далі — зі стрічки; теж мовчки
+    reset();
+    s_rev_ready = false;
+    for (const FeedItem &i : f) {
+        known_add(util_fnv1a(i.id.c_str()));
+    }
+    set_feed(f);
+    for (const FeedItem &i : f) {
+        g_web.erase(std::string(cfg::kPsirtCsafPrefix) + i.id + ".json");
+    }
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), 0);
+    CHECK_EQ_INT(s_rev_n, f.size());
+    CHECK_EQ_INT(g_health.size(), 1 + cfg::kPsirtSeedFailMax);   // стрічка + три невдалі CSAF
+    // «Забути вразливості» — стерти й заповнити знову мовчки
+    psirt_reset_history();
+    set_feed(f);
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), 0);
+    CHECK_EQ_INT(s_rev_n, f.size());
+    // Відкат на 1.1.0 і назад: оголошення, які бачила лише стара прошивка й ніхто не переглядав, — мовчки
+    s_rev_n = 0;
+    for (FeedItem &i : f) {
+        i.rev = "2026-12-" + std::string(i.day < 10 ? "0" : "") + std::to_string(i.day);
+    }
+    set_feed(f);
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), 0);
+    CHECK_EQ_INT(s_rev_n, f.size());
+}
+
+static void test_rev_message()
+{
+    reset();
+    set_hw(kFortiWeb, "8.0.5");
+    FeedItem w = {"FG-IR-26-280", "Path confusion in GUI", 9, "9.8", "Text.", csaf_of(9.8, {"FortiWeb >=8.0.2|<=8.0.5"}, "FortiWeb 8.0: Upgrade to upcoming 8.0.6"), "2026-12-09"};
+    FeedItem o = {"FG-IR-26-182", "Double free", 9, "2.1", "Text.",
+                  csaf_of(2.1, {"FortiOS >=7.6.0|<=7.6.6", "FortiOS 7.4 all versions", "FortiOS 7.2 all versions", "FortiSwitch >=7.6.0|<=7.6.6", "FortiSwitch 7.4 all versions"}, ""), "2026-12-09"};
+    FeedItem a = {"FG-IR-26-300", "Only text", 9, "6.5", "Text.", csaf_of(6.5, {"FortiOS 7.4.1", "FortiOS 7.4.3"}, "FortiOS 7.4: A\nFortiOS 7.2: B"), "2026-12-09"};
+    FeedItem b = {"FG-IR-26-301", "Score", 9, "6.5", "Text.", csaf_of(6.5, {"FortiPAM 1.9.1"}, ""), "2026-12-09"};
+    FeedItem m = {"FG-IR-26-302", "Mail", 9, "6.5", "Text.", csaf_of(6.5, {"FortiMail 1.9.1"}, ""), "2026-12-09"};
+    set_feed({w, o, a, b, m});
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), 4);
+    CHECK_EQ_INT(s_rev_n, 5);
+    g_tg.clear();
+    g_tg_done = 0;
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), 0);
+
+    w.csaf = csaf_of(9.8, {"FortiWeb >=8.0.2|<=8.0.5"}, "FortiWeb 8.0: Upgrade to 8.0.6 or above", "It is under active exploitation.");
+    o.csaf = csaf_of(2.1, {"FortiOS >=7.6.0|<=7.6.9", "FortiOS 7.4 all versions", "FortiOS 7.2 all versions", "FortiSwitch >=7.6.0|<=7.6.6", "FortiSwitch 7.4 all versions"}, "");
+    a.csaf = csaf_of(6.5, {"FortiOS 7.4.3", "FortiOS 7.4.1"}, "FortiOS 7.2: B\nFortiOS 7.4: A");   // лише порядок
+    b.csaf = csaf_of(9.1, {"FortiPAM 1.9.1"}, "");
+    w.rev = "2026-12-18";
+    o.rev = a.rev = b.rev = m.rev = "2026-12-10";
+    set_feed({w, o, a, b, m});
+    g_tg_later = true;
+    const std::string sum = run_check();
+    CHECK(has(sum, "; оновлених — 4"));
+    CHECK_EQ_INT(g_tg.size(), 1);
+    if (g_tg.empty()) {
+        return;
+    }
+    const std::string t = g_tg[0].text;
+    CHECK_EQ_INT(t.find(kUpd + "4)</b>\n\n• 🔥🔴 9.8 <a href=\"https://fortiguard.fortinet.com/psirt/FG-IR-26-280\">FG-IR-26-280</a> · FortiWeb — "
+                                      "Path confusion in GUI\n  почали експлуатувати · змінилися виправлення\n"
+                                      "  🎯 Зачіпає ваше обладнання: FortiWeb 8.0.5\n• 🔴 9.1"), 0);
+    CHECK(has(t, "Score\n  CVSS 6.5 → 9.1\n"));
+    CHECK(has(t, "FortiOS — Only text\n  змінився опис, подробиці у статті\n"));
+    CHECK(has(t, "FortiOS, FortiSwitchOS — Double free\n  змінився перелік уражених версій\n"));
+    CHECK_EQ_STR(join(ids_in(t)), "280 301 300 182");
+    CHECK(!has(g_tg[0].group, "🎯") && !has(g_tg[0].group, "8.0.5"));
+    CHECK_EQ_INT(g_tg[0].origin, kTgOrigPsirtUpd);
+    CHECK_EQ_INT(s_recent[kFortiPam][0].cvss10, 91);
+    CHECK_EQ_INT(s_recent[kFortiWeb][0].exploited, 1);
+    // Ще в дорозі — вдруге не ставити
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), 1);
+    // Перезапуск до доставки — надіслати знову, з тим самим змістом
+    reboot();
+    set_hw(kFortiWeb, "8.0.5");
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), 1);
+    CHECK_EQ_STR(g_tg.empty() ? "" : g_tg[0].text, t);
+    // Доставлено — тиша, і після перезапуску теж
+    run_check();
+    reboot();
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), 0);
+    // /testrev
+    CHECK_EQ_INT(psirt_test_rev(2), 2);
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), 1);
+    CHECK(!g_tg.empty() && g_tg[0].refs.size() == 2 && has(g_tg[0].text, "FG-IR-26-280") && !has(g_tg[0].text, "FG-IR-26-302"));
+    CHECK(!g_tg.empty() && count(g_tg[0].text, "  змінився опис, подробиці у статті\n") == 2);
+}
+
+static void test_rev_rules()
+{
+    // CSAF недоступний: повтори, далі — за стрічкою; CVSS зі стрічки з CVSS із CSAF не порівнюється
+    reset();
+    FeedItem a = {"FG-IR-26-300", "Some", 9, "6.4", "FortiOS text.", csaf_of(6.5, {"FortiOS 7.4.1"}, ""), "2026-12-09"};
+    set_feed({a});
+    run_check();
+    a.rev = "2026-12-12";
+    a.cvss = "8.0";
+    a.desc += " It is actively exploited.";
+    set_feed({a});
+    g_web.erase(std::string(cfg::kPsirtCsafPrefix) + a.id + ".json");
+    for (int i = 0; i < cfg::kPsirtCsafRetries; i++) {
+        CHECK_EQ_INT(g_tg.size(), 1);
+        run_check();
+    }
+    CHECK_EQ_INT(g_tg.size(), 2);
+    CHECK(has(g_tg.back().text, "Some\n  почали експлуатувати\n"));
+    // Збережене зі стрічки — порівнюється зі стрічкою
+    a.rev = "2026-12-13";
+    a.cvss = "9.0";
+    set_feed({a});
+    run_check();
+    CHECK(has(g_tg.back().text, "Some\n  CVSS 8.0 → 9.0\n"));
+
+    // Фільтр: мовчки; потім фільтр знято — стара зміна не приходить
+    const size_t before = g_tg.size();
+    s_set.min_cvss10 = 95;
+    a.rev = "2026-12-14";
+    set_feed({a});
+    run_check();
+    s_set.min_cvss10 = 0;
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), before);
+
+    // Черга повна — наступного разу
+    a.rev = "2026-12-15";
+    set_feed({a});
+    g_tg_room = 0;
+    CHECK(has(run_check(), "решта — наступного разу"));
+    CHECK_EQ_INT(s_rev_fly_n, 0);
+    g_tg_room = SIZE_MAX;
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), before + 1);
+
+    // Зникло зі стрічки й повернулося після перегляду
+    const FeedItem z = {"FG-IR-26-310", "Other", 9, "5.0", "Text.", csaf_of(5.0, {"FortiMail 1.1.1"}, ""), "2026-12-09"};
+    set_feed({z});
+    run_check();
+    CHECK_EQ_INT(s_rev_n, 1);
+    a.rev = "2026-12-16";
+    set_feed({a, z});
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), before + 2);
+    // Обірвана стрічка записів не прибирає
+    const std::string full = g_web[cfg::kPsirtFeedUrl];
+    g_web[cfg::kPsirtFeedUrl] = full.substr(0, full.find("</item>") + 7);
+    run_check();
+    CHECK_EQ_INT(s_rev_n, 2);
+    g_web[cfg::kPsirtFeedUrl] = full;
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), before + 2);
+}
+
+static void test_rev_old_new()
+{
+    // Нове для плати, але давнє оголошення — «Оновлена», з обома датами
+    reset();
+    set_feed({{"FG-IR-25-122", "OpenSSH", 0, "5.7", "Text.", data_file("csaf-25-122.json"), "2026-11-18", "11 Mar 2025"},
+              {"FG-IR-26-280", "Path", 9, "9.8", "Text.", data_file("csaf-26-280.json"), "2026-12-18"},
+              {"FG-IR-26-300", "Fresh", 9, "1.0", "Text.", csaf_of(1.0, {"FortiOS 7.4.1"}, ""), "2026-12-09"}});
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), 3);
+    if (g_tg.size() != 3) {
+        return;
+    }
+    CHECK_EQ_INT(g_tg[0].text.find("🚨 <b>Нова вразливість FortiWeb</b>\n🔥"), 0);
+    CHECK(has(g_tg[0].text, "Опубліковано: 09.12.2026 · переглянуто: 18.12.2026\n"));
+    CHECK_EQ_INT(g_tg[1].text.find("🔄 <b>Оновлена вразливість FortiSwitchOS, FortiManager"), 0);
+    CHECK(has(g_tg[1].text, "Опубліковано: 11.03.2025 · переглянуто: 18.11.2026\n"));
+    CHECK(!has(g_tg[2].text, "переглянуто"));
+}
+
+static void test_rev_parts()
+{
+    // 80 оновлень — частинами, кожне рівно раз
+    reset();
+    set_hw(kFortiOS, "7.4.1");
+    std::vector<FeedItem> f;
+    for (int i = 0; i < 80; i++) {
+        f.push_back({"FG-IR-26-" + std::to_string(200 + i), "Title of medium length for the list " + std::to_string(i), 9, "5.0", "Text.",
+                     csaf_of(5.0, {"FortiOS 7.4.1"}, ""), "2026-12-09"});
+    }
+    set_feed(f);
+    run_check();
+    g_tg.clear();
+    g_tg_done = 0;
+    for (FeedItem &i : f) {
+        i.rev = "2026-12-11";
+    }
+    set_feed(f);
+    run_check();
+    CHECK(g_tg.size() > 1);
+    std::set<uint32_t> refs;
+    size_t n = 0;
+    for (const Msg &m : g_tg) {
+        CHECK(has(m.text, kUpd + "80) · частина "));
+        CHECK(util_tg_visible_len(m.text.c_str()) <= cfg::kTgVisibleMax);
+        CHECK_EQ_INT(count(m.text, "🎯"), m.refs.size());
+        CHECK_EQ_INT(ids_in(m.group).size(), m.refs.size());
+        refs.insert(m.refs.begin(), m.refs.end());
+        n += m.refs.size();
+    }
+    CHECK_EQ_INT(n, 80);
+    CHECK_EQ_INT(refs.size(), 80);
+    g_tg.clear();
+    g_tg_done = 0;
+    run_check();
+    CHECK_EQ_INT(g_tg.size(), 0);
+}
+
 int main()
 {
     psirt_init();
@@ -1155,6 +1437,11 @@ int main()
         {"версії обладнання: порядок і зведення", test_hw_overflow},
         {"версії обладнання: у групу не потрапляють", test_hw_group_leak},
         {"переліки: уточнення перед діапазоном", test_fmt_affected},
+        {"оновлені: перша перевірка — мовчки", test_rev_upgrade},
+        {"оновлені: повідомлення, доставка, перезапуск", test_rev_message},
+        {"оновлені: збої, фільтри, повернення у стрічку", test_rev_rules},
+        {"оновлені: давнє оголошення, нове для плати", test_rev_old_new},
+        {"оновлені: частинами", test_rev_parts},
     };
     for (const auto &t : tests) {
         const int before = g_fail;

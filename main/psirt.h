@@ -19,6 +19,8 @@ void psirt_init();
 bool psirt_test_burst(int n);
 // Забути n найновіших відомих оголошень — наступна перевірка надішле їх справжнім шляхом. Повертає, скільки забуто
 int psirt_test_forget(int n);
+// Зменшити збережену дату перегляду n оголошень — наступна перевірка вважатиме їх оновленими. Повертає, скільки змінено
+int psirt_test_rev(int n);
 #endif
 
 void psirt_get_settings(PsirtSettings *out);

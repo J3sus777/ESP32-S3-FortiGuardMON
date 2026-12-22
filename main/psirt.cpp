@@ -42,6 +42,7 @@ struct PsItem {
     char csaf[300];
     char desc[700];    // опис без HTML
     int64_t ts;
+    int64_t rev;       // дата перегляду ("Revised on …"); немає — ts
     int cvss10;        // з опису в стрічці (-1 — немає)
     bool exploited;
     uint32_t hash;
@@ -76,6 +77,9 @@ struct Advisory {
     char summary[420];
     bool has_score;       // у CSAF є хоч одна оцінка CVSS v3 (будь-якої вразливості)
     bool exploited;       // у references[].summary сказано, що вразливість експлуатують
+    bool csaf;            // CSAF завантажено й розібрано (зокрема заготовку)
+    uint32_t aff_hash;    // суми хешів унікальних рядків: не залежать від порядку
+    uint32_t fix_hash;
     HwRes hw;             // версії обладнання; усе по нулях (CSAF немає, заготовка) — «не вдалося перевірити»
 };
 
@@ -285,6 +289,104 @@ static bool ps_enqueue(const char *text, const char *gtext, const uint32_t *refs
     return false;
 }
 
+// ---------------------------------------------------------------------------
+// Стан оголошень поточної стрічки (NVS "ps_rev") — щоб помітити оновлене й сказати, що змінилося
+// ---------------------------------------------------------------------------
+enum RevFlag : uint8_t {
+    kRevExploited = 1,   // експлуатується
+    kRevCsaf = 2,        // переліки (aff, fix) — з CSAF
+    kRevCvssCsaf = 4,    // CVSS — з CSAF (інакше — зі стрічки)
+    kRevOurs = 8,        // стосується відстежуваних продуктів
+};
+struct RevRec {
+    uint32_t hash;       // номер FG-IR
+    uint32_t rev;        // дата перегляду (Unix-час)
+    uint32_t aff, fix;   // хеші переліків уражених версій і виправлень
+    int16_t cvss10;      // -1 — невідомий
+    uint8_t flags;       // RevFlag
+    uint8_t spare;
+};
+static_assert(sizeof(RevRec) == 20, "ps_rev");
+static RevRec *s_rev;            // PSRAM, до kPsirtMaxItems (під Guard)
+static size_t s_rev_n = 0;
+static bool s_rev_ready = false;   // стан заповнено (ключ є); ні — перша перевірка запам'ятає все мовчки
+static bool s_rev_dirty = false;
+// «Оновлені оголошення» в дорозі: нові стани, які запише колбек після доставки (PSRAM, під Guard)
+static RevRec *s_rev_fly;
+static size_t s_rev_fly_n = 0;
+
+static RevRec *rev_find(RevRec *a, size_t n, uint32_t h)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (a[i].hash == h) {
+            return &a[i];
+        }
+    }
+    return nullptr;
+}
+
+static void rev_put(const RevRec &r)
+{
+    RevRec *o = rev_find(s_rev, s_rev_n, r.hash);
+    if (!o) {
+        if (s_rev_n >= cfg::kPsirtMaxItems) {
+            return;
+        }
+        o = &s_rev[s_rev_n++];
+    }
+    *o = r;
+    s_rev_dirty = true;
+}
+
+static void rev_save()
+{
+    if (s_rev_ready && s_rev_dirty) {
+        storage_set_blob("ps_rev", s_rev, s_rev_n * sizeof(RevRec));
+        s_rev_dirty = false;
+    }
+}
+
+static void rev_fly_del(uint32_t h)
+{
+    RevRec *f = rev_find(s_rev_fly, s_rev_fly_n, h);
+    if (f) {
+        *f = s_rev_fly[--s_rev_fly_n];
+    }
+}
+
+static RevRec rev_make(const PsItem &it, const Advisory &a)
+{
+    RevRec r = {};
+    r.hash = it.hash;
+    r.rev = static_cast<uint32_t>(it.rev);
+    r.aff = a.aff_hash;
+    r.fix = a.fix_hash;
+    r.cvss10 = static_cast<int16_t>(a.cvss10 >= 0 ? a.cvss10 : it.cvss10);
+    r.flags = static_cast<uint8_t>((is_exploited(it, a) ? kRevExploited : 0) | (a.csaf ? kRevCsaf : 0) |
+                                   (a.cvss10 >= 0 ? kRevCvssCsaf : 0) | (a.mask ? kRevOurs : 0));
+    return r;
+}
+
+// Колбек Telegram: «Оновлені оголошення» оброблено — записати нові стани
+static void rev_tg_done(uint8_t origin, const uint32_t *refs, size_t n, bool delivered)
+{
+    (void)origin;
+    Guard g;
+    for (size_t i = 0; i < n; i++) {
+        const RevRec *f = rev_find(s_rev_fly, s_rev_fly_n, refs[i]);
+        if (f) {
+            rev_put(*f);
+            rev_fly_del(refs[i]);
+        }
+    }
+    rev_save();
+    if (delivered) {
+        ESP_LOGI(TAG, "Сповіщення про оновлені оголошення доставлено (оголошень: %u)", (unsigned)n);
+    } else {
+        ESP_LOGW(TAG, "Сповіщення про оновлені оголошення не доставлено (оголошень: %u) — більше не надсилаю", (unsigned)n);
+    }
+}
+
 static void save_state()
 {
     storage_set_blob("ps_known", s_known, s_known_n * sizeof(uint32_t));
@@ -350,6 +452,28 @@ static void recent_add_all(const PsItem &it, const Advisory &a)
             recent_add(p, it, a);
         }
     }
+}
+
+// Оновлене оголошення: нові CVSS і 🔥 у «останніх». true — щось змінилося
+static bool recent_update(const PsItem &it, const Advisory &a)
+{
+    const int cvss = a.cvss10 >= 0 ? a.cvss10 : it.cvss10;
+    bool changed = false;
+    for (int p = 0; p < kProductCount; p++) {
+        for (size_t i = 0; i < s_recent_n[p]; i++) {
+            Recent &r = s_recent[p][i];
+            if (strcmp(r.id, it.id) != 0) {
+                continue;
+            }
+            const int16_t c = static_cast<int16_t>(cvss >= 0 ? cvss : r.cvss10);
+            // Без CSAF ознаку лише додаємо: у стрічці її могли не повторити
+            const uint8_t ex = is_exploited(it, a) || (!a.csaf && r.exploited) ? 1 : 0;
+            changed = changed || c != r.cvss10 || ex != r.exploited;
+            r.cvss10 = c;
+            r.exploited = ex;
+        }
+    }
+    return changed;
 }
 
 // ---------------------------------------------------------------------------
@@ -486,6 +610,28 @@ static char *download(const char *url, size_t cap, size_t *len, char *err, size_
     return f.data;
 }
 
+// Дата перегляду в записі стрічки [p, e): "Revised on 2026-12-18 00:00:00" — у кінці опису; 0 — немає
+static int64_t parse_revised(const char *p, const char *e)
+{
+    static const char kMark[] = "Revised on ";
+    static const char kMon[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    const char *last = nullptr;
+    while ((p = strstr(p, kMark)) != nullptr && p < e) {
+        last = p;
+        p++;
+    }
+    int y = 0, m = 0, d = 0, hh = 0, mm = 0, ss = 0;
+    if (!last || sscanf(last + sizeof(kMark) - 1, "%4d-%2d-%2d %2d:%2d:%2d", &y, &m, &d, &hh, &mm, &ss) < 3 || y < 2000 ||
+        m < 1 || m > 12 || d < 1 || d > 31) {
+        return 0;
+    }
+    char rfc[48];
+    snprintf(rfc, sizeof(rfc), "%d %.3s %d %02d:%02d:%02d GMT", d, kMon + (m - 1) * 3, y, hh, mm, ss);
+    return util_parse_rfc822(rfc);
+}
+
+static bool s_feed_full = false;   // остання стрічка прийшла до кінця: чого в ній немає — того вже справді немає
+
 static int fetch_feed(PsItem *items, size_t max, char *err, size_t err_size)
 {
     size_t len = 0;
@@ -498,6 +644,7 @@ static int fetch_feed(PsItem *items, size_t max, char *err, size_t err_size)
         free(data);
         return -2;   // формат
     }
+    s_feed_full = strstr(data, "</rss>") != nullptr;
     char date[48];
     size_t n = 0;
     const char *p = data;
@@ -513,6 +660,10 @@ static int fetch_feed(PsItem *items, size_t max, char *err, size_t err_size)
         util_xml_tag(p, e, "csaf:link", it.csaf, sizeof(it.csaf));
         util_xml_tag(p, e, "pubDate", date, sizeof(date));
         it.ts = util_parse_rfc822(date);
+        it.rev = parse_revised(p, e);
+        if (!it.rev) {
+            it.rev = it.ts;
+        }
         util_xml_tag(p, e, "description", it.desc, sizeof(it.desc));
         strip_tags(it.desc);
         // Ідентифікатор — останній сегмент посилання
@@ -629,37 +780,37 @@ static bool text_mentions(const char *text, const char *name)
     return false;
 }
 
-static void lost_add(Lost *l, const char *s)
+// false — такий рядок уже враховано
+static bool lost_add(Lost *l, const char *s)
 {
     const uint32_t h = util_fnv1a(s);
     for (size_t i = 0; i < l->n && i < cfg::kPsirtLostMax; i++) {
         if (l->hash[i] == h) {
-            return;
+            return false;
         }
     }
     if (l->n < cfg::kPsirtLostMax) {
         l->hash[l->n] = h;
     }
     l->n++;
+    return true;
 }
 
-// Дописати s у buf; не вміщується — врахувати в lost
-static void append_or_lost(char *buf, size_t size, const char *s, Lost *lost)
+// Дописати s у buf; не вміщується — врахувати в lost. false — повтор уже врахованого
+static bool append_or_lost(char *buf, size_t size, const char *s, Lost *lost)
 {
     const size_t before = strlen(buf);
     util_append(buf, size, "%s", s);
-    if (strlen(buf) == before) {
-        lost_add(lost, s);
-    }
+    return strlen(buf) != before || lost_add(lost, s);
 }
 
-// Додати рядок "• text\n", якщо такого ще немає
-static void add_line(char *buf, size_t size, const char *text, Lost *lost)
+// Додати рядок "• text\n", якщо такого ще немає; sum — сума хешів унікальних рядків raw (вихідний текст рядка)
+static void add_line(char *buf, size_t size, const char *text, Lost *lost, const char *raw, uint32_t *sum)
 {
     char line[cfg::kPsirtLineLen];
     snprintf(line, sizeof(line), "• %s\n", text);
-    if (!strstr(buf, line)) {
-        append_or_lost(buf, size, line, lost);
+    if (!strstr(buf, line) && append_or_lost(buf, size, line, lost)) {
+        *sum += util_fnv1a(raw);
     }
 }
 
@@ -1033,7 +1184,7 @@ static CsafRes parse_csaf(const char *json, Advisory *a)
             char line[96];
             hw_row(ka->valuestring, p, pl, &a->hw);
             fmt_affected(ka->valuestring, line, sizeof(line));
-            add_line(a->affected, sizeof(a->affected), line, &a->affected_lost);
+            add_line(a->affected, sizeof(a->affected), line, &a->affected_lost, ka->valuestring, &a->aff_hash);
         }
         const cJSON *rm;
         cJSON_ArrayForEach(rm, cJSON_GetObjectItem(v, "remediations"))
@@ -1054,7 +1205,7 @@ static CsafRes parse_csaf(const char *json, Advisory *a)
                 memcpy(line, p, l);
                 line[l] = '\0';
                 if (product_of_csaf_name(line) >= 0) {
-                    add_line(a->fixed, sizeof(a->fixed), line, &a->fixed_lost);
+                    add_line(a->fixed, sizeof(a->fixed), line, &a->fixed_lost, line, &a->fix_hash);
                 }
                 p += e ? l + 1 : l;
                 if (e && *p == '\0') {
@@ -1117,6 +1268,7 @@ static int analyze(const PsItem &it, Advisory *a)
             // Заготовка без вразливостей: джерело працює, продукти — за текстом стрічки (без повторних завантажень)
             free(json);
             health_report(kSrcCsaf, true, nullptr);
+            a->csaf = true;
             text_mask(it, a);
             ESP_LOGI(TAG, "%s: CSAF без переліку вразливостей (%u Б) — продукти за текстом стрічки (0x%x), %s", it.id,
                      (unsigned)len, a->mask, a->cves[0] ? a->cves : "CVE немає");
@@ -1135,6 +1287,7 @@ static int analyze(const PsItem &it, Advisory *a)
             snprintf(err, sizeof(err), "вміст не схожий на CSAF");
         }
         if (json) {
+            a->csaf = true;
             if (!a->has_score && it.cvss10 >= 0) {
                 // У стрічці CVSS є, а в CSAF не знайдено в жодному з відомих місць — схоже, формат знову змінився.
                 // Сповіщення йде з балом зі стрічки
@@ -1302,8 +1455,10 @@ static void build_text_lv(const PsItem &it, const Advisory &a, bool test, const 
     util_fmt_datetime(it.ts, date, sizeof(date));
     char prods[cfg::kPsirtProdsLen];
     prod_names(a.mask, a.fc_plat, prods, sizeof(prods));
-    snprintf(buf, size, "%s🚨 <b>Нова вразливість %s</b>\n", test ? "🧪 <i>Тестове надсилання останньої вразливості</i>\n\n" : "",
-             prods[0] ? prods : "Fortinet");
+    // Давнє оголошення, яке повернулося у стрічку після перегляду
+    const bool old = it.ts > 0 && it.rev - it.ts > cfg::kPsirtOldSec;
+    snprintf(buf, size, "%s%s вразливість %s</b>\n", test ? "🧪 <i>Тестове надсилання останньої вразливості</i>\n\n" : "",
+             old ? "🔄 <b>Оновлена" : "🚨 <b>Нова", prods[0] ? prods : "Fortinet");
     if (is_exploited(it, a)) {
         util_append(buf, size, "🔥 <b>Активно експлуатується!</b>\n");
     }
@@ -1348,7 +1503,15 @@ static void build_text_lv(const PsItem &it, const Advisory &a, bool test, const 
     }
     append_list(buf, size, "Уражені версії:", a.affected, a.affected_lost, kListMax[lv]);
     append_list(buf, size, "Виправлення:", a.fixed, a.fixed_lost, kListMax[lv]);
-    util_append(buf, size, "\nОпубліковано: %s\n", date);
+    char pub[16];
+    char rev[16];
+    util_fmt_date(it.ts, pub, sizeof(pub));
+    util_fmt_date(it.rev, rev, sizeof(rev));
+    if (it.ts > 0 && it.rev > it.ts && strcmp(pub, rev) != 0) {
+        util_append(buf, size, "\nОпубліковано: %s · переглянуто: %s\n", pub, rev);
+    } else {
+        util_append(buf, size, "\nОпубліковано: %s\n", date);
+    }
     util_append(buf, size, "📄 <a href=\"%s\">Стаття FortiGuard PSIRT %s</a>", it.link[0] ? it.link : kArticlePrefix,
                 it.id);
 }
@@ -1859,6 +2022,250 @@ static int send_overflow(const PsItem *items, const PsNew *list, int n, char *te
         [&](int k) { return items[list[k].idx].hash; });
 }
 
+// Оновлене оголошення для повідомлення «Оновлені оголошення»
+struct PsUpd {
+    PsNew x;          // adv не використовується
+    HwRes hw;
+    RevRec rec;       // новий стан — запише колбек після доставки
+    char what[260];   // «почали експлуатувати · CVSS 6.5 → 9.1»
+};
+
+// Що змінилося: o — збережений стан (nullptr — немає), r — новий
+static void upd_what(const RevRec *o, const RevRec &r, const PsItem &it, char *buf, size_t size)
+{
+    buf[0] = '\0';
+    auto add = [&](const char *s) { util_append(buf, size, "%s%s", buf[0] ? " · " : "", s); };
+    if (o) {
+        // Стан зі стрічки (CSAF тоді не завантажився) порівнюємо лише зі стрічкою
+        const bool old_csaf = o->flags & kRevCsaf;
+        const bool ex = old_csaf ? (r.flags & kRevExploited) != 0 : it.exploited;
+        if (ex && !(o->flags & kRevExploited)) {
+            add("почали експлуатувати");
+        }
+        const bool cv_csaf = o->flags & kRevCvssCsaf;
+        const int c = !cv_csaf ? it.cvss10 : (r.flags & kRevCvssCsaf) ? r.cvss10 : -1;
+        if (o->cvss10 >= 0 && c >= 0 && c != o->cvss10) {
+            char s[48];
+            snprintf(s, sizeof(s), "CVSS %d.%d → %d.%d", o->cvss10 / 10, o->cvss10 % 10, c / 10, c % 10);
+            add(s);
+        }
+        if (old_csaf && (r.flags & kRevCsaf)) {
+            if (o->aff != r.aff) {
+                add("змінився перелік уражених версій");
+            }
+            if (o->fix != r.fix) {
+                add("змінилися виправлення");
+            }
+        }
+    }
+    if (!buf[0]) {
+        add("змінився опис, подробиці у статті");
+    }
+}
+
+// Одне (або частинами) повідомлення «Оновлені оголошення (N)». Повертає, скільки поставлено в чергу
+static int send_updates(const PsItem *items, const PsUpd *list, int n, char *text)
+{
+    int fit = 0;
+    {
+        Guard g;   // до постановки: колбек може спрацювати раніше, ніж ми повернемося
+        for (; fit < n && s_rev_fly_n < cfg::kPsirtMaxItems; fit++) {
+            s_rev_fly[s_rev_fly_n++] = list[fit].rec;
+        }
+    }
+    const int queued = send_parts(
+        fit, text, kTgOrigPsirtUpd,
+        [&](int part, int parts, char *b, size_t bs) {
+            char pt[32] = "";
+            if (parts > 1) {
+                snprintf(pt, sizeof(pt), " · частина %d", part);
+            }
+            snprintf(b, bs, "🔄 <b>Оновлені оголошення (%d)%s</b>\n\n", n, pt);
+        },
+        [&](int k, bool own, char *b, size_t bs) {
+            const PsUpd &u = list[k];
+            overflow_line(items[u.x.idx], u.x, "", b, bs);
+            util_append(b, bs, "  %s\n", u.what);
+            if (own && u.x.hit) {
+                util_append(b, bs, "  ");
+                hw_lines(u.x.mask, u.hw, true, b, bs);
+            }
+        },
+        [&](int k) { return list[k].rec.hash; });
+    Guard g;
+    for (int k = queued; k < fit; k++) {
+        rev_fly_del(list[k].rec.hash);
+    }
+    return queued;
+}
+
+// Перше заповнення ps_rev (оновлення з 1.1.0, перший запуск, «Забути вразливості»): стан усіх відомих оголошень —
+// мовчки. CSAF недоступний — стан зі стрічки
+static void rev_seed(const PsItem *items, int n, Advisory *adv)
+{
+    int fails = 0;
+    int cnt = 0;
+    for (int i = 0; i < n; i++) {
+        {
+            Guard g;
+            if ((s_seeded && !known_has(items[i].hash)) || rev_find(s_rev, s_rev_n, items[i].hash)) {
+                continue;
+            }
+        }
+        if (fails < cfg::kPsirtSeedFailMax) {
+            fails = analyze(items[i], adv) || !items[i].csaf[0] ? 0 : fails + 1;
+        } else {
+            memset(adv, 0, sizeof(*adv));
+            adv->cvss10 = -1;
+            text_mask(items[i], adv);
+        }
+        Guard g;
+        rev_put(rev_make(items[i], *adv));
+        cnt++;
+    }
+    Guard g;
+    s_rev_ready = true;
+    s_rev_dirty = true;
+    rev_save();
+    ESP_LOGI(TAG, "Стан оголошень запам'ятовано: %d", cnt);
+}
+
+// Чи оновлене відоме оголошення. Запису немає — повернулося у стрічку, отже його переглянули; якщо ж дата перегляду та
+// сама, що й публікації, — його просто бачила старіша прошивка: запам'ятати мовчки (*quiet)
+static bool rev_changed(const PsItem &it, RevRec *old, bool *have, bool *quiet)
+{
+    const RevRec *r = rev_find(s_rev, s_rev_n, it.hash);
+    *have = r != nullptr;
+    *quiet = false;
+    if (r) {
+        *old = *r;
+        return it.rev > static_cast<int64_t>(r->rev);
+    }
+    char a[16];
+    char b[16];
+    util_fmt_date(it.ts, a, sizeof(a));
+    util_fmt_date(it.rev, b, sizeof(b));
+    *quiet = !strcmp(a, b);
+    return true;
+}
+
+// Зникло зі стрічки — запис прибрати (обірвана стрічка — не доказ)
+static void rev_prune(const PsItem *items, int n)
+{
+    if (!s_feed_full) {
+        return;
+    }
+    Guard g;
+    size_t o = 0;
+    for (size_t i = 0; i < s_rev_n; i++) {
+        bool in = false;
+        for (int k = 0; k < n && !in; k++) {
+            in = items[k].hash == s_rev[i].hash;
+        }
+        if (in) {
+            s_rev[o++] = s_rev[i];
+        }
+    }
+    s_rev_dirty = s_rev_dirty || o != s_rev_n;
+    s_rev_n = o;
+}
+
+// Оголошення проходить фільтри: продукт, платформи FortiClient, мінімальний CVSS
+static bool ps_wanted(const PsirtSettings &set, const PsItem &it, const Advisory &a)
+{
+    const int cvss = a.cvss10 >= 0 ? a.cvss10 : it.cvss10;
+    const bool cvss_ok = set.min_cvss10 == 0 || cvss < 0 || cvss >= set.min_cvss10;
+    const uint8_t fc_plat = a.fc_plat ? a.fc_plat : kFctPlatAll;
+    // Продукт з платформами (FortiClient) — лише якщо зачеплено вибрану платформу
+    const uint16_t hit = a.mask & set.notify & ((fc_plat & fortios_fct_platforms()) ? kAllProducts : ~product_bit(kFortiClient));
+    return cvss_ok && hit;
+}
+
+static PsNew ps_new(const PsItem &it, int idx, const Advisory &a)
+{
+    PsNew x = {};
+    x.idx = idx;
+    x.cvss10 = static_cast<int16_t>(a.cvss10 >= 0 ? a.cvss10 : it.cvss10);
+    x.exploited = is_exploited(it, a);
+    x.fc_plat = a.fc_plat;
+    x.mask = a.mask;
+    x.hit = hw_hit(a.hw);
+    return x;
+}
+
+// Оновлені оголошення: знайти, порівняти зі збереженим станом і надіслати. *found — скільки пройшло фільтри.
+// Повертає, скільки поставлено в чергу
+static int check_updates(const PsItem *items, int n, const PsirtSettings &set, Advisory *adv, char *text, int *found)
+{
+    *found = 0;
+    PsUpd *list = static_cast<PsUpd *>(ps_alloc(cfg::kPsirtMaxItems * sizeof(PsUpd)));
+    if (!list) {
+        ESP_LOGW(TAG, "Оновлені оголошення: мало пам'яті — наступного разу");
+        return 0;
+    }
+    const bool tg_ok = telegram_configured();
+    int un = 0;
+    bool recent = false;
+    for (int i = 0; i < n; i++) {
+        const PsItem &it = items[i];
+        RevRec old = {};
+        bool have, quiet;
+        {
+            Guard g;
+            if (!known_has(it.hash) || inflight_has(it.hash) || rev_find(s_rev_fly, s_rev_fly_n, it.hash) ||
+                !rev_changed(it, &old, &have, &quiet)) {
+                continue;
+            }
+        }
+        bool dup = false;   // той самий номер двічі у стрічці
+        for (int k = 0; k < un; k++) {
+            dup = dup || list[k].rec.hash == it.hash;
+        }
+        if (dup) {
+            continue;
+        }
+        if (!analyze(it, adv) && it.csaf[0] && csaf_fail_inc(it.hash) < cfg::kPsirtCsafRetries) {
+            continue;   // CSAF тимчасово недоступний — спробуємо наступного разу
+        }
+        csaf_fail_clear(it.hash);
+        const RevRec rec = rev_make(it, *adv);
+        const bool wanted = !quiet && tg_ok && ps_wanted(set, it, *adv);
+        {
+            Guard g;
+            recent = recent_update(it, *adv) || recent;
+            if (!wanted) {
+                rev_put(rec);
+            }
+        }
+        if (!wanted) {
+            ESP_LOGI(TAG, "Оновлене оголошення %s: запам'ятовано без сповіщення", it.id);
+            continue;
+        }
+        PsUpd u = {};
+        u.x = ps_new(it, i, *adv);
+        u.hw = adv->hw;
+        u.rec = rec;
+        upd_what(have ? &old : nullptr, rec, it, u.what, sizeof(u.what));
+        ESP_LOGI(TAG, "Оновлене оголошення %s: %s", it.id, u.what);
+        int pos = un++;
+        for (; pos > 0 && more_urgent(items, u.x, list[pos - 1].x); pos--) {
+            list[pos] = list[pos - 1];
+        }
+        list[pos] = u;
+    }
+    {
+        Guard g;
+        rev_save();
+        if (recent) {
+            save_state();
+        }
+    }
+    const int queued = un ? send_updates(items, list, un, text) : 0;
+    free(list);
+    *found = un;
+    return queued;
+}
+
 int psirt_run(char *summary, size_t size)
 {
     summary[0] = '\0';
@@ -1873,6 +2280,10 @@ int psirt_run(char *summary, size_t size)
             storage_erase(kProducts[p].nvs_recent);
         }
         storage_erase("ps_known");
+        storage_erase("ps_rev");
+        s_rev_n = 0;
+        s_rev_fly_n = 0;
+        s_rev_ready = false;
         for (int p = 0; p < kProductCount; p++) {
             storage_set_u32(kProducts[p].nvs_recent_seed, 0);
         }
@@ -1962,6 +2373,9 @@ int psirt_run(char *summary, size_t size)
                     found[p]++;
                 }
             }
+            if (!s_rev_ready && (!s_seeded || known_has(items[i].hash))) {
+                rev_put(rev_make(items[i], *adv));   // щоб rev_seed() не завантажувала цей CSAF удруге
+            }
         }
         Guard g;
         for (int p = 0; p < kProductCount; p++) {
@@ -1973,6 +2387,10 @@ int psirt_run(char *summary, size_t size)
         save_state();
     }
     fill_recent_from_list();
+    if (!s_rev_ready) {
+        rev_seed(items, n, adv);
+    }
+    rev_prune(items, n);
 
     if (!s_seeded) {
         // Перший запуск: усе наявне — відоме
@@ -2019,13 +2437,7 @@ int psirt_run(char *summary, size_t size)
         }
         csaf_fail_clear(it.hash);
         new_n++;
-        int cvss = adv->cvss10 >= 0 ? adv->cvss10 : it.cvss10;
-        bool cvss_ok = set.min_cvss10 == 0 || cvss < 0 || cvss >= set.min_cvss10;
-        uint8_t fc_plat = adv->fc_plat ? adv->fc_plat : kFctPlatAll;
-        // Продукт з платформами (FortiClient) — лише якщо зачеплено вибрану платформу
-        const uint16_t hit = adv->mask & set.notify &
-                             ((fc_plat & fortios_fct_platforms()) ? kAllProducts : ~product_bit(kFortiClient));
-        bool wanted = cvss_ok && hit;
+        const bool wanted = ps_wanted(set, it, *adv);
         ESP_LOGI(TAG, "Нове оголошення %s «%s»: %s", it.id, it.title,
                  !adv->mask ? "не відстежуваний продукт" : (wanted ? "сповіщення" : "не за фільтром"));
         if (wanted && !tg_ok) {
@@ -2034,6 +2446,7 @@ int psirt_run(char *summary, size_t size)
         {
             Guard g;
             recent_add_all(it, *adv);   // «останні» — лише для показу (без повторів за id)
+            rev_put(rev_make(it, *adv));
             if (!wanted || !tg_ok) {
                 known_add(it.hash);
             }
@@ -2044,14 +2457,11 @@ int psirt_run(char *summary, size_t size)
         if (!wanted || !tg_ok) {
             continue;
         }
-        PsNew x = {};
-        x.idx = i;
-        x.cvss10 = static_cast<int16_t>(cvss);
-        x.exploited = is_exploited(it, *adv);
-        x.fc_plat = adv->fc_plat;
-        x.mask = adv->mask;
-        x.hit = hw_hit(adv->hw);
-        new_add(fresh, &fresh_n, items, x, *adv);
+        new_add(fresh, &fresh_n, items, ps_new(it, i, *adv), *adv);
+    }
+    {
+        Guard g;
+        rev_save();   // до надсилання: після перезапуску доставлене не має здатися оновленим
     }
     // Перші kPsirtMaxNotifyPerCheck — повним текстом; решта (і те, на що не вистачило пам'яті) — зведенням
     bool queue_full = false;
@@ -2081,6 +2491,8 @@ int psirt_run(char *summary, size_t size)
             save_state();
         }
     }
+    int upd_n = 0;
+    const int upd_queued = queue_full || ov_queued < ov_n ? 0 : check_updates(items, n, set, adv, text, &upd_n);
     free(items);
     free(adv);
     free(fresh);
@@ -2096,6 +2508,9 @@ int psirt_run(char *summary, size_t size)
     } else {
         snprintf(summary, size, "Вразливості: нових для відстежуваних продуктів немає (нових оголошень PSIRT: %d)",
                  new_n);
+    }
+    if (upd_n) {
+        util_append(summary, size, "; оновлених — %d%s", upd_n, upd_queued < upd_n ? " (решта — наступного разу)" : "");
     }
     ESP_LOGI(TAG, "%s", summary);
     return 1;
@@ -2144,6 +2559,7 @@ static void test_burst_task(void *)
             it.title[want] = '\0';
             snprintf(it.link, sizeof(it.link), "%s%s", kArticlePrefix, it.id);
             it.ts = now;
+            it.rev = now;
             it.cvss10 = 40 + (i * 7) % 60;
             it.hash = util_fnv1a(it.id) ^ 0x7e57u;
         }
@@ -2195,6 +2611,33 @@ int psirt_test_forget(int n)
     storage_set_blob("ps_known", s_known, s_known_n * sizeof(uint32_t));
     ESP_LOGW(TAG, "Тест: забуто %u відомих оголошень", (unsigned)k);
     return static_cast<int>(k);
+}
+
+// Дата перегляду n оголошень про відстежувані продукти — на добу раніше (спершу найновіші перегляди)
+int psirt_test_rev(int n)
+{
+    Guard g;
+    int done = 0;
+    bool used[cfg::kPsirtMaxItems] = {};
+    while (done < n) {
+        int best = -1;
+        for (size_t i = 0; i < s_rev_n; i++) {
+            if (!used[i] && (s_rev[i].flags & kRevOurs) && known_has(s_rev[i].hash) &&
+                (best < 0 || s_rev[i].rev > s_rev[best].rev)) {
+                best = static_cast<int>(i);
+            }
+        }
+        if (best < 0) {
+            break;
+        }
+        used[best] = true;
+        s_rev[best].rev -= 86400;
+        s_rev_dirty = true;
+        done++;
+    }
+    rev_save();
+    ESP_LOGW(TAG, "Тест: змінено дату перегляду %d оголошень", done);
+    return done;
 }
 
 bool psirt_test_burst(int n)
@@ -2417,6 +2860,7 @@ void psirt_init()
     s_mtx = xSemaphoreCreateMutex();
     configASSERT(s_mtx);
     telegram_set_done_cb(kTgOrigPsirt, psirt_tg_done);
+    telegram_set_done_cb(kTgOrigPsirtUpd, rev_tg_done);
     telegram_set_done_cb(kTgOrigReport, rep_tg_done);
 #if CONFIG_FG_TEST_HOOKS
     telegram_set_done_cb(kTgOrigTest, test_tg_done);
@@ -2443,6 +2887,17 @@ void psirt_init()
     }
     if (!s_known_n) {
         s_seeded = false;
+    }
+    s_rev = static_cast<RevRec *>(ps_alloc(cfg::kPsirtMaxItems * sizeof(RevRec)));
+    s_rev_fly = static_cast<RevRec *>(ps_alloc(cfg::kPsirtMaxItems * sizeof(RevRec)));
+    configASSERT(s_rev && s_rev_fly);
+    s_rev_n = 0;
+    s_rev_fly_n = 0;
+    len = cfg::kPsirtMaxItems * sizeof(RevRec);
+    s_rev_ready = storage_get_blob("ps_rev", s_rev, &len) == ESP_OK && len % sizeof(RevRec) == 0;
+    s_rev_ready = s_rev_ready && s_seeded;   // відомих оголошень немає — і стан заповнити заново
+    if (s_rev_ready) {
+        s_rev_n = len / sizeof(RevRec);
     }
     for (int p = 0; p < kProductCount; p++) {
         s_rseeded[p] = s_seeded && storage_get_u32(kProducts[p].nvs_recent_seed, &v) == ESP_OK && v;

@@ -158,6 +158,8 @@ constexpr uint32_t kPsirtListEveryMs = 12UL * 3600 * 1000;   // доповнен
 constexpr int kPsirtCsafRetries = 3;
 // Оголошення «в дорозі»: поставлено в чергу Telegram, доставку ще не підтверджено (відомим стане після підтвердження)
 constexpr size_t kPsirtInflightMax = 64;
+constexpr int64_t kPsirtOldSec = 30LL * 24 * 3600;     // нове для плати, але опубліковане за стільки до перегляду — «Оновлена»
+constexpr int kPsirtSeedFailMax = 3;                   // перше заповнення ps_rev: стільки CSAF поспіль недоступні — далі без них
 // Кнопки «Останні 5 Critical / High / Medium / Low» під вразливостями продукту: перша сторінка списку FortiGuard
 // з фільтром рівня (&severity=5 Critical … 2 Low), окрема задача на час запиту
 constexpr int kSevListMax = 5;

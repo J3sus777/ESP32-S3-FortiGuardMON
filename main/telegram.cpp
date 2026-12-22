@@ -2085,6 +2085,16 @@ static void handle_command(const char *chat, const char *text, int64_t msg_id, b
         }
         return;
     }
+    // /testrev N — збережена дата перегляду N оголошень — на добу раніше (наступна «Перевірити CVE» — «Оновлені»)
+    if (!strcmp(cmd, "testrev")) {
+        if (sender_owner) {
+            char t[140];
+            snprintf(t, sizeof(t), "🧪 Змінено дату перегляду оголошень: %d. Далі — «Перевірити CVE»",
+                     psirt_test_rev(*p == ' ' ? atoi(p + 1) : 1));
+            send_text(chat, t);
+        }
+        return;
+    }
 #endif
     const TgCtx c = {chat, msg_id, sender_owner, from};
     TgAct act;
