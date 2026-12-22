@@ -49,6 +49,9 @@ void util_fmt_interval_min(uint32_t min, char *buf, size_t size);
 // RFC 822 ("Mon, 30 Nov 2026 19:37:54 GMT") -> Unix-час; 0 — не розібрано
 int64_t util_parse_rfc822(const char *s);
 
+// Пауза перед повтором після fails збоїв поспіль: base, 2·base, 4·base… — не більше max
+uint32_t util_backoff(uint32_t base, int fails, uint32_t max);
+
 uint32_t util_fnv1a(const char *s);
 const char *util_reset_reason_text();
 

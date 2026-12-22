@@ -576,6 +576,15 @@ int64_t util_parse_rfc822(const char *s)
     return t;
 }
 
+uint32_t util_backoff(uint32_t base, int fails, uint32_t max)
+{
+    uint32_t v = base;
+    for (int i = 1; i < fails && v < max; i++) {
+        v = v > max / 2 ? max : v * 2;
+    }
+    return v < max ? v : max;
+}
+
 uint32_t util_fnv1a(const char *s)
 {
     uint32_t h = 2166136261u;

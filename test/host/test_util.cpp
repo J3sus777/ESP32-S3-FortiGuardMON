@@ -348,6 +348,19 @@ static void test_parse_error()
     CHECK_EQ_INT(e.code, 502);
 }
 
+static void test_backoff()
+{
+    printf("util_backoff\n");
+    const int want[] = {30, 60, 120, 240, 480, 960, 1440, 1440};
+    for (int i = 0; i < 8; i++) {
+        CHECK_EQ_INT(util_backoff(30, i + 1, 1440), want[i]);
+    }
+    CHECK_EQ_INT(util_backoff(30, 1000000, 1440), 1440);
+    CHECK_EQ_INT(util_backoff(30, 1, 15), 15);   // інтервал перевірки коротший за паузу
+    CHECK_EQ_INT(util_backoff(30, 5, 0xffffffffu), 480);
+    CHECK_EQ_INT(util_backoff(30, 100, 0xffffffffu), 0xffffffffu);
+}
+
 int main()
 {
     test_visible_len();
@@ -355,6 +368,7 @@ int main()
     test_plain();
     test_escape();
     test_parse_error();
+    test_backoff();
     printf("\nПеревірок: %d, помилок: %d\n", g_pass + g_fail, g_fail);
     return g_fail ? 1 : 0;
 }
