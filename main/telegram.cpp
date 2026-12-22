@@ -2079,7 +2079,7 @@ static void handle_command(const char *chat, const char *text, int64_t msg_id, b
     if (!strcmp(cmd, "testforget")) {
         if (sender_owner) {
             char t[120];
-            snprintf(t, sizeof(t), "🧪 Забуто відомих оголошень: %d. Далі — «Перевірити CVE»",
+            snprintf(t, sizeof(t), "🧪 Забуто відомих вразливостей: %d. Далі — «Перевірити CVE»",
                      psirt_test_forget(*p == ' ' ? atoi(p + 1) : 1));
             send_text(chat, t);
         }
@@ -2089,7 +2089,7 @@ static void handle_command(const char *chat, const char *text, int64_t msg_id, b
     if (!strcmp(cmd, "testrev")) {
         if (sender_owner) {
             char t[140];
-            snprintf(t, sizeof(t), "🧪 Змінено дату перегляду оголошень: %d. Далі — «Перевірити CVE»",
+            snprintf(t, sizeof(t), "🧪 Змінено дату перегляду вразливостей: %d. Далі — «Перевірити CVE»",
                      psirt_test_rev(*p == ' ' ? atoi(p + 1) : 1));
             send_text(chat, t);
         }

@@ -311,7 +311,7 @@ static RevRec *s_rev;            // PSRAM, до kPsirtMaxItems (під Guard)
 static size_t s_rev_n = 0;
 static bool s_rev_ready = false;   // стан заповнено (ключ є); ні — перша перевірка запам'ятає все мовчки
 static bool s_rev_dirty = false;
-// «Оновлені оголошення» в дорозі: нові стани, які запише колбек після доставки (PSRAM, під Guard)
+// «Оновлені вразливості» в дорозі: нові стани, які запише колбек після доставки (PSRAM, під Guard)
 static RevRec *s_rev_fly;
 static size_t s_rev_fly_n = 0;
 
@@ -367,7 +367,7 @@ static RevRec rev_make(const PsItem &it, const Advisory &a)
     return r;
 }
 
-// Колбек Telegram: «Оновлені оголошення» оброблено — записати нові стани
+// Колбек Telegram: «Оновлені вразливості» оброблено — записати нові стани
 static void rev_tg_done(uint8_t origin, const uint32_t *refs, size_t n, bool delivered)
 {
     (void)origin;
@@ -684,7 +684,7 @@ static int fetch_feed(PsItem *items, size_t max, char *err, size_t err_size)
     free(data);
     ESP_LOGI(TAG, "Стрічка PSIRT: %u оголошень", (unsigned)n);
     if (!n) {
-        snprintf(err, err_size, "у стрічці немає оголошень");
+        snprintf(err, err_size, "у стрічці немає вразливостей");
         return -2;   // формат
     }
     return static_cast<int>(n);
@@ -2022,7 +2022,7 @@ static int send_overflow(const PsItem *items, const PsNew *list, int n, char *te
         [&](int k) { return items[list[k].idx].hash; });
 }
 
-// Оновлене оголошення для повідомлення «Оновлені оголошення»
+// Оновлене оголошення для повідомлення «Оновлені вразливості»
 struct PsUpd {
     PsNew x;          // adv не використовується
     HwRes hw;
@@ -2059,11 +2059,11 @@ static void upd_what(const RevRec *o, const RevRec &r, const PsItem &it, char *b
         }
     }
     if (!buf[0]) {
-        add("змінився опис, подробиці у статті");
+        add("змінився опис");
     }
 }
 
-// Одне (або частинами) повідомлення «Оновлені оголошення (N)». Повертає, скільки поставлено в чергу
+// Одне (або частинами) повідомлення «Оновлені вразливості (N)». Повертає, скільки поставлено в чергу
 static int send_updates(const PsItem *items, const PsUpd *list, int n, char *text)
 {
     int fit = 0;
@@ -2080,12 +2080,16 @@ static int send_updates(const PsItem *items, const PsUpd *list, int n, char *tex
             if (parts > 1) {
                 snprintf(pt, sizeof(pt), " · частина %d", part);
             }
-            snprintf(b, bs, "🔄 <b>Оновлені оголошення (%d)%s</b>\n\n", n, pt);
+            snprintf(b, bs, "🔄 <b>Оновлені вразливості (%d)%s</b>\n\n", n, pt);
         },
         [&](int k, bool own, char *b, size_t bs) {
             const PsUpd &u = list[k];
             overflow_line(items[u.x.idx], u.x, "", b, bs);
-            util_append(b, bs, "  %s\n", u.what);
+            const size_t len = strlen(b);
+            if (len && b[len - 1] == '\n') {
+                b[len - 1] = '\0';   // що змінилося — у тому ж рядку, у дужках
+            }
+            util_append(b, bs, " (%s)\n", u.what);
             if (own && u.x.hit) {
                 util_append(b, bs, "  ");
                 hw_lines(u.x.mask, u.hw, true, b, bs);
@@ -2402,7 +2406,7 @@ int psirt_run(char *summary, size_t size)
             s_seeded = true;
             save_state();
         }
-        snprintf(summary, size, "Вразливості: %d оголошень PSIRT запам'ятовано, моніторинг запущено", n);
+        snprintf(summary, size, "Вразливості: запам'ятовано %d, моніторинг запущено", n);
         ESP_LOGI(TAG, "%s", summary);
         free(items);
         free(adv);
@@ -2506,7 +2510,7 @@ int psirt_run(char *summary, size_t size)
     } else if (fortios_n) {
         snprintf(summary, size, "Вразливості: нових за вашими фільтрами немає (поза фільтром: %d)", fortios_n);
     } else {
-        snprintf(summary, size, "Вразливості: нових для відстежуваних продуктів немає (нових оголошень PSIRT: %d)",
+        snprintf(summary, size, "Вразливості: нових для відстежуваних продуктів немає (нових вразливостей PSIRT: %d)",
                  new_n);
     }
     if (upd_n) {
@@ -2774,7 +2778,7 @@ void psirt_recent_text(int prod, char *buf, size_t size)
     }
     if (!s_recent_n[prod]) {
         if (s_rseeded[prod] && s_seeded) {
-            util_append(buf, size, "Оголошень про %s серед останніх немає.", kProducts[prod].name);
+            util_append(buf, size, "Вразливостей %s серед останніх немає.", kProducts[prod].name);
         } else {
             util_append(buf, size, "Стрічку PSIRT ще не завантажено.");
         }
@@ -3204,7 +3208,7 @@ static bool rep_build(bool minor, bool sched)
     snprintf(msg, cfg::kTgMsgSize, minor ? "📋 <b>Вразливості Medium і Low</b> · %s\n" : "📊 <b>Загальний звіт вразливостей</b> · %s · %s\n",
              minor ? today : kFreqName[sched ? rs.freq : 0], today);
     if (!minor) {
-        util_append(msg, cfg::kTgMsgSize, "<i>Оголошення FortiGuard PSIRT, що зачіпають версії вашого обладнання</i>\n");
+        util_append(msg, cfg::kTgMsgSize, "<i>Вразливості FortiGuard PSIRT, що зачіпають версії вашого обладнання</i>\n");
     }
     bool ok_any = false;
     for (int p = 0; p < kProductCount; p++) {

@@ -1134,7 +1134,7 @@ static void test_fmt_affected()
 }
 
 // ---------------------------------------------------------------------------
-// 5. Оновлені оголошення
+// 5. Оновлені вразливості
 // ---------------------------------------------------------------------------
 // Перезапуск плати: у пам'яті — лише те, що в NVS
 static void reboot()
@@ -1158,7 +1158,7 @@ static std::string csaf_of(double score, const Strs &aff, const std::string &fix
     return make_csaf(true, {{"CVE-2026-7", {}, score, "", aff, fix, sum}});
 }
 
-static const std::string kUpd = "🔄 <b>Оновлені оголошення (";
+static const std::string kUpd = "🔄 <b>Оновлені вразливості (";
 
 static void test_rev_upgrade()
 {
@@ -1252,11 +1252,11 @@ static void test_rev_message()
     }
     const std::string t = g_tg[0].text;
     CHECK_EQ_INT(t.find(kUpd + "4)</b>\n\n• 🔥🔴 9.8 <a href=\"https://fortiguard.fortinet.com/psirt/FG-IR-26-280\">FG-IR-26-280</a> · FortiWeb — "
-                                      "Path confusion in GUI\n  почали експлуатувати · змінилися виправлення\n"
+                                      "Path confusion in GUI (почали експлуатувати · змінилися виправлення)\n"
                                       "  🎯 Зачіпає ваше обладнання: FortiWeb 8.0.5\n• 🔴 9.1"), 0);
-    CHECK(has(t, "Score\n  CVSS 6.5 → 9.1\n"));
-    CHECK(has(t, "FortiOS — Only text\n  змінився опис, подробиці у статті\n"));
-    CHECK(has(t, "FortiOS, FortiSwitchOS — Double free\n  змінився перелік уражених версій\n"));
+    CHECK(has(t, "Score (CVSS 6.5 → 9.1)\n"));
+    CHECK(has(t, "FortiOS — Only text (змінився опис)\n"));
+    CHECK(has(t, "FortiOS, FortiSwitchOS — Double free (змінився перелік уражених версій)\n"));
     CHECK_EQ_STR(join(ids_in(t)), "280 301 300 182");
     CHECK(!has(g_tg[0].group, "🎯") && !has(g_tg[0].group, "8.0.5"));
     CHECK_EQ_INT(g_tg[0].origin, kTgOrigPsirtUpd);
@@ -1281,7 +1281,7 @@ static void test_rev_message()
     run_check();
     CHECK_EQ_INT(g_tg.size(), 1);
     CHECK(!g_tg.empty() && g_tg[0].refs.size() == 2 && has(g_tg[0].text, "FG-IR-26-280") && !has(g_tg[0].text, "FG-IR-26-302"));
-    CHECK(!g_tg.empty() && count(g_tg[0].text, "  змінився опис, подробиці у статті\n") == 2);
+    CHECK(!g_tg.empty() && count(g_tg[0].text, " (змінився опис)\n") == 2);
 }
 
 static void test_rev_rules()
@@ -1301,13 +1301,13 @@ static void test_rev_rules()
         run_check();
     }
     CHECK_EQ_INT(g_tg.size(), 2);
-    CHECK(has(g_tg.back().text, "Some\n  почали експлуатувати\n"));
+    CHECK(has(g_tg.back().text, "Some (почали експлуатувати)\n"));
     // Збережене зі стрічки — порівнюється зі стрічкою
     a.rev = "2026-12-13";
     a.cvss = "9.0";
     set_feed({a});
     run_check();
-    CHECK(has(g_tg.back().text, "Some\n  CVSS 8.0 → 9.0\n"));
+    CHECK(has(g_tg.back().text, "Some (CVSS 8.0 → 9.0)\n"));
 
     // Фільтр: мовчки; потім фільтр знято — стара зміна не приходить
     const size_t before = g_tg.size();
