@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+<channel>
+<title>Product Life Cycle</title>
+<description>All</description>
+<item>
+<title>FortiADC 7.4</title>
+<description>Release: 2023-07-10, &lt;br/&gt;End of Engineering Support: 2026-07-10, &lt;br/&gt;End of Support: 2028-01-10</description>
+</item>
+<item>
+<title>FortiClient (Linux) 7.2</title>
+<description>Release: 2023-01-24, &lt;br/&gt;End of Engineering Support: 2026-01-24, &lt;br/&gt;End of Support: 2027-07-24</description>
+</item>
+<item>
+<title>FortiClient (Mac) 7.2</title>
+<description>Release: 2023-02-01, &lt;br/&gt;End of Engineering Support: 2026-02-01, &lt;br/&gt;End of Support: 2027-08-01</description>
+</item>
+<item>
+<title>FortiClient (Windows) 7.2</title>
+<description>Release: 2023-02-01, &lt;br/&gt;End of Engineering Support: 2026-02-01, &lt;br/&gt;End of Support: 2027-08-01</description>
+</item>
+<item>
+<title>FortiClient Enterprise Management Server (EMS) 7.2</title>
+<description>Release: 2023-02-01, &lt;br/&gt;End of Engineering Support: 2026-02-01, &lt;br/&gt;End of Support: 2027-08-01</description>
+</item>
+<item>
+<title>FortiNAC-F 7.2</title>
+<description>Release: 2022-11-17, &lt;br/&gt;End of Engineering Support: 2025-11-17, &lt;br/&gt;End of Support: 2027-05-17</description>
+</item>
+<item>
+<title>FortiOS 7.2</title>
+<description>Release: 2022-03-31, &lt;br/&gt;End of Engineering Support: 2025-03-31, &lt;br/&gt;End of Support: 2026-09-30</description>
+</item>
+<item>
+<title>FortiOS 7.4</title>
+<description>Release: 2023-05-11, &lt;br/&gt;End of Engineering Support: 2027-05-11, &lt;br/&gt;End of Support: 2028-11-11</description>
+</item>
+<item>
+<title>FortiSOAR 7.6</title>
+<description>Release: 2024-08-01, &lt;br/&gt;End of Engineering Support: 2027-08-01, &lt;br/&gt;End of Support: 2029-02-01</description>
+</item>
+<!-- xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx -->
+</channel>
+</rss>

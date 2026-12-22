@@ -3742,6 +3742,8 @@ void report_get_settings(ReportSettings *out)
     *out = s_rep;
 }
 
+int report_split(const char *in, char out[][16], int max) { return rep_split(in, out, max); }
+
 bool report_save_settings(const ReportSettings &in, char *err, size_t err_size)
 {
     if (in.freq > kRepMonthly) {

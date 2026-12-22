@@ -45,6 +45,8 @@ constexpr const char *kFswChangeLogPath = "/831496/change-log";
 constexpr int kRnDatePerCheck = 8;   // скільки дат Release Notes (Change log / PDF) шукати за одну перевірку
 // Product Lifecycle Fortinet (кінець розробки й підтримки кожної гілки прошивки) — раз на добу
 constexpr const char *kLifecycleUrl = "https://support.fortinet.com/rss/Software.xml";
+// Нагадування про кінець підтримки гілок введених версій: за скільки днів (спадний порядок, останній — у день закінчення)
+constexpr uint8_t kEolRemindDays[] = {90, 30, 7, 0};
 constexpr uint32_t kEolEveryMs = 24UL * 3600 * 1000;
 // Джерело даних (прошивки, PSIRT, Product Lifecycle) недоступне стільки — сповіщення власнику і в групу
 constexpr int64_t kHealthAlertSec = 7LL * 24 * 3600;

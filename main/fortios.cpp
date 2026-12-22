@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cctype>
+#include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1593,6 +1594,8 @@ static bool lc_chunk(const char *d, size_t n, void *ctx)
     return true;
 }
 
+static const FosEol *eol_of(const Latest &l);
+
 // Product Lifecycle Fortinet — раз на добу (і повтор щогодини, якщо не вдалося)
 static void update_eol()
 {
@@ -1632,6 +1635,200 @@ static void update_eol()
     health_report(kSrcLifecycle, true, nullptr);
     ESP_LOGI(TAG, "Product Lifecycle: %u гілок відстежуваних продуктів (усього записів %d)", (unsigned)s->n, s->items);
     free(s);
+}
+
+// ---------------------------------------------------------------------------
+// Нагадування про кінець підтримки (End of Support) гілок введених версій обладнання — лише власнику
+// ---------------------------------------------------------------------------
+struct EolSent {       // NVS "eol_sent"
+    uint8_t prod;      // Product; kEolNoProd — порожній запис (ключ є, гілок немає)
+    uint8_t last;      // останній надісланий поріг, днів; kEolNone — ще жодного
+    int16_t maj, min;
+    int16_t spare;
+    int64_t eol;       // дата End of Support, для якої йде відлік
+};
+static_assert(sizeof(EolSent) == 16, "eol_sent");
+constexpr uint8_t kEolNoProd = 0xFF;
+constexpr uint8_t kEolNone = 0xFF;
+constexpr size_t kEolSentMax = kProductCount * cfg::kRepMaxVersions;
+static EolSent s_eol_sent[kEolSentMax];   // під Guard
+static size_t s_eol_sent_n = 0;
+struct EolFly {
+    uint32_t ref;
+    EolSent rec;       // запише колбек після доставки
+};
+static EolFly s_eol_fly[kEolSentMax];     // у дорозі (під Guard)
+static size_t s_eol_fly_n = 0;
+
+static EolSent *eol_sent_find(int prod, int maj, int min)
+{
+    for (size_t i = 0; i < s_eol_sent_n; i++) {
+        if (s_eol_sent[i].prod == prod && s_eol_sent[i].maj == maj && s_eol_sent[i].min == min) {
+            return &s_eol_sent[i];
+        }
+    }
+    return nullptr;
+}
+
+static void eol_sent_save()
+{
+    static const EolSent kEmpty = {kEolNoProd, kEolNone, 0, 0, 0, 0};
+    storage_set_blob("eol_sent", s_eol_sent_n ? s_eol_sent : &kEmpty, (s_eol_sent_n ? s_eol_sent_n : 1) * sizeof(EolSent));
+}
+
+static void eol_tg_done(uint8_t origin, const uint32_t *refs, size_t n, bool delivered)
+{
+    (void)origin;
+    Guard g;
+    for (size_t i = 0; i < n; i++) {
+        for (size_t k = 0; k < s_eol_fly_n; k++) {
+            if (s_eol_fly[k].ref == refs[i]) {
+                const EolSent &r = s_eol_fly[k].rec;
+                EolSent *o = eol_sent_find(r.prod, r.maj, r.min);
+                if (o) {   // версію могли вже прибрати з налаштувань
+                    *o = r;
+                }
+                s_eol_fly[k] = s_eol_fly[--s_eol_fly_n];
+                break;
+            }
+        }
+    }
+    eol_sent_save();
+    if (!delivered) {
+        ESP_LOGW(TAG, "Нагадування про кінець підтримки не доставлено (гілок: %u)", (unsigned)n);
+    }
+}
+
+// Номер дня за місцевим календарем
+static int64_t local_day(int64_t ts)
+{
+    const time_t t = static_cast<time_t>(ts);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    int y = tm.tm_year + 1900;
+    const int m = tm.tm_mon + 1;
+    y -= m <= 2;
+    const int64_t era = y / 400;
+    const int yoe = y - static_cast<int>(era) * 400;
+    const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + tm.tm_mday - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy;
+}
+
+// Викликати раз на перевірку релізів, після update_eol()
+static void eol_remind(char *text)
+{
+    ReportSettings *rs = static_cast<ReportSettings *>(ps_alloc(sizeof(ReportSettings)));
+    if (!rs) {
+        return;
+    }
+    report_get_settings(rs);
+    const bool tg_ok = telegram_configured();
+    const int64_t today = local_day(time_now());
+    static EolSent keep[kEolSentMax];   // записи нинішніх гілок (лише задача fortios)
+    static uint32_t refs[kEolSentMax];
+    size_t nk = 0;
+    size_t cnt = 0;
+    snprintf(text, cfg::kTgMsgSize, "📅 <b>Кінець підтримки гілок вашого обладнання</b>\n");
+    {
+        Guard g;
+        for (int p = 0; p < kProductCount; p++) {
+            char vers[cfg::kRepMaxVersions][16];
+            const int nv = report_split(rs->ver[p], vers, cfg::kRepMaxVersions);
+            // FortiClient — за першою вибраною платформою
+            int fw = kProducts[p].first;
+            for (int i = kProducts[p].nplat - 1; kProducts[p].nplat > 1 && i >= 0; i--) {
+                fw = (s_set.fct_plat & (1u << i)) ? kProducts[p].first + i : fw;
+            }
+            for (int v = 0; v < nv; v++) {
+                Latest b = {};
+                b.prod = static_cast<uint8_t>(fw);
+                sscanf(vers[v], "%" SCNd32 ".%" SCNd32, &b.maj, &b.min);
+                bool dup = false;
+                for (size_t k = 0; k < nk; k++) {
+                    dup = dup || (keep[k].prod == p && keep[k].maj == b.maj && keep[k].min == b.min);
+                }
+                if (dup) {
+                    continue;   // дві версії однієї гілки
+                }
+                const EolSent *o = eol_sent_find(p, b.maj, b.min);
+                const FosEol *e = eol_of(b);
+                if (!e || e->eol <= 1) {   // дати (поки) немає
+                    if (o) {
+                        keep[nk++] = *o;
+                    }
+                    continue;
+                }
+                const int64_t days = local_day(e->eol) - today;
+                if (!o && days < 0) {
+                    continue;   // скінчилася ще до початку стеження — про це каже звіт
+                }
+                EolSent r = {static_cast<uint8_t>(p), kEolNone, static_cast<int16_t>(b.maj), static_cast<int16_t>(b.min), 0, e->eol};
+                if (o && o->eol == e->eol) {
+                    r.last = o->last;
+                }
+                keep[nk++] = r;
+                uint8_t due = kEolNone;   // найближчий із порогів, що вже настали
+                for (uint8_t d : cfg::kEolRemindDays) {
+                    due = days <= d ? d : due;
+                }
+                if (due == kEolNone || due >= r.last || !tg_ok) {
+                    continue;
+                }
+                char key[64];
+                snprintf(key, sizeof(key), "%d:%d.%d:%lld:%u", p, (int)b.maj, (int)b.min, (long long)e->eol, (unsigned)due);
+                const uint32_t ref = util_fnv1a(key);
+                bool fly = s_eol_fly_n >= kEolSentMax;
+                for (size_t k = 0; k < s_eol_fly_n; k++) {
+                    fly = fly || s_eol_fly[k].ref == ref;
+                }
+                if (fly) {
+                    continue;
+                }
+                char d[16];
+                util_fmt_date(e->eol, d, sizeof(d));
+                if (days > 0) {
+                    util_append(text, cfg::kTgMsgSize, "• <b>%s %d.%d</b> — до %s, залишилось днів: %d\n", kProducts[p].name,
+                                (int)b.maj, (int)b.min, d, (int)days);
+                } else {
+                    util_append(text, cfg::kTgMsgSize, "• <b>%s %d.%d</b> — підтримка завершилась %s\n", kProducts[p].name,
+                                (int)b.maj, (int)b.min, d);
+                }
+                r.last = due;
+                s_eol_fly[s_eol_fly_n++] = {ref, r};
+                refs[cnt++] = ref;
+            }
+        }
+        if (s_first_run || nk != s_eol_sent_n || memcmp(keep, s_eol_sent, nk * sizeof(EolSent)) != 0) {
+            memcpy(s_eol_sent, keep, nk * sizeof(EolSent));
+            s_eol_sent_n = nk;
+            eol_sent_save();
+        }
+        s_first_run = false;
+    }
+    free(rs);
+    if (!cnt) {
+        return;
+    }
+    TgSendOpts o;
+    o.html = text;
+    o.targets = kTgOwner;   // версії обладнання — не для групи
+    o.wait_ms = cfg::kTgEnqueueWaitMs;
+    o.origin = kTgOrigEol;
+    o.refs = refs;
+    o.nrefs = cnt;
+    if (!telegram_send_ex(o)) {
+        Guard g;
+        for (size_t i = 0; i < cnt; i++) {
+            for (size_t k = 0; k < s_eol_fly_n; k++) {
+                if (s_eol_fly[k].ref == refs[i]) {
+                    s_eol_fly[k] = s_eol_fly[--s_eol_fly_n];
+                    break;
+                }
+            }
+        }
+        return;
+    }
+    ESP_LOGI(TAG, "Кінець підтримки: нагадування про %u гілок", (unsigned)cnt);
 }
 
 // Далі — під Guard (s_set, s_eol)
@@ -2678,6 +2875,7 @@ static bool check_releases(char *t, size_t tsize)
         free(items);
         return false;
     }
+    eol_remind(text);
     t[0] = '\0';
     for (int grp = 0; grp < kProductCount; grp++) {
         char part[200];
@@ -3099,6 +3297,16 @@ bool fortios_json(char *buf, size_t size)
     return true;
 }
 
+static void load_eol_sent()
+{
+    size_t len = sizeof(s_eol_sent);
+    s_eol_sent_n = 0;
+    s_first_run = storage_get_blob("eol_sent", s_eol_sent, &len) != ESP_OK || len % sizeof(EolSent) != 0;
+    if (!s_first_run && s_eol_sent[0].prod != kEolNoProd) {
+        s_eol_sent_n = len / sizeof(EolSent);
+    }
+}
+
 void fortios_init()
 {
     s_mtx = xSemaphoreCreateMutex();
@@ -3108,9 +3316,11 @@ void fortios_init()
     s_work = static_cast<FosWork *>(ps_alloc(sizeof(FosWork)));
     configASSERT(s_work);
     load_state();
+    load_eol_sent();
     telegram_set_done_cb(kTgOrigFw, fos_tg_done);
     telegram_set_done_cb(kTgOrigRn, fos_tg_done);
     telegram_set_done_cb(kTgOrigReissue, reissue_tg_done);
+    telegram_set_done_cb(kTgOrigEol, eol_tg_done);
     ESP_LOGI(TAG, "Відомих релізів: %u, актуальних гілок: %u, очікують Release Notes: %u, перевірка кожні %u хв",
              (unsigned)s_known_n, (unsigned)s_latest_n, (unsigned)s_pend_n, (unsigned)s_set.interval_min);
 }

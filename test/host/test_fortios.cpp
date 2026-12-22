@@ -189,12 +189,38 @@ int psirt_run(char *summary, size_t)
 }
 void psirt_poll_test() {}
 void report_get_settings(ReportSettings *out) { *out = g_rep; }
+int report_split(const char *in, char out[][16], int max)
+{
+    int n = 0;
+    for (const char *p = in; *p && n < max; n++) {
+        const size_t l = strcspn(p, ", ");
+        snprintf(out[n], 16, "%.*s", static_cast<int>(l), p);
+        p += l;
+        p += strspn(p, ", ");
+    }
+    return n;
+}
 
 // ---------------------------------------------------------------------------
 // Допоміжне
 // ---------------------------------------------------------------------------
 static bool has(const std::string &s, const std::string &sub) { return s.find(sub) != std::string::npos; }
 
+static std::string data_file(const std::string &name)
+{
+    std::string path = __FILE__;
+    path = path.substr(0, path.find_last_of("/\\") + 1) + "data/" + name;
+    std::string o;
+    FILE *f = fopen(path.c_str(), "rb");
+    CHECK(f != nullptr);
+    for (int c; f && (c = fgetc(f)) != EOF;) {
+        o += static_cast<char>(c);
+    }
+    if (f) {
+        fclose(f);
+    }
+    return o;
+}
 
 struct Fw {
     const char *title;
@@ -222,6 +248,7 @@ static void reboot()
     s_known_n = s_fly_n = s_rn_fly_n = s_re_fly_n = s_latest_n = s_pend_n = s_eol_n = 0;
     s_eol_ms = s_flc_checked_ms = 0;
     memset(s_docs_ms, 0, sizeof(s_docs_ms));
+    s_eol_fly_n = 0;
     fortios_init();
     g_tg.clear();
     g_tg_done = 0;
@@ -346,6 +373,7 @@ static void test_reissue_quiet()
         {"сповіщення вимкнено", [] { s_set.notify &= ~product_bit(kFortiAuth); }, false},
         {"Telegram не налаштовано", [] { g_tg_on = false; }, false},
         {"старіше за 14 днів", [] { g_now += 15 * 86400; }, false},
+        {"перша перевірка після 1.1.0", [] { g_nvs.erase("eol_sent"); reboot(); }, false},
     };
     for (const auto &c : k) {
         reset();
@@ -385,6 +413,137 @@ static void test_reissue_quiet()
     CHECK_EQ_INT(g_tg.empty() ? 0 : g_tg[0].refs.size(), 2);
 }
 
+// ---------------------------------------------------------------------------
+// 2. Кінець підтримки гілок
+// ---------------------------------------------------------------------------
+static void set_hw(int p, const char *v) { util_copy(g_rep.ver[p], sizeof(g_rep.ver[p]), v); }
+
+static std::string day()
+{
+    char b[16];
+    util_fmt_date(g_now, b, sizeof(b));
+    return b;
+}
+
+// Перевіряти релізи щодня days днів; повертає "ДД.ММ.РРРР рядок; " для кожного нагадування. reboot_every — перезапуски
+static std::string eol_days(int days, int reboot_every, int step = 1)
+{
+    std::string o;
+    for (int i = 0; i < days; i += step) {
+        if (reboot_every && i % reboot_every == 0) {
+            reboot();
+        }
+        clear_tg();
+        do_check(1);
+        for (const Msg &m : g_tg) {
+            if (m.origin != kTgOrigEol) {
+                continue;
+            }
+            CHECK_EQ_INT(m.targets, kTgOwner);
+            const std::string head = "📅 <b>Кінець підтримки гілок вашого обладнання</b>\n• ";
+            CHECK_EQ_INT(m.text.find(head), 0);
+            o += day() + " " + m.text.substr(head.size());
+        }
+        g_now += 86400 * step;
+        g_timer_us += 86400LL * 1000000 * step;
+    }
+    return o;
+}
+
+// Лише нагадування: перша перевірка надсилає ще й «моніторинг запущено»
+static std::vector<Msg> eol_msgs()
+{
+    std::vector<Msg> o;
+    for (const Msg &m : g_tg) {
+        if (m.origin == kTgOrigEol) {
+            o.push_back(m);
+        }
+    }
+    return o;
+}
+
+static void eol_reset()
+{
+    reset();
+    g_now = at("Tue, 22 Dec 2026 07:00:00 GMT");
+    g_web[cfg::kLifecycleUrl] = data_file("software.xml");
+    set_fw({kFos});
+}
+
+static void test_eol_days()
+{
+    eol_reset();
+    set_hw(kFortiNac, "7.2.9");
+    set_hw(kFortiClient, "7.2.12");
+    set_hw(kFortiOS, "7.2.11, 7.4.14");
+    CHECK_EQ_STR(eol_days(375, 9),
+                 "16.02.2027 <b>FortiNAC-F 7.2</b> — до 17.05.2027, залишилось днів: 90\n"
+                 "17.04.2027 <b>FortiNAC-F 7.2</b> — до 17.05.2027, залишилось днів: 30\n"
+                 "03.05.2027 <b>FortiClient 7.2</b> — до 01.08.2027, залишилось днів: 90\n"
+                 "10.05.2027 <b>FortiNAC-F 7.2</b> — до 17.05.2027, залишилось днів: 7\n"
+                 "17.05.2027 <b>FortiNAC-F 7.2</b> — підтримка завершилась 17.05.2027\n"
+                 "02.07.2027 <b>FortiClient 7.2</b> — до 01.08.2027, залишилось днів: 30\n"
+                 "25.07.2027 <b>FortiClient 7.2</b> — до 01.08.2027, залишилось днів: 7\n"
+                 "01.08.2027 <b>FortiClient 7.2</b> — підтримка завершилась 01.08.2027\n");
+}
+
+static void test_eol_rules()
+{
+    // Плату вимкнули на 50 днів: пропущено кілька порогів — одне повідомлення за найближчим
+    eol_reset();
+    set_hw(kFortiNac, "7.2.9, 7.2.1");
+    g_now = at("Mon, 1 Mar 2027 07:00:00 GMT");
+    CHECK_EQ_STR(eol_days(120, 0, 70), "01.03.2027 <b>FortiNAC-F 7.2</b> — до 17.05.2027, залишилось днів: 77\n"
+                                       "10.05.2027 <b>FortiNAC-F 7.2</b> — до 17.05.2027, залишилось днів: 7\n");
+    // Перезапуск до доставки — знову; в дорозі — без повтору; черга повна — наступного разу
+    eol_reset();
+    set_hw(kFortiNac, "7.2.9");
+    g_now = at("Mon, 1 Mar 2027 07:00:00 GMT");
+    g_tg_full = true;
+    do_check(1);
+    g_tg_full = false;
+    g_tg_later = true;
+    do_check(1);
+    do_check(1);
+    CHECK_EQ_INT(g_tg.size(), 1);
+    reboot();
+    do_check(1);
+    CHECK_EQ_INT(g_tg.size(), 1);
+    clear_tg();
+    do_check(1);
+    CHECK_EQ_INT(g_tg.size(), 0);
+    // Дату перенесено — відлік заново
+    std::string &lc = g_web[cfg::kLifecycleUrl];
+    lc.replace(lc.find("2027-05-17"), 10, "2027-05-20");
+    g_timer_us += 86400LL * 1000000;
+    do_check(1);
+    CHECK_EQ_INT(g_tg.size(), 1);
+    CHECK(!g_tg.empty() && has(g_tg[0].text, "до 20.05.2027, залишилось днів: 80"));
+    // Без Telegram нічого не губиться
+    eol_reset();
+    set_hw(kFortiNac, "7.2.9");
+    g_now = at("Mon, 1 Mar 2027 07:00:00 GMT");
+    g_tg_on = false;
+    do_check(1);
+    CHECK_EQ_INT(eol_msgs().size(), 0);
+    g_tg_on = true;
+    do_check(1);
+    CHECK_EQ_INT(eol_msgs().size(), 1);
+    // FortiClient — дата першої вибраної платформи (у Linux вона інша)
+    eol_reset();
+    set_hw(kFortiClient, "7.2.12");
+    s_set.fct_plat = 0x0C;   // Linux, EMS
+    g_now = at("Mon, 24 May 2027 07:00:00 GMT");
+    do_check(1);
+    CHECK(eol_msgs().size() == 1 && has(eol_msgs()[0].text, "FortiClient 7.2</b> — до 24.07.2027, залишилось днів: 61"));
+    // Версій немає — ключ однаково є (ознака «не перша перевірка»)
+    eol_reset();
+    do_check(1);
+    CHECK_EQ_INT(g_nvs["eol_sent"].size(), 16);
+    reboot();
+    CHECK_EQ_INT(s_eol_sent_n, 0);
+    CHECK(!s_first_run);
+}
 
 
 int main()
@@ -399,6 +558,8 @@ int main()
         {"повторний випуск: B0187, потім B0191", test_reissue},
         {"кілька записів однієї версії — одне повідомлення", test_same_build},
         {"повторний випуск: коли мовчки, черга, список", test_reissue_quiet},
+        {"кінець підтримки: по днях, з перезапусками", test_eol_days},
+        {"кінець підтримки: пропуски, перенесення, збої", test_eol_rules},
     };
     for (const auto &t : tests) {
         const int before = g_fail;
