@@ -1,5 +1,5 @@
 // Host-тести бота (main/telegram.cpp): пароль звіту і PIN-код у чаті, кнопки звіту, «продукт версія», тимчасові
-// повідомлення. Прошивковий код збирається без змін, ESP-IDF — заглушки (stub/), замість мережі — імітація сервера
+// повідомлення, права бота в групі. Прошивковий код збирається без змін, ESP-IDF — заглушки (stub/), замість мережі — імітація сервера
 // Telegram: чати, повідомлення, права бота в групі. Запуск — test/host/run.sh або run.ps1
 #include <algorithm>
 #include <cstdio>
@@ -180,7 +180,11 @@ struct Srv {
     std::map<std::string, std::vector<SrvMsg>> chats;    // видимі повідомлення
     std::vector<std::pair<std::string, SrvMsg>> log;     // усе, що надсилав бот
     int64_t next_id = 100;
-    bool can_delete = true;                              // право видаляти в групі
+    std::string status = "administrator";                // бот у групі
+    bool can_delete = true;                              // адміністратор: право видаляти
+    bool can_send = true;                                // restricted: право писати
+    int member_fail = 0;                                 // відповідь на getChatMember: -1 — обрив, 400, 429, 500
+    int member_calls = 0;
     int del_calls = 0;
 };
 static Srv S;
@@ -226,6 +230,18 @@ static std::string id_of(cJSON *o)
     return cJSON_IsNumber(o) ? std::to_string(static_cast<long long>(o->valuedouble)) : cJSON_IsString(o) ? o->valuestring : "";
 }
 
+// ChatMember бота — у відповіді getChatMember і в my_chat_member
+static std::string member_json()
+{
+    std::string s = "{\"user\":{\"id\":123456789,\"is_bot\":true},\"status\":\"" + S.status + "\"";
+    if (S.status == "administrator") {
+        s += std::string(",\"can_delete_messages\":") + (S.can_delete ? "true" : "false");
+    } else if (S.status == "restricted") {
+        s += std::string(",\"can_send_messages\":") + (S.can_send ? "true" : "false");
+    }
+    return s + "}";
+}
+
 static int serve(const std::string &method, const std::string &body, std::string &out)
 {
     cJSON *j = cJSON_Parse(body.c_str());
@@ -251,6 +267,21 @@ static int serve(const std::string &method, const std::string &body, std::string
         S.chats[chat].push_back(m);
         S.log.push_back({chat, m});
         out = "{\"ok\":true,\"result\":{\"message_id\":" + std::to_string(m.id) + ",\"chat\":{\"id\":" + chat + "}}}";
+    } else if (method == "getChatMember") {
+        S.member_calls++;
+        if (S.member_fail == 429) {
+            st = 429;
+            out = "{\"ok\":false,\"error_code\":429,\"description\":\"Too Many Requests: retry after 7\","
+                  "\"parameters\":{\"retry_after\":7}}";
+        } else if (S.member_fail) {
+            st = S.member_fail;
+            out = err_json(st, "Bad Request: chat not found");
+        } else if (chat != kGroup || id_of(cJSON_GetObjectItem(j, "user_id")) != "123456789") {
+            st = 400;
+            out = err_json(400, "Bad Request: invalid user_id specified");
+        } else {
+            out = "{\"ok\":true,\"result\":" + member_json() + "}";
+        }
     } else if (method == "deleteMessage") {
         S.del_calls++;
         const int64_t id = static_cast<int64_t>(cJSON_GetObjectItem(j, "message_id")->valuedouble);
@@ -259,7 +290,7 @@ static int serve(const std::string &method, const std::string &body, std::string
         if (it == v.end()) {
             st = 400;
             out = err_json(400, "Bad Request: message to delete not found");
-        } else if (chat[0] == '-' && it->from != "bot" && !S.can_delete) {
+        } else if (chat[0] == '-' && it->from != "bot" && !(S.status == "administrator" && S.can_delete)) {
             st = 400;
             out = err_json(400, "Bad Request: message can't be deleted");
         } else {
@@ -276,6 +307,9 @@ esp_err_t esp_http_client_perform(esp_http_client_handle_t c)
     method = method.substr(0, method.find('?'));
     std::string out;
     c->status = serve(method, c->body, out);
+    if (c->status < 0) {
+        return ESP_FAIL;
+    }
     esp_http_client_event_t e = {HTTP_EVENT_ON_DATA, &out[0], static_cast<int>(out.size())};
     c->handler(&e);
     return ESP_OK;
@@ -284,7 +318,7 @@ esp_err_t esp_http_client_perform(esp_http_client_handle_t c)
 // ---------------------------------------------------------------------------
 // Дії людей і хід часу
 // ---------------------------------------------------------------------------
-// Цикл задачі telegram без getUpdates: доставка з черги і видалення
+// Цикл задачі telegram без getUpdates: доставка з черги, видалення, стан групи
 static void tick(int seconds = 0)
 {
     static TgMsg cur;
@@ -301,6 +335,8 @@ static void tick(int seconds = 0)
             }
         }
         temp_tick();
+        state_tick();
+        rights_tick();
         if (s < seconds) {
             g_timer_us += 1000000;
         }
@@ -393,6 +429,10 @@ static void reset()
     memset(s_rsess, 0, sizeof(s_rsess));
     s_pend = {};
     s_temp_n = 0;
+    memset(s_st, 0, sizeof(s_st));
+    s_grp_alerted = false;
+    s_offset_synced = true;
+    rights_reset();
     g_rep.clear();
     g_pw = kPw;
     g_pw_fails = 0;
@@ -561,9 +601,157 @@ static void test_temp_many()
     CHECK_EQ_INT(s_temp_n, 0);
 }
 
+// ---------------------------------------------------------------------------
+// Права бота в групі
+// ---------------------------------------------------------------------------
+static const char *const kNoAdmin = "⚠️ <b>Бот у групі не має прав адміністратора</b>";
+static const char *const kNoDelete = "⚠️ <b>Бот у групі не має права видаляти повідомлення</b>";
+
+// Права змінили: Telegram надсилає my_chat_member
+static void set_member(const char *status, bool can_delete = true, bool can_send = true)
+{
+    S.status = status;
+    S.can_delete = can_delete;
+    S.can_send = can_send;
+    const std::string js = "{\"result\":[{\"update_id\":" + std::to_string(g_update++) + ",\"my_chat_member\":{\"chat\":{\"id\":" +
+                           kGroup + "},\"new_chat_member\":" + member_json() + "}}]}";
+    process_updates(js.c_str(), false);
+    tick(3);
+}
+// Запуск плати, коли бот у групі — status
+static void start_as(const char *status, bool can_delete = true, bool can_send = true)
+{
+    reset();
+    S.status = status;
+    S.can_delete = can_delete;
+    S.can_send = can_send;
+    tick(3);
+}
+static void check_rights(int no_admin, int no_delete)
+{
+    CHECK_EQ_INT(sent(kOwner, kNoAdmin), no_admin);
+    CHECK_EQ_INT(sent(kOwner, kNoDelete), no_delete);
+    CHECK_EQ_INT(sent(kGroup, "Бот у групі"), 0);
+}
+
+static void test_rights()
+{
+    start_as("administrator");
+    tick(600);
+    CHECK_EQ_INT(S.member_calls, 1);
+    CHECK_EQ_INT(sent_total(kOwner) + sent_total(kGroup), 0);
+
+    start_as("member");
+    tick(600);
+    check_rights(1, 0);
+    CHECK_EQ_INT(S.member_calls, 1);
+    CHECK_EQ_INT(sent_total(kGroup), 0);
+    set_member("administrator", false);
+    check_rights(1, 1);
+    set_member("administrator");
+    set_member("administrator");   // змінили інше право
+    check_rights(1, 1);
+    set_member("administrator", false);
+    check_rights(1, 2);
+    set_member("member");
+    check_rights(2, 2);
+    CHECK_EQ_INT(S.member_calls, 1);   // далі — без запитів
+
+    start_as("administrator", false);
+    check_rights(0, 1);
+}
+
+static void test_rights_no_group()
+{
+    start_as("member");
+    set_member("left");
+    tick(5);
+    check_rights(1, 0);
+    set_member("member");
+    check_rights(2, 0);
+    set_member("kicked");
+    check_rights(2, 0);
+    start_as("restricted", true, false);
+    check_rights(0, 0);
+    start_as("restricted", true, true);
+    check_rights(1, 0);
+    // Групу не задано
+    reset();
+    S.status = "member";
+    s_tg.group_id[0] = '\0';
+    tick(600);
+    CHECK_EQ_INT(S.member_calls, 0);
+    CHECK_EQ_INT(sent_total(kOwner), 0);
+    S.status = "administrator";   // reset() наступного тесту ще раз пройде цикл
+    util_copy(s_tg.group_id, sizeof(s_tg.group_id), kGroup);
+}
+
+static void test_rights_errors()
+{
+    for (int fail : {-1, 429, 500}) {
+        reset();
+        S.status = "member";
+        S.member_fail = fail;
+        tick(3);
+        const int n = S.member_calls;
+        CHECK(n >= 1);
+        tick(cfg::kTgProbeMs / 1000 - 10);
+        CHECK_EQ_INT(S.member_calls, n);
+        CHECK_EQ_INT(sent_total(kOwner), 0);
+        S.member_fail = 0;
+        tick(20);
+        CHECK_EQ_INT(S.member_calls, n + 1);
+        check_rights(1, 0);
+    }
+    for (int fail : {400, 403}) {
+        reset();
+        S.status = "member";
+        S.member_fail = fail;
+        tick(1000);
+        CHECK_EQ_INT(S.member_calls, 1);
+        CHECK_EQ_INT(sent_total(kOwner), 0);
+        set_member("member");   // додали в групу
+        check_rights(1, 0);
+        CHECK_EQ_INT(S.member_calls, 1);
+    }
+    // Поки не пропущено старі оновлення або діє 429 — без запитів
+    reset();
+    s_offset_synced = false;
+    tick(5);
+    CHECK_EQ_INT(S.member_calls, 0);
+    s_offset_synced = true;
+    set_rate_limit(5);
+    tick(3);
+    CHECK_EQ_INT(S.member_calls, 0);
+    tick(5);
+    CHECK_EQ_INT(S.member_calls, 1);
+}
+
+static void test_rights_queue_and_settings()
+{
+    reset();
+    S.status = "member";
+    int n = 0;
+    while (enqueue(nullptr, kTgOwner, "інше")) {
+        n++;
+    }
+    rights_tick();   // черга повна
+    CHECK(n > 0);
+    CHECK_EQ_INT(S.member_calls, 1);
+    CHECK(!s_rights_alerted);
+    tick(3 * n);
+    CHECK_EQ_INT(sent(kOwner, "інше"), n);
+    check_rights(1, 0);
+    // Змінили налаштування Telegram
+    rights_reset();
+    tick(5);
+    CHECK_EQ_INT(S.member_calls, 2);
+    check_rights(2, 0);
+}
+
 int main()
 {
-    g_nvs["tg_token"] = std::string("T\0", 2);
+    g_nvs["tg_token"] = std::string("123456789:TEST-token") + '\0';
     g_nvs["tg_chat"] = std::string(kOwner) + '\0';
     g_nvs["tg_group"] = std::string(kGroup) + '\0';
     telegram_init();
@@ -578,6 +766,10 @@ int main()
         {"пароль звіту після 2 хв", test_expired},
         {"решта повідомлень під час очікування пароля", test_other_messages},
         {"PIN-код у групі", test_pin},
+        {"права бота: є, забрали, повернули", test_rights},
+        {"права бота: не в групі, не може писати, групу не задано", test_rights_no_group},
+        {"права бота: збій запиту", test_rights_errors},
+        {"права бота: черга повна, нові налаштування", test_rights_queue_and_settings},
         {"«продукт версія» у чаті", test_version},
         {"тимчасові повідомлення довгого звіту", test_temp_many},
     };

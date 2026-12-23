@@ -2639,6 +2639,90 @@ static void state_fail(int k, int status, const char *why)
     xSemaphoreGive(s_st_mtx);
 }
 
+// ---------------------------------------------------------------------------
+// Права бота в групі: без права видаляти повідомлення пароль звіту і PIN-код лишаються в групі — власнику сповіщення.
+// Після запуску й зміни налаштувань — один getChatMember, далі — my_chat_member. Усе — у задачі telegram
+// ---------------------------------------------------------------------------
+enum GrpRights : uint8_t {
+    kRightsOk,        // адміністратор з правом видаляти
+    kRightsNoAdmin,   // учасник, якому можна писати
+    kRightsNoDelete,  // адміністратор без права видаляти
+    kRightsNone,      // не в групі або не може писати: про це — «Повідомлення в групу не доставляються»
+};
+static GrpRights s_rights = kRightsOk;
+static bool s_rights_known = false;     // стан відомий або питати немає сенсу (400 / 403)
+static bool s_rights_alerted = false;   // власнику вже повідомлено про цей стан
+static int64_t s_rights_next_ms = 0;    // не раніше — наступний getChatMember після збою
+
+static void rights_reset()
+{
+    s_rights = kRightsOk;
+    s_rights_known = false;
+    s_rights_alerted = false;
+    s_rights_next_ms = 0;
+}
+
+// member — ChatMember: відповідь getChatMember або new_chat_member
+static void rights_set(cJSON *member)
+{
+    const char *st = cJSON_GetStringValue(cJSON_GetObjectItem(member, "status"));
+    if (!st) {
+        return;
+    }
+    GrpRights r = kRightsNone;
+    if (!strcmp(st, "administrator")) {
+        r = cJSON_IsTrue(cJSON_GetObjectItem(member, "can_delete_messages")) ? kRightsOk : kRightsNoDelete;
+    } else if (!strcmp(st, "member") ||
+               (!strcmp(st, "restricted") && cJSON_IsTrue(cJSON_GetObjectItem(member, "can_send_messages")))) {
+        r = kRightsNoAdmin;
+    }
+    if (r != s_rights) {
+        s_rights = r;
+        s_rights_alerted = false;
+    }
+    s_rights_known = true;
+}
+
+static void rights_query()
+{
+    char body[96];
+    snprintf(body, sizeof(body), "{\"chat_id\":%s,\"user_id\":%lld}", s_tg.group_id, strtoll(s_tg.token, nullptr, 10));
+    const int st = http_call("getChatMember", body);
+    s_rights_next_ms = mono_ms() + cfg::kTgProbeMs;
+    if (st == 200) {
+        cJSON *root = cJSON_Parse(s_rx);
+        rights_set(cJSON_GetObjectItem(root, "result"));
+        cJSON_Delete(root);
+    } else if (st == 400 || st == 403) {
+        s_rights_known = true;   // бота немає в групі або Group ID хибний — до my_chat_member чи нових налаштувань
+    } else if (st == 429) {
+        set_rate_limit(tg_parse_error(st, s_rx).retry_after);
+    }
+    ESP_LOGI(TAG, "Права бота в групі: HTTP %d, стан %d", st, s_rights_known ? s_rights : -1);
+}
+
+static void rights_tick()
+{
+    if (s_tg.group_id[0] != '-') {
+        return;
+    }
+    const int64_t now = mono_ms();
+    if (!s_rights_known && s_offset_synced && now >= s_rights_next_ms && now >= s_rl_until_ms && now >= s_backoff_until_ms) {
+        rights_query();
+    }
+    if (s_rights_alerted || (s_rights != kRightsNoAdmin && s_rights != kRightsNoDelete)) {
+        return;
+    }
+    s_rights_alerted = enqueue(nullptr, kTgOwner,
+                               s_rights == kRightsNoAdmin
+                                   ? "⚠️ <b>Бот у групі не має прав адміністратора</b>\n\n"
+                                     "Він не може видаляти повідомлення учасників: пароль звіту й PIN-код, введені в групі, "
+                                     "там лишаються. Зробіть бота адміністратором групи з правом видаляти повідомлення."
+                                   : "⚠️ <b>Бот у групі не має права видаляти повідомлення</b>\n\n"
+                                     "Він адміністратор, але без цього права пароль звіту й PIN-код, введені в групі, там "
+                                     "лишаються. Дайте боту це право в налаштуваннях адміністраторів групи.");
+}
+
 // Статус бота в чаті змінився (my_chat_member): видалили / заблокували — одразу видно у стані; повернули — перевірити
 static void handle_member(cJSON *mcm)
 {
@@ -2658,6 +2742,9 @@ static void handle_member(cJSON *mcm)
     const bool restricted = !strcmp(v, "restricted");
     const bool can_send = !restricted || cJSON_IsTrue(cJSON_GetObjectItem(ncm, "can_send_messages"));
     ESP_LOGW(TAG, "Статус бота в %s %s: %s", k ? "групі" : "чаті власника", chat, v);
+    if (k) {
+        rights_set(ncm);
+    }
     if (!strcmp(v, "kicked") || !strcmp(v, "left")) {
         state_fail(k, 403, k ? "бота видалено з групи або він не має права писати"
                              : "власник заблокував бота або не натиснув Start");
@@ -2963,6 +3050,7 @@ static void telegram_task(void *)
             memset(s_st, 0, sizeof(s_st));   // нові чати — стан доставки з нуля
             xSemaphoreGive(s_st_mtx);
             s_grp_alerted = false;
+            rights_reset();
             s_backoff_ms = 0;
             s_backoff_until_ms = 0;
             s_offset_synced = false;
@@ -3044,6 +3132,7 @@ static void telegram_task(void *)
         clear_step();
         aclr_tick();
         state_tick();
+        rights_tick();
         if (s_check_req.exchange(false)) {
             do_check();
         }
