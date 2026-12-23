@@ -193,7 +193,8 @@ bool telegram_send(const char *html, uint8_t targets)
 }
 
 void health_report(HealthSrc src, bool ok, const char *err, bool fmt) { g_health.push_back({src, ok, fmt, err ? err : ""}); }
-void health_task_beat(HealthTask) {}
+static int g_beats = 0;
+void health_task_beat(HealthTask t) { g_beats += t == kTaskReport; }
 void health_task_done(HealthTask) {}
 bool auth_has_reppw() { return g_reppw; }
 int64_t time_now() { return 1797900000; }
@@ -1689,9 +1690,9 @@ static void test_version_answer()
     s_rep_busy = true;
     CHECK(!psirt_ver_request("77", kFortiOS, 0, "7.4.8"));
     s_ver_busy = true;
-    CHECK_EQ_INT(report_request("77", false), kRepReqVerBusy);
+    CHECK_EQ_INT(report_request("77", kRepHigh), kRepReqVerBusy);
     s_ver_busy = false;
-    CHECK_EQ_INT(report_request("77", false), kRepReqBusy);
+    CHECK_EQ_INT(report_request("77", kRepHigh), kRepReqBusy);
     s_rep_busy = false;
 }
 
@@ -1752,6 +1753,143 @@ static void test_version_forticlient()
     CHECK_EQ_INT(g_urls.size(), 2);
 }
 
+// Шість версій, 140 вразливостей (49 Critical/High, 91 Medium/Low), перша — на кілька сторінок
+static void set_report()
+{
+    reset();
+    s_rep.freq = kRepDaily;
+    s_rep.hour = s_rep.minute = 0;
+    s_rep.wday = s_rep.mday = 1;
+    util_copy(s_rep.ver[kFortiOS], sizeof(s_rep.ver[0]), "7.4.8, 7.2.11");
+    util_copy(s_rep.ver[kFortiWeb], sizeof(s_rep.ver[0]), "8.0.5");
+    util_copy(s_rep.ver[kFortiMgr], sizeof(s_rep.ver[0]), "7.6.1, 7.4.3");
+    util_copy(s_rep.ver[kFortiSiem], sizeof(s_rep.ver[0]), "7.5.1");
+    set_list("FortiOS", "7.4.8", make_rows("11", 9, 10, 20, 15));
+    set_list("FortiOS", "7.2.11", make_rows("12", 5, 5, 10, 10));
+    set_list("FortiWeb", "8.0.5", make_rows("13", 2, 3, 6, 4));
+    set_list("FortiManager", "7.6.1", make_rows("14", 4, 4, 8, 7));
+    set_list("FortiManager", "7.4.3", make_rows("15", 2, 5, 6, 5));
+    set_list("FortiSIEM", "7.5.1", {});
+}
+
+static std::string all_text()
+{
+    std::string t;
+    for (const Msg &m : g_tg) {
+        t += m.text;
+    }
+    return t;
+}
+
+static void test_report_full()
+{
+    set_report();
+    g_beats = 0;
+    CHECK_EQ_INT(report_request("77", kRepFull), kRepReqOk);
+    const std::string t = all_text();
+    CHECK_EQ_INT(count(t, "\">FG-IR-"), 140);
+    std::set<std::string> ids;
+    for (size_t p = t.find("\">FG-IR-"); p != std::string::npos; p = t.find("\">FG-IR-", p + 1)) {
+        ids.insert(t.substr(p + 2, t.find('<', p) - p - 2));
+    }
+    CHECK_EQ_INT(ids.size(), 140);
+    CHECK_EQ_INT(std::set<std::string>(g_urls.begin(), g_urls.end()).size(), g_urls.size());
+    CHECK_EQ_INT(count(t, "📊 <b>Загальний звіт"), 1);
+    CHECK_EQ_INT(count(t, "📋 <b>Вразливості Medium і Low"), 1);
+    const size_t cut = t.find("📋 <b>");
+    CHECK(cut != std::string::npos && t.rfind("🔴 <a") < cut && t.rfind("🟠 <a") < cut && t.find("🟡 <a") > cut && t.find("🟢 <a") > cut);
+    CHECK(g_beats >= 12);
+    for (const Msg &m : g_tg) {
+        CHECK(m.temp && m.kb == 0 && m.chat == "77");
+    }
+    // Половини окремо — разом те саме, що й повний; кнопка — лише під Critical/High
+    const std::vector<Msg> full = g_tg;
+    g_tg.clear();
+    g_tg_done = 0;
+    report_request("77", kRepHigh);
+    CHECK(!g_tg.empty() && g_tg.back().kb == kTgKbReportLow);
+    report_request("77", kRepLow);
+    CHECK_EQ_STR(all_text(), t);
+    CHECK_EQ_INT(g_tg.size(), full.size());
+}
+
+static void test_report_no_minor()
+{
+    set_report();
+    memset(s_rep.ver, 0, sizeof(s_rep.ver));
+    util_copy(s_rep.ver[kFortiWeb], sizeof(s_rep.ver[0]), "8.0.5");
+    set_list("FortiWeb", "8.0.5", make_rows("13", 2, 3, 0, 0));
+    report_request("77", kRepFull);
+    std::string t = all_text();
+    CHECK_EQ_INT(g_tg.size(), 1);
+    CHECK(has(t, "\n✅ Medium та Low відсутні\n") && !has(t, "📋"));
+    // Дані неповні — друга половина є
+    g_tg.clear();
+    g_tg_done = 0;
+    util_copy(s_rep.ver[kFortiSiem], sizeof(s_rep.ver[0]), "7.5.1");
+    g_http_fail.insert(list_url("FortiSIEM", "7.5.1", 1));
+    report_request("77", kRepFull);
+    CHECK_EQ_INT(count(all_text(), "📋"), 1);
+}
+
+static void test_report_failed_version()
+{
+    set_report();
+    const std::string bad = list_url("FortiWeb", "8.0.5", 1), part = list_url("FortiOS", "7.4.8", 3);
+    g_http_fail = {bad, part};
+    report_request("77", kRepFull);
+    std::string t = all_text();
+    CHECK_EQ_INT(count(t, "<b>FortiWeb 8.0.5</b>\n❌ Не вдалося отримати дані"), 2);
+    CHECK_EQ_INT(count(t, "перелік може бути неповним"), 2);
+    CHECK_EQ_INT(std::count(g_urls.begin(), g_urls.end(), bad), 1);
+    CHECK_EQ_INT(std::count(g_urls.begin(), g_urls.end(), part), 1);
+    // Наступний звіт пробує знову
+    g_http_fail.clear();
+    g_tg.clear();
+    g_tg_done = 0;
+    report_request("77", kRepFull);
+    t = all_text();
+    CHECK(!has(t, "❌") && !has(t, "неповним"));
+    CHECK_EQ_INT(count(t, "\">FG-IR-"), 140);
+    CHECK_EQ_INT(std::count(g_urls.begin(), g_urls.end(), bad), 2);
+    CHECK_EQ_INT(std::count(g_urls.begin(), g_urls.end(), list_url("FortiManager", "7.6.1", 1)), 1);
+}
+
+static void test_report_cache_age()
+{
+    // Кеш, що застарів би між половинами, служить до кінця звіту; після 30 хв — нове завантаження
+    set_report();
+    report_request("77", kRepFull);
+    const size_t n = g_urls.size();
+    g_timer_us += 29LL * 60 * 1000000;
+    report_request("77", kRepFull);
+    CHECK_EQ_INT(g_urls.size(), n);
+    g_timer_us += 2LL * 60 * 1000000;
+    report_request("77", kRepFull);
+    CHECK_EQ_INT(g_urls.size(), 2 * n);
+}
+
+static void test_report_sched()
+{
+    set_report();
+    g_tg_later = true;
+    report_tick();
+    CHECK(has(all_text(), "щоденний") && has(all_text(), "📋"));
+    CHECK(!g_tg.empty() && g_tg[0].chat.empty());
+    // Доставлено все, крім останньої частини, — і перезапуск: звіт приходить знову
+    const Msg last = g_tg.back();
+    g_tg.pop_back();
+    tg_deliver();
+    CHECK(!g_nvs.count("rep_key"));
+    s_rd = {};
+    g_tg.clear();
+    g_tg_done = 0;
+    report_tick();
+    CHECK(!g_tg.empty());
+    tg_deliver();
+    CHECK(g_nvs.count("rep_key") == 1);
+}
+
 int main()
 {
     psirt_init();
@@ -1797,6 +1935,11 @@ int main()
         {"версія: довгий перелік — два повідомлення", test_version_long},
         {"версія: немає вразливостей, збій", test_version_none},
         {"версія: платформи FortiClient", test_version_forticlient},
+        {"звіт: повний і половини", test_report_full},
+        {"звіт: Medium/Low немає", test_report_no_minor},
+        {"звіт: версія не завантажилась", test_report_failed_version},
+        {"звіт: вік кешу", test_report_cache_age},
+        {"звіт: плановий, перезапуск до доставки", test_report_sched},
     };
     for (const auto &t : tests) {
         const int before = g_fail;

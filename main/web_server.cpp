@@ -761,7 +761,7 @@ static esp_err_t h_sync_tg(httpd_req_t *req)
     return json_ok(req);
 }
 
-// Звіт вразливостей: налаштування (GET/POST /api/report), надіслати зараз (POST /api/report/send, minor=1 — Medium і Low)
+// Звіт вразливостей: налаштування (GET/POST /api/report), надіслати зараз (POST /api/report/send, kind = full / high / low)
 static esp_err_t h_report_get(httpd_req_t *req)
 {
     if (!require_auth(req)) {
@@ -827,15 +827,25 @@ static esp_err_t h_report_send(httpd_req_t *req)
     if (!read_body(req, body, sizeof(body))) {
         return ESP_OK;
     }
-    char v[4];
-    form_get(body, "minor", v, sizeof(v));
+    char v[8] = "";
+    form_get(body, "kind", v, sizeof(v));
+    RepKind kind;
+    if (!strcmp(v, "full")) {
+        kind = kRepFull;
+    } else if (!strcmp(v, "high")) {
+        kind = kRepHigh;
+    } else if (!strcmp(v, "low")) {
+        kind = kRepLow;
+    } else {
+        return json_err(req, "400 Bad Request", "Невідомий вид звіту — оновіть сторінку");
+    }
     if (!telegram_configured()) {
         return json_err(req, "400 Bad Request", "Telegram не налаштовано");
     }
     if (!auth_has_reppw()) {
         return json_err(req, "400 Bad Request", "Спершу задайте пароль звіту (вкладка «Безпека») — без нього звіт не надсилається");
     }
-    const RepReq rr = report_request(nullptr, !strcmp(v, "1"));
+    const RepReq rr = report_request(nullptr, kind);
     if (rr == kRepReqSchedPending) {
         return json_err(req, "409 Conflict", "Плановий звіт ще надсилається — спробуйте пізніше");
     }

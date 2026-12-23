@@ -62,8 +62,13 @@ enum RepReq {
     kRepReqVerBusy,        // виконується запит вразливостей версії (psirt_ver_request)
     kRepReqNoPw,           // не задано пароль звіту (auth_has_reppw: без нього звіт не надсилається нікому)
 };
-// Сформувати звіт: minor=false — Critical і High, true — Medium і Low. chat == nullptr — власнику і в групу
-RepReq report_request(const char *chat, bool minor);
+enum RepKind : uint8_t {
+    kRepFull,   // Critical/High, потім Medium/Low (плановий звіт — завжди такий)
+    kRepHigh,   // Critical і High
+    kRepLow,    // Medium і Low
+};
+// Сформувати звіт. chat == nullptr — власнику і в групу
+RepReq report_request(const char *chat, RepKind kind);
 // Вразливості версії продукту («FortiOS 6.0.12») — у фоні, відповідь у chat. plat — біт платформи FortiClient (0 —
 // вибрані в налаштуваннях). false — виконується звіт або попередній такий запит
 bool psirt_ver_request(const char *chat, int prod, uint8_t plat, const char *ver);

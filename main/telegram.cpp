@@ -238,7 +238,7 @@ enum TgKeyboard : uint8_t {
     kKbNone = 0,
     kKbFirmware,    // під /Firmware: кнопки продуктів → актуальні релізи ("f:N")
     kKbCve,         // під /CVE: кнопки продуктів → останні вразливості ("c:N")
-    kKbReport,      // під /Report: звіт Critical/High і Medium/Low
+    kKbReport,      // під /Report: повний звіт, Critical/High і Medium/Low
     kKbReportLow,   // під звітом Critical/High: лише Medium/Low
     kKbSystem,      // під /System: адмін-кнопки (лише власник, діють kAdminSessionSec після PIN-коду)
     kKbResetFw,     // підтвердження «Обнулити Firmware»
@@ -267,6 +267,7 @@ static void ensure_bot_name()
     }
 }
 
+static const TgBtn kBtnReportFull = {"Report", "r:f"};
 static const TgBtn kBtnReportHigh = {"Report (Critical/High)", "r:h"};
 static const TgBtn kBtnReportLow = {"Report (Medium/Low)", "r:l"};
 
@@ -327,6 +328,7 @@ static void add_keyboard(cJSON *root, int kb)
         break;
     }
     case kKbReport:
+        kb_button(kb_row(rows), kBtnReportFull.text, kBtnReportFull.data);
         kb_button(kb_row(rows), kBtnReportHigh.text, kBtnReportHigh.data);
         kb_button(kb_row(rows), kBtnReportLow.text, kBtnReportLow.data);
         break;
@@ -855,15 +857,21 @@ struct TempMsg {
     int64_t msg_id;
     int64_t del_at;   // Unix-час
 };
-static TempMsg s_temp[cfg::kTempMsgMax];
+static TempMsg *s_temp;   // kTempMsgMax записів (PSRAM)
 static size_t s_temp_n = 0;
 static bool s_temp_loaded = false;
 
-static void temp_save() { storage_set_blob("tg_tmp", s_temp, s_temp_n * sizeof(TempMsg)); }
+static void temp_save()
+{
+    const esp_err_t err = storage_set_blob("tg_tmp", s_temp, s_temp_n * sizeof(TempMsg));
+    if (err != ESP_OK) {   // видаляться й так, але не після перезапуску
+        ESP_LOGW(TAG, "Перелік тимчасових повідомлень (%u) не збережено: %s", (unsigned)s_temp_n, esp_err_to_name(err));
+    }
+}
 
 static void temp_load()
 {
-    size_t len = sizeof(s_temp);
+    size_t len = cfg::kTempMsgMax * sizeof(TempMsg);
     if (storage_get_blob("tg_tmp", s_temp, &len) == ESP_OK && len % sizeof(TempMsg) == 0) {
         s_temp_n = len / sizeof(TempMsg);
     } else {
@@ -1056,7 +1064,8 @@ static void temp_tick()
     }
     const int64_t now = time_now();
     bool changed = false;
-    for (size_t i = 0; i < s_temp_n;) {
+    int calls = 0;
+    for (size_t i = 0; i < s_temp_n && calls < cfg::kTempDelPerPass;) {   // решта — наступної секунди
         TempMsg &t = s_temp[i];
         if (t.del_at < cfg::kTempMsgTtlSec * 2) {
             t.del_at += now;   // збережено без NTP — відлік від зараз
@@ -1068,6 +1077,7 @@ static void temp_tick()
         }
         char body[96];
         snprintf(body, sizeof(body), "{\"chat_id\":%s,\"message_id\":%lld}", t.chat, (long long)t.msg_id);
+        calls++;
         const int st = http_call("deleteMessage", body);
         // 400 — уже видалено або старше 48 год; інші помилки — повтор, але не довше доби
         if (st == 200 || del_permanent(st) || now - t.del_at > 24 * 3600) {
@@ -1392,6 +1402,7 @@ enum TgAct : uint8_t {
     kActFwFilter,    // кнопка «Firmware фільтр» під /System
     kActCveFilter,   // кнопка «CVE фільтр» під /System
     kActRepFilter,   // кнопка «Report фільтр» під /System
+    kActReportFull,  // сформувати повний звіт: Critical/High, потім Medium/Low
     kActReport,      // сформувати звіт Critical/High
     kActReportLow,   // сформувати звіт Medium/Low
     kActCheckFw,     // кнопка під /System: ручна перевірка релізів (власник)
@@ -1448,6 +1459,12 @@ static const TgCmd kCmds[] = {
     {"reportlowcve", nullptr, kActReportLow, kMenuHidden, nullptr, nullptr},
     {"reportall", nullptr, kActReportLow, kMenuHidden, nullptr, nullptr},
 };
+
+// Звіт: потрібен пароль звіту, відповіді — тимчасові
+static bool is_report_act(TgAct a)
+{
+    return a == kActRepStatus || a == kActReportFull || a == kActReport || a == kActReportLow;
+}
 
 // Команду виконує лише власник (у своєму чаті або в групі)
 static bool act_owner_only(TgAct a)
@@ -1853,16 +1870,18 @@ struct TgCtx {
 
 static constexpr const char *kPrevBusy = "⏳ Попередній запит ще виконується — зачекайте.";
 
-static void report_reply(const TgCtx &c, bool minor, char *buf, size_t size)
+static void report_reply(const TgCtx &c, RepKind kind, char *buf, size_t size)
 {
     if (!auth_has_reppw()) {
         snprintf(buf, size, "❌ Звіт недоступний, причина: не задано пароль звіту. Задайте його у веб-інтерфейсі "
                             "(вкладка «Безпека»).");
         return;
     }
-    switch (report_request(c.chat, minor)) {
+    switch (report_request(c.chat, kind)) {
     case kRepReqOk:
-        snprintf(buf, size, "⏳ Формую %s…", minor ? "перелік вразливостей Medium і Low" : "звіт вразливостей");
+        snprintf(buf, size, "⏳ Формую %s…", kind == kRepFull  ? "повний звіт вразливостей"
+                                                    : kind == kRepLow ? "перелік вразливостей Medium і Low"
+                                                                      : "звіт вразливостей");
         break;
     case kRepReqVerBusy:
         snprintf(buf, size, "%s", kPrevBusy);
@@ -1922,9 +1941,10 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
     case kActRepStatus:
         report_status_text(buf, size, false);
         return kKbReport;
+    case kActReportFull:
     case kActReport:
     case kActReportLow:
-        report_reply(c, act == kActReportLow, buf, size);
+        report_reply(c, act == kActReportFull ? kRepFull : act == kActReportLow ? kRepLow : kRepHigh, buf, size);
         return kKbNone;
     case kActLatest:
         if (arg >= 0 && arg < kProductCount) {
@@ -2037,7 +2057,7 @@ static int64_t respond(TgAct act, int arg, const TgCtx &c, const char *what)
     int kb = run_action(act, arg, c, buf, cfg::kTgMsgSize);
     if (buf[0]) {
         // Відповідь на /report і «⏳ Формую…» — теж тимчасові
-        int st = send_text(c.chat, buf, kb, act == kActRepStatus || act == kActReport || act == kActReportLow);
+        int st = send_text(c.chat, buf, kb, is_report_act(act));
         ESP_LOGI(TAG, "Відповідь на %s: %u байтів -> HTTP %d", what, (unsigned)strlen(buf), st);
         sent = st == 200 ? sent_message_id() : 0;
     }
@@ -2050,8 +2070,6 @@ static int64_t respond(TgAct act, int arg, const TgCtx &c, const char *what)
 // групі — запит в особистий чат автора команди, а в групу — кнопка-посилання на нього; у чаті власника — запит там само.
 // Після правильного пароля кнопки звіту діють kRepSessionSec для того, хто його ввів, у чаті, звідки команда
 // ---------------------------------------------------------------------------
-static bool is_report_act(TgAct a) { return a == kActRepStatus || a == kActReport || a == kActReportLow; }
-
 struct RepPend {
     int64_t expires_us;                  // 0 — запис вільний
     char chat[cfg::kChatIdMaxLen + 1];   // звідки команда — туди й кнопки звіту
@@ -2566,7 +2584,7 @@ static void handle_version(const char *chat, const char *text)
 
 // Мітка кнопки → дія:
 //   "f:N" / "c:N" — актуальні релізи / останні вразливості групи N (кнопки під /Firmware і /CVE);
-//   "r:h" / "r:l" — звіт Critical/High / Medium/Low (під /Report і під самим звітом);
+//   "r:f" / "r:h" / "r:l" — звіт повний / Critical/High / Medium/Low (під /Report і під самим звітом);
 //   "a:…" — адмін-кнопки під /System: f / c — перевірка релізів / CVE, w0 / w1 — вимкнути / увімкнути веб,
 //           rf / rc — обнулити Firmware / CVE (з підтвердженням xf / xc, скасування n);
 //           oc — перевірити оновлення, ou — оновитись (з підтвердженням xu);
@@ -2602,8 +2620,8 @@ static bool parse_callback(const char *data, TgAct *act, int *arg)
         return true;
     }
     case 'r':
-        if (!strcmp(v, "h") || !strcmp(v, "l")) {
-            *act = v[0] == 'l' ? kActReportLow : kActReport;
+        if (!strcmp(v, "f") || !strcmp(v, "h") || !strcmp(v, "l")) {
+            *act = v[0] == 'f' ? kActReportFull : v[0] == 'l' ? kActReportLow : kActReport;
             return true;
         }
         return false;
@@ -3502,7 +3520,8 @@ void telegram_init()
     s_tx = static_cast<char *>(ps_alloc(cfg::kTgTxBufSize));
     s_part = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
     s_plain = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
-    configASSERT(s_rx && s_tx && s_part && s_plain);
+    s_temp = static_cast<TempMsg *>(ps_alloc(cfg::kTempMsgMax * sizeof(TempMsg)));
+    configASSERT(s_rx && s_tx && s_part && s_plain && s_temp);
     s_rx[0] = '\0';
     configASSERT(s_poll_rx);
     s_poll_rx[0] = '\0';

@@ -117,9 +117,9 @@ void report_filter_text(char *buf, size_t size) { util_copy(buf, size, "RF"); }
 void report_status_text(char *buf, size_t size, bool) { util_copy(buf, size, "МЕНЮ ЗВІТУ"); }
 
 static std::vector<std::string> g_rep;   // замовлені звіти: "чат:вид"
-RepReq report_request(const char *chat, bool minor)
+RepReq report_request(const char *chat, RepKind kind)
 {
-    g_rep.push_back(std::string(chat) + (minor ? ":low" : ":high"));
+    g_rep.push_back(std::string(chat) + (kind == kRepFull ? ":full" : kind == kRepLow ? ":low" : ":high"));
     return kRepReqOk;
 }
 
@@ -473,14 +473,18 @@ static void test_group_report()
     CHECK(!visible(kAnna, pw) && !visible(kAnna, q_id));
     CHECK(!bot_msg(kGroup, kLink));
     const SrvMsg *m = bot_msg(kGroup, kMenu);
-    CHECK(m && std::count(m->data.begin(), m->data.end(), "r:h") == 1 && std::count(m->data.begin(), m->data.end(), "r:l") == 1);
+    CHECK(m && m->data == (std::vector<std::string>{"r:f", "r:h", "r:l"}));
     const SrvMsg *ok = bot_msg(kAnna, "✅ Пароль прийнято");
     CHECK(ok && m && ok->url == "https://t.me/c/5550001/" + std::to_string(m->id));
+    const int64_t menu = m ? m->id : 0;
     // Кнопки — тому, хто ввів пароль; решті — спливаюче вікно
-    press(kGroup, kBohdan, "r:h", m ? m->id : 0);
+    press(kGroup, kBohdan, "r:h", menu);
     CHECK_EQ_INT(g_rep.size(), 0);
-    press(kGroup, kAnna, "r:h", m ? m->id : 0);
-    CHECK(g_rep == std::vector<std::string>{std::string(kGroup) + ":high"});
+    press(kGroup, kAnna, "r:h", menu);
+    press(kGroup, kAnna, "r:f", menu);
+    CHECK(g_rep == (std::vector<std::string>{std::string(kGroup) + ":high", std::string(kGroup) + ":full"}));
+    CHECK_EQ_INT(sent(kGroup, "⏳ Формую звіт вразливостей…"), 1);
+    CHECK_EQ_INT(sent(kGroup, "⏳ Формую повний звіт вразливостей…"), 1);
     // Сесія діє: /report — одразу меню; через 10 хв — знову пароль
     say(kGroup, kAnna, "/report");
     CHECK_EQ_INT(sent(kGroup, kMenu), 2);
@@ -524,9 +528,10 @@ static void test_anonymous()
     dm(kBohdan, kPw);
     const SrvMsg *m = bot_msg(kGroup, kMenu);
     CHECK(m != nullptr);
-    press(kGroup, kAnna, "r:l", m ? m->id : 0);
+    const int64_t menu = m ? m->id : 0;
+    press(kGroup, kAnna, "r:l", menu);
     CHECK_EQ_INT(g_rep.size(), 0);
-    press(kGroup, kBohdan, "r:l", m ? m->id : 0);
+    press(kGroup, kBohdan, "r:l", menu);
     CHECK_EQ_INT(g_rep.size(), 1);
 }
 
@@ -825,6 +830,34 @@ static void test_version()
     CHECK_EQ_INT(sent(kOwner, "🔎 Вразливості версії — напишіть продукт і версію, наприклад FortiOS 7.4.8"), 1);
 }
 
+// Повний звіт при 33 версіях: 70 частин у два чати — через 35 хв не лишилося жодної, видалення — не більше 5 за прохід
+static void test_temp_many()
+{
+    reset();
+    for (int i = 0; i < 70; i++) {
+        TgSendOpts o;
+        const std::string t = "частина " + std::to_string(i);
+        o.html = t.c_str();
+        o.temp = true;
+        CHECK(telegram_send_ex(o));
+        tick(4);   // темп групи
+    }
+    CHECK_EQ_INT(sent(kGroup, "частина"), 70);
+    CHECK_EQ_INT(sent(kOwner, "частина"), 70);
+    CHECK_EQ_INT(S.chats[kGroup].size() + S.chats[kOwner].size(), 140);
+    CHECK_EQ_INT(g_nvs["tg_tmp"].size(), 140 * sizeof(TempMsg));
+    // Перезапуск: перелік — з NVS
+    s_temp_loaded = false;
+    s_temp_n = 0;
+    g_timer_us += 34LL * 60 * 1000000;
+    S.del_calls = 0;
+    tick();
+    CHECK_EQ_INT(S.del_calls, cfg::kTempDelPerPass);
+    tick(59);
+    CHECK_EQ_INT(S.chats[kGroup].size() + S.chats[kOwner].size(), 0);
+    CHECK_EQ_INT(s_temp_n, 0);
+}
+
 int main()
 {
     g_nvs["tg_token"] = std::string("T\0", 2);
@@ -850,6 +883,7 @@ int main()
         {"видалення пароля: Telegram відмовив", test_leak_refused},
         {"PIN-код збігається з паролем звіту", test_pin},
         {"«продукт версія» у чаті", test_version},
+        {"тимчасові повідомлення довгого звіту", test_temp_many},
         {"стеження: не більше 20 перевірок на хвилину", test_guard_limit},
     };
     for (const auto &t : tests) {
