@@ -193,6 +193,9 @@ constexpr uint32_t kTgGapChatMs = 1100;                // у той самий �
 constexpr uint32_t kTgGapGroupMs = 3100;               // у групу
 // deleteMessage / deleteMessages (видалення звітів, очищення чату): після тимчасового збою — пауза
 constexpr uint32_t kTgDelPauseMs = 60 * 1000;
+// Повідомлення з паролем чи PIN-кодом: перший повтор видалення — за стільки, далі вдвічі рідше — до kTgDelPauseMs
+constexpr uint32_t kTgDelFastMs = 5 * 1000;
+constexpr int kTgDelFastMax = 8;                       // скільки таких видалень повторюється одночасно
 // Видимих символів в одному повідомленні (після розбору HTML; емодзі поза BMP — 2): ліміт Telegram 4096, запас — на
 // розбіжності підрахунку. Довше — частинами
 constexpr size_t kTgVisibleMax = 3900;
@@ -245,7 +248,11 @@ constexpr size_t kRepPwMaxChars = 32;
 constexpr size_t kRepPwMaxBytes = 64;                  // UTF-8 (кирилиця — 2 байти на символ)
 constexpr int kRepPwMaxFails = 5;                      // невірних поспіль — блокування
 constexpr uint32_t kRepPwLockSec = 30 * 60;
-constexpr uint32_t kRepPwTtlSec = 120;                 // скільки бот чекає на пароль у відповідь
+constexpr uint32_t kRepPwTtlSec = 120;                 // скільки бот чекає на пароль від появи запиту (і діє посилання)
+constexpr int kRepPwPending = 4;                       // запитів пароля одночасно (різні люди)
+// Стеження за паролем звіту в повідомленнях групи й чату власника: перевірок (PBKDF2) на хвилину. Без межі пароль можна
+// було б підбирати повідомленнями в групу
+constexpr int kRepPwGuardPerMin = 20;
 constexpr uint32_t kRepSessionSec = 10 * 60;           // кнопки звіту діють стільки після пароля (для того, хто ввів)
 // Повідомлення зі звітом (плановий, на запит, відповідь на /report) бот видаляє через стільки — і в групі, і у власника
 constexpr int64_t kTempMsgTtlSec = 30 * 60;

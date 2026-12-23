@@ -31,6 +31,9 @@ esp_err_t auth_set_reppw(const char *pw);   // ESP_ERR_INVALID_ARG — не 4–
 esp_err_t auth_clear_reppw();
 AuthResult auth_check_reppw(const char *pw, uint32_t *lock_left_s, bool *just_locked, int *fails_left);
 bool auth_reppw_locked(uint32_t *lock_left_s);
+// Чи збігається текст із паролем звіту: без лічильника спроб і блокування (для стеження за паролем у чатах).
+// hashed — чи довелося рахувати PBKDF2 (ні — текст не може бути паролем: довжина, керівні символи)
+bool auth_is_reppw(const char *text, bool *hashed);
 
 bool auth_session_create(char out_hex[kSessionHexLen + 1]);
 bool auth_session_valid(const char *hex);

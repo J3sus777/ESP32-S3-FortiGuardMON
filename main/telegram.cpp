@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <strings.h>
 
 #include "cJSON.h"
@@ -13,6 +14,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
@@ -185,6 +187,8 @@ static bool ensure_client()
     return true;
 }
 
+static void json_str_field(const char *key, char *out, size_t size);
+
 // HTTP-статус або -1 при мережевій помилці. Відповідь — у s_rx
 static int http_call(const char *method_and_query, const char *json_body)
 {
@@ -254,6 +258,15 @@ struct TgBtn {
     const char *text;
     const char *data;   // callback_data — див. parse_callback()
 };
+// Ім'я бота (для посилань https://t.me/<ім'я>) — один запит getMe, якщо ще невідоме
+static void ensure_bot_name()
+{
+    if (!s_bot_name[0] && http_call("getMe", nullptr) == 200) {
+        json_str_field("username", s_bot_name, sizeof(s_bot_name));
+        ESP_LOGI(TAG, "Бот @%s", s_bot_name);
+    }
+}
+
 static const TgBtn kBtnReportHigh = {"Report (Critical/High)", "r:h"};
 static const TgBtn kBtnReportLow = {"Report (Medium/Low)", "r:l"};
 
@@ -859,15 +872,21 @@ static void temp_load()
     s_temp_loaded = true;
 }
 
-// Запам'ятати щойно надіслане повідомлення (message_id — з відповіді sendMessage у s_rx)
-static void temp_add_last(const char *chat)
+// Додати повідомлення в перелік (уже є — лише змінити час видалення)
+static void temp_add(const char *chat, int64_t id, int64_t del_at)
 {
-    const int64_t id = sent_message_id();
     if (id <= 0) {
         return;
     }
     if (!s_temp_loaded) {
         temp_load();
+    }
+    for (size_t i = 0; i < s_temp_n; i++) {
+        if (s_temp[i].msg_id == id && !strcmp(s_temp[i].chat, chat)) {
+            s_temp[i].del_at = del_at;
+            temp_save();
+            return;
+        }
     }
     if (s_temp_n >= cfg::kTempMsgMax) {   // переповнено — забути найстаріше
         memmove(&s_temp[0], &s_temp[1], (s_temp_n - 1) * sizeof(TempMsg));
@@ -876,9 +895,21 @@ static void temp_add_last(const char *chat)
     TempMsg &t = s_temp[s_temp_n++];
     util_copy(t.chat, sizeof(t.chat), chat);
     t.msg_id = id;
-    // Без NTP — від приблизного часу: видалиться, щойно час синхронізується й мине kTempMsgTtlSec
-    t.del_at = (time_is_synced() ? time_now() : 0) + cfg::kTempMsgTtlSec;
+    t.del_at = del_at;
     temp_save();
+}
+
+// Запам'ятати щойно надіслане повідомлення (message_id — з відповіді sendMessage у s_rx)
+static void temp_add_last(const char *chat)
+{
+    // Без NTP — від приблизного часу: видалиться, щойно час синхронізується й мине kTempMsgTtlSec
+    temp_add(chat, sent_message_id(), (time_is_synced() ? time_now() : 0) + cfg::kTempMsgTtlSec);
+}
+
+static void temp_erase(size_t i)
+{
+    memmove(&s_temp[i], &s_temp[i + 1], (s_temp_n - i - 1) * sizeof(TempMsg));
+    s_temp_n--;
 }
 
 // deleteMessage(s): 400 (уже видалено, старше 48 год, немає прав) і 403 — остаточно, повторювати не треба
@@ -901,6 +932,119 @@ static bool del_allowed()
     return now >= s_del_pause_until_ms && now >= s_rl_until_ms;
 }
 
+// ---------------------------------------------------------------------------
+// Надійне видалення (пароль звіту, PIN-код, запити): тимчасовий збій — повтор за kTgDelFastMs, а не за kTgDelPauseMs:
+// увесь цей час пароль видно. Повідомлення водночас є в s_temp (NVS), тож видалиться й після перезапуску
+// ---------------------------------------------------------------------------
+enum DelRes : uint8_t {
+    kDelOk,        // видалено (або вже немає)
+    kDelRefused,   // Telegram відмовив: немає прав, старше 48 год
+    kDelLater,     // мережа, 429, 5xx — видалення повторюється
+};
+struct FastDel {
+    char chat[cfg::kChatIdMaxLen + 1];
+    int64_t msg_id;     // 0 — вільно
+    int64_t next_ms;    // коли повторити (mono_ms)
+    uint32_t pause_ms;
+    bool leak;          // пароль звіту в групі: про результат повідомити (leak_result)
+};
+static FastDel s_fast[cfg::kTgDelFastMax];
+
+static void leak_result(DelRes r);
+
+static DelRes del_call(const char *chat, int64_t msg_id, int *retry_after)
+{
+    char body[96];
+    snprintf(body, sizeof(body), "{\"chat_id\":%s,\"message_id\":%lld}", chat, (long long)msg_id);
+    const int st = http_call("deleteMessage", body);
+    const TgErr e = st == 200 ? TgErr{} : tg_parse_error(st, s_rx);
+    *retry_after = 0;
+    if (st == 200 || (st == 400 && strstr(e.desc, "message to delete not found"))) {
+        ESP_LOGI(TAG, "Повідомлення %lld у чаті %s видалено", (long long)msg_id, chat);
+        return kDelOk;
+    }
+    if (del_permanent(st)) {
+        ESP_LOGW(TAG, "Повідомлення %lld у чаті %s не видалено: Telegram відмовив (HTTP %d %s)", (long long)msg_id, chat, st,
+                 e.desc);
+        return kDelRefused;
+    }
+    if (st == 429) {
+        set_rate_limit(e.retry_after);
+        *retry_after = e.retry_after;
+    }
+    ESP_LOGW(TAG, "Повідомлення %lld у чаті %s ще не видалено (HTTP %d) — спроба повториться", (long long)msg_id, chat, st);
+    return kDelLater;
+}
+
+static DelRes delete_message(const char *chat, int64_t msg_id, bool leak = false)
+{
+    int ra;
+    const DelRes r = del_call(chat, msg_id, &ra);
+    if (r != kDelLater) {
+        return r;
+    }
+    temp_add(chat, msg_id, time_now());
+    FastDel *slot = nullptr;
+    for (FastDel &f : s_fast) {
+        if (!f.msg_id || (f.msg_id == msg_id && !strcmp(f.chat, chat))) {
+            slot = &f;
+            break;
+        }
+    }
+    if (slot) {   // немає місця — видалить temp_tick(), лише не так швидко
+        util_copy(slot->chat, sizeof(slot->chat), chat);
+        slot->msg_id = msg_id;
+        slot->pause_ms = cfg::kTgDelFastMs;
+        slot->next_ms = ra ? s_rl_until_ms : mono_ms() + slot->pause_ms;
+        slot->leak = leak;
+    }
+    return r;
+}
+
+static bool fast_pending(const TempMsg &t)
+{
+    for (const FastDel &f : s_fast) {
+        if (f.msg_id == t.msg_id && !strcmp(f.chat, t.chat)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Повторити термінові видалення; не більше одного за виклик
+static void fast_tick()
+{
+    const int64_t now = mono_ms();
+    if (now < s_rl_until_ms) {
+        return;
+    }
+    for (FastDel &f : s_fast) {
+        if (!f.msg_id || now < f.next_ms) {
+            continue;
+        }
+        int ra;
+        const DelRes r = del_call(f.chat, f.msg_id, &ra);
+        if (r == kDelLater) {
+            f.pause_ms = f.pause_ms * 2 < cfg::kTgDelPauseMs ? f.pause_ms * 2 : cfg::kTgDelPauseMs;
+            f.next_ms = ra ? s_rl_until_ms : mono_ms() + f.pause_ms;
+            return;
+        }
+        for (size_t i = 0; i < s_temp_n; i++) {
+            if (s_temp[i].msg_id == f.msg_id && !strcmp(s_temp[i].chat, f.chat)) {
+                temp_erase(i);
+                temp_save();
+                break;
+            }
+        }
+        const bool leak = f.leak;
+        f = {};
+        if (leak) {
+            leak_result(r);
+        }
+        return;
+    }
+}
+
 // Видалити повідомлення, чий час настав (з задачі Telegram)
 static void temp_tick()
 {
@@ -918,7 +1062,7 @@ static void temp_tick()
             t.del_at += now;   // збережено без NTP — відлік від зараз
             changed = true;
         }
-        if (t.del_at > now) {
+        if (t.del_at > now || fast_pending(t)) {   // термінові — у fast_tick()
             i++;
             continue;
         }
@@ -928,8 +1072,7 @@ static void temp_tick()
         // 400 — уже видалено або старше 48 год; інші помилки — повтор, але не довше доби
         if (st == 200 || del_permanent(st) || now - t.del_at > 24 * 3600) {
             ESP_LOGI(TAG, "Тимчасове повідомлення %lld у чаті %s видалено: HTTP %d", (long long)t.msg_id, t.chat, st);
-            memmove(&s_temp[i], &s_temp[i + 1], (s_temp_n - i - 1) * sizeof(TempMsg));
-            s_temp_n--;
+            temp_erase(i);
             changed = true;
         } else {
             del_pause(st);   // мережа, 429, 5xx — спробуємо пізніше
@@ -1052,8 +1195,7 @@ static void clear_step()
         // Тимчасові повідомлення цього чату вже видалено — забути
         for (size_t i = 0; i < s_temp_n;) {
             if (!strcmp(s_temp[i].chat, s_clear.chat)) {
-                memmove(&s_temp[i], &s_temp[i + 1], (s_temp_n - i - 1) * sizeof(TempMsg));
-                s_temp_n--;
+                temp_erase(i);
             } else {
                 i++;
             }
@@ -1531,14 +1673,6 @@ static void ask_pin(const char *chat, int64_t reply_to)
     ESP_LOGI(TAG, "Запит PIN-коду (%s) -> HTTP %d", kPinWhat, st);
 }
 
-static void delete_message(const char *chat, int64_t msg_id)
-{
-    char body[96];
-    snprintf(body, sizeof(body), "{\"chat_id\":%s,\"message_id\":%lld}", chat, (long long)msg_id);
-    int st = http_call("deleteMessage", body);
-    ESP_LOGI(TAG, "Повідомлення %lld видалено: HTTP %d", (long long)msg_id, st);
-}
-
 // message_id з відповіді sendMessage (s_rx); 0 — не знайдено
 static int64_t sent_message_id()
 {
@@ -1885,37 +2019,44 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
     return kKbNone;
 }
 
-// Виконати дію і надіслати відповідь; what — для журналу ("/cve", "кнопка f:0")
-static void respond(TgAct act, int arg, const TgCtx &c, const char *what)
+// Виконати дію і надіслати відповідь; what — для журналу ("/cve", "кнопка f:0"). Повертає message_id відповіді
+// (0 — не надіслано)
+static int64_t respond(TgAct act, int arg, const TgCtx &c, const char *what)
 {
     char *buf = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
     if (!buf) {
-        return;
+        return 0;
     }
+    int64_t sent = 0;
     int kb = run_action(act, arg, c, buf, cfg::kTgMsgSize);
     if (buf[0]) {
         // Відповідь на /report і «⏳ Формую…» — теж тимчасові
         int st = send_text(c.chat, buf, kb, act == kActRepStatus || act == kActReport || act == kActReportLow);
         ESP_LOGI(TAG, "Відповідь на %s: %u байтів -> HTTP %d", what, (unsigned)strlen(buf), st);
+        sent = st == 200 ? sent_message_id() : 0;
     }
     free(buf);
+    return sent;
 }
 
 // ---------------------------------------------------------------------------
-// Звіт — з паролем звіту в будь-якому чаті (і в групі, і в чаті власника з ботом, однаково для всіх): /report (і старі
-// /reportall тощо) просить пароль у відповідь; після правильного кнопки звіту діють kRepSessionSec для того, хто його
-// ввів, у цьому чаті
+// Звіт — з паролем звіту в будь-якому чаті. Пароль вводиться лише в чаті з ботом: /report (і старі /reportall тощо) у
+// групі — запит в особистий чат автора команди, а в групу — кнопка-посилання на нього; у чаті власника — запит там само.
+// Після правильного пароля кнопки звіту діють kRepSessionSec для того, хто його ввів, у чаті, звідки команда
 // ---------------------------------------------------------------------------
 static bool is_report_act(TgAct a) { return a == kActRepStatus || a == kActReport || a == kActReportLow; }
 
 struct RepPend {
-    char chat[cfg::kChatIdMaxLen + 1];
-    char user[cfg::kChatIdMaxLen + 1];
-    int64_t expires_us;   // 0 — не чекаємо
-    TgAct act;            // що виконати після правильного пароля
-    int64_t prompt_id;    // повідомлення з проханням ввести пароль (видаляється)
+    int64_t expires_us;                  // 0 — запис вільний
+    char chat[cfg::kChatIdMaxLen + 1];   // звідки команда — туди й кнопки звіту
+    char user[cfg::kChatIdMaxLen + 1];   // хто вводить (id = його особистий чат з ботом); "" — невідомо (анонімно)
+    char code[9];                        // посилання ?start=r<код> (одноразове); "" — немає
+    bool asked;                          // запит пароля надіслано: текст з особистого чату — спроба
+    TgAct act;                           // що виконати після правильного пароля
+    int64_t prompt_id;                   // запит пароля в особистому чаті
+    int64_t group_msg;                   // повідомлення з кнопкою-посиланням у групі
 };
-static RepPend s_rpend;
+static RepPend s_rpend[cfg::kRepPwPending];
 
 struct RepSess {
     char chat[cfg::kChatIdMaxLen + 1];
@@ -1957,7 +2098,136 @@ static void send_temp(const char *chat, const char *text)
     send_text(chat, text, kKbNone, true);
 }
 
-// Команда звіту без сесії: попросити пароль. false — виконувати команду не треба
+// Запис, у якому бот чекає на пароль від цієї людини (зокрема прострочений: про це скажемо); nullptr — не чекає
+static RepPend *rpend_asked(const char *user)
+{
+    for (RepPend &p : s_rpend) {
+        if (p.expires_us && p.asked && user[0] && !strcmp(p.user, user)) {
+            return &p;
+        }
+    }
+    return nullptr;
+}
+
+// Звільнити запис: запит пароля і повідомлення з кнопкою-посиланням більше не потрібні
+static void rpend_free(RepPend &p)
+{
+    const RepPend old = p;
+    p = {};
+    if (old.group_msg > 0) {
+        delete_message(old.chat, old.group_msg);
+    }
+    if (old.prompt_id > 0) {
+        delete_message(old.user, old.prompt_id);
+    }
+}
+
+// Новий запис; попередній запит тієї самої людини замінюється. Вільного немає — замість найстарішого
+static RepPend &rpend_new(const char *user)
+{
+    RepPend *slot = &s_rpend[0];
+    for (RepPend &p : s_rpend) {
+        if (p.expires_us && user[0] && !strcmp(p.user, user)) {
+            slot = &p;
+            break;
+        }
+        if (p.expires_us < slot->expires_us) {
+            slot = &p;
+        }
+    }
+    if (slot->expires_us) {
+        rpend_free(*slot);
+    }
+    return *slot;
+}
+
+static void rpend_restart(RepPend &p)
+{
+    p.expires_us = esp_timer_get_time() + static_cast<int64_t>(cfg::kRepPwTtlSec) * 1000000;
+}
+
+// sendMessage з готовим JSON (root звільняється); тимчасове повідомлення. message_id або 0
+static int64_t send_json_temp(const char *chat, cJSON *root, const char *what)
+{
+    const bool ok = cJSON_PrintPreallocated(root, s_tx, cfg::kTgTxBufSize, false);
+    cJSON_Delete(root);
+    const int st = ok ? http_call("sendMessage", s_tx) : 400;
+    s_last_sent_ms[chat_slot(chat)] = mono_ms();
+    ESP_LOGI(TAG, "%s у чаті %s -> HTTP %d", what, chat, st);
+    if (st != 200) {
+        if (st == 429) {
+            set_rate_limit(tg_parse_error(st, s_rx).retry_after);
+        }
+        return 0;
+    }
+    const int64_t id = sent_message_id();
+    note_msg_id(chat, id);
+    temp_add_last(chat);
+    return id;
+}
+
+static void add_reply_to(cJSON *root, int64_t msg_id)
+{
+    cJSON *rp = msg_id > 0 ? cJSON_AddObjectToObject(root, "reply_parameters") : nullptr;
+    if (rp) {
+        cJSON_AddNumberToObject(rp, "message_id", static_cast<double>(msg_id));
+        cJSON_AddTrueToObject(rp, "allow_sending_without_reply");
+    }
+}
+
+// Повідомлення з однією кнопкою-посиланням (url = "" — без кнопки). message_id або 0
+static int64_t send_link(const char *chat, const char *text, const char *btn, const char *url, int64_t reply_to)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        return 0;
+    }
+    cJSON_AddStringToObject(root, "chat_id", chat);
+    cJSON_AddStringToObject(root, "text", text);
+    if (url[0]) {
+        cJSON *rm = cJSON_AddObjectToObject(root, "reply_markup");
+        cJSON *rows = rm ? cJSON_AddArrayToObject(rm, "inline_keyboard") : nullptr;
+        cJSON *b = cJSON_CreateObject();
+        if (rows && b) {
+            cJSON_AddStringToObject(b, "text", btn);
+            cJSON_AddStringToObject(b, "url", url);
+            cJSON_AddItemToArray(kb_row(rows), b);
+        } else {
+            cJSON_Delete(b);
+        }
+    }
+    add_reply_to(root, reply_to);
+    return send_json_temp(chat, root, "Повідомлення з кнопкою-посиланням");
+}
+
+// Запит пароля в особистий чат p.user; note — рядок перед ним («❌ Невірний пароль…»). false — не надіслано
+static bool send_reppw_prompt(RepPend &p, const char *note, int64_t reply_to)
+{
+    char text[400];
+    snprintf(text, sizeof(text), "%s🔐 Звіт вразливостей\n\nВведіть пароль звіту у відповідь на це повідомлення (протягом %u хв).",
+             note, (unsigned)(cfg::kRepPwTtlSec / 60));
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        return false;
+    }
+    cJSON_AddStringToObject(root, "chat_id", p.user);
+    cJSON_AddStringToObject(root, "text", text);
+    cJSON *m = cJSON_AddObjectToObject(root, "reply_markup");
+    if (m) {
+        cJSON_AddTrueToObject(m, "force_reply");
+        cJSON_AddStringToObject(m, "input_field_placeholder", "Пароль звіту");
+    }
+    add_reply_to(root, reply_to);
+    p.prompt_id = send_json_temp(p.user, root, "Запит пароля звіту");
+    if (!p.prompt_id) {
+        return false;
+    }
+    p.asked = true;
+    rpend_restart(p);
+    return true;
+}
+
+// Команда звіту без сесії: попросити пароль — в особистому чаті автора команди
 static void ask_reppw(const TgCtx &c, TgAct act)
 {
     if (auth_reppw_locked(nullptr)) {
@@ -1967,66 +2237,60 @@ static void ask_reppw(const TgCtx &c, TgAct act)
         send_temp(c.chat, "🔒 Необхідно задати пароль звіту у веб-інтерфейсі (вкладка «Безпека»).");
         return;
     }
-    util_copy(s_rpend.chat, sizeof(s_rpend.chat), c.chat);
-    util_copy(s_rpend.user, sizeof(s_rpend.user), c.from);
-    s_rpend.expires_us = esp_timer_get_time() + static_cast<int64_t>(cfg::kRepPwTtlSec) * 1000000;
-    s_rpend.act = act;
-    s_rpend.prompt_id = 0;
-    char text[256];
-    snprintf(text, sizeof(text), "🔐 Звіт вразливостей\n\nВведіть пароль звіту у відповідь на це повідомлення (протягом %u хв).",
-             (unsigned)(cfg::kRepPwTtlSec / 60));
-    cJSON *root = cJSON_CreateObject();
-    if (!root) {
+    RepPend &p = rpend_new(c.from);
+    util_copy(p.chat, sizeof(p.chat), c.chat);
+    util_copy(p.user, sizeof(p.user), c.from);
+    p.act = act;
+    rpend_restart(p);
+    if (c.from[0] && !strcmp(c.chat, c.from)) {   // чат власника з ботом
+        if (!send_reppw_prompt(p, "", c.msg_id)) {
+            p = {};
+        }
         return;
     }
-    cJSON_AddStringToObject(root, "chat_id", c.chat);
-    cJSON_AddStringToObject(root, "text", text);
-    cJSON *m = cJSON_AddObjectToObject(root, "reply_markup");
-    if (m) {
-        cJSON_AddTrueToObject(m, "force_reply");
-        cJSON_AddStringToObject(m, "input_field_placeholder", "Пароль звіту");
-        cJSON_AddTrueToObject(m, "selective");   // лише автору команди
+    const bool dm = c.from[0] && send_reppw_prompt(p, "", 0);
+    ensure_bot_name();
+    char url[128] = "";
+    if (s_bot_name[0] && dm) {
+        snprintf(url, sizeof(url), "https://t.me/%s", s_bot_name);
+    } else if (s_bot_name[0]) {
+        // Людина ще не відкривала бота (або команда анонімна): бот напише їй після Start за цим посиланням
+        snprintf(p.code, sizeof(p.code), "%08x", (unsigned)esp_random());
+        snprintf(url, sizeof(url), "https://t.me/%s?start=r%s", s_bot_name, p.code);
     }
-    if (c.msg_id > 0) {
-        cJSON *rp = cJSON_AddObjectToObject(root, "reply_parameters");
-        if (rp) {
-            cJSON_AddNumberToObject(rp, "message_id", static_cast<double>(c.msg_id));
-            cJSON_AddTrueToObject(rp, "allow_sending_without_reply");
-        }
-    }
-    bool ok = cJSON_PrintPreallocated(root, s_tx, cfg::kTgTxBufSize, false);
-    cJSON_Delete(root);
-    int st = ok ? http_call("sendMessage", s_tx) : 400;
-    s_last_sent_ms[chat_slot(c.chat)] = mono_ms();
-    if (st == 200) {
-        s_rpend.prompt_id = sent_message_id();
-        temp_add_last(c.chat);
-    }
-    ESP_LOGI(TAG, "Запит пароля звіту в чаті %s -> HTTP %d", c.chat, st);
+    p.group_msg = send_link(c.chat, "🔐 Звіт захищено паролем. Введіть його в чаті з ботом — кнопки звіту з'являться тут.",
+                            "🔐 Ввести пароль", url, c.msg_id);
 }
 
-// Відповідь із паролем звіту
-static void handle_reppw(const char *chat, const char *from, const char *pw, int64_t msg_id, bool sender_owner)
+// Пароль від того, на кого чекає запис p (в особистому чаті p.user, у власника — в чаті з ботом)
+static void handle_reppw(RepPend &p, const char *pw, int64_t msg_id)
 {
-    delete_message(chat, msg_id);   // у групі — якщо бот адмін з правом видаляти
-    const RepPend p = s_rpend;
+    char user[sizeof(p.user)];
+    util_copy(user, sizeof(user), p.user);
+    delete_message(user, msg_id);
     if (esp_timer_get_time() > p.expires_us) {
-        s_rpend.expires_us = 0;
-        send_temp(chat, "⌛ Час на введення пароля звіту вийшов. Повторіть /report.");
+        rpend_free(p);
+        send_temp(user, "⌛ Час на введення пароля звіту вийшов. Повторіть /report.");
         return;
     }
+    const bool owner = !strcmp(user, s_tg.chat_id);
     uint32_t lock_s = 0;
     bool just_locked = false;
     int left = 0;
     const AuthResult r = auth_check_reppw(pw, &lock_s, &just_locked, &left);
     if (r == AuthResult::Wrong) {
-        char buf[160];
-        snprintf(buf, sizeof(buf), "❌ Невірний пароль звіту. Залишилось спроб: %d.", left);
-        send_temp(chat, buf);
-        return;   // чекаємо далі (до kRepPwTtlSec)
+        char note[160];
+        snprintf(note, sizeof(note), "❌ Невірний пароль звіту. Залишилось спроб: %d.\n\n", left);
+        const int64_t old = p.prompt_id;
+        if (!send_reppw_prompt(p, note, 0)) {
+            p.prompt_id = old;   // новий запит не надіслано — чекаємо за старим
+        } else if (old > 0) {
+            delete_message(user, old);
+        }
+        return;
     }
-    s_rpend.expires_us = 0;
     if (r == AuthResult::Locked) {
+        rpend_free(p);
         if (just_locked) {
             char buf[400];
             snprintf(buf, sizeof(buf),
@@ -2036,15 +2300,175 @@ static void handle_reppw(const char *chat, const char *from, const char *pw, int
                      cfg::kRepPwMaxFails, (unsigned)(cfg::kRepPwLockSec / 60));
             telegram_send(buf, kTgAll);
         }
+        if (!owner) {
+            send_temp(user, "🔒 Звіт тимчасово заблоковано через невірні паролі.");
+        }
         return;
     }
-    if (p.prompt_id > 0) {
-        delete_message(chat, p.prompt_id);
+    char chat[sizeof(p.chat)];
+    util_copy(chat, sizeof(chat), p.chat);
+    const TgAct act = p.act;
+    rpend_free(p);
+    rep_session_start(chat, user);
+    ESP_LOGI(TAG, "Пароль звіту вірний (чат %s, користувач %s)", chat, user);
+    const TgCtx c = {chat, 0, owner, user};
+    const int64_t menu = respond(act, -1, c, "пароль звіту");
+    if (!strcmp(chat, user)) {
+        return;
     }
-    rep_session_start(chat, from);
-    ESP_LOGI(TAG, "Пароль звіту вірний (чат %s, користувач %s)", chat, from);
-    const TgCtx c = {chat, msg_id, sender_owner, from};
-    respond(p.act, -1, c, "пароль звіту");
+    if (!menu) {
+        send_temp(user, "⚠️ Пароль прийнято, але надіслати кнопки в групу не вдалося. Повторіть там /report — пароль "
+                        "поки що не потрібен.");
+        return;
+    }
+    char url[96] = "";
+    if (!strncmp(chat, "-100", 4)) {
+        snprintf(url, sizeof(url), "https://t.me/c/%s/%lld", chat + 4, (long long)menu);
+    }
+    send_link(user, "✅ Пароль прийнято — кнопки звіту в групі.", "↩️ До звіту", url, 0);
+}
+
+// Пароль звіту в тексті: увесь текст без пробілів по краях або останнє з 2–3 слів («пароль: Qwerty123»). Не більше
+// kRepPwGuardPerMin перевірок на хвилину. Знайдено — пароль у pw
+static bool reppw_try(const char *t, size_t len, char *pw, size_t size)
+{
+    static int64_t s_from_ms = 0;
+    static int s_n = 0;
+    const int64_t now = mono_ms();
+    if (!s_n || now - s_from_ms >= 60 * 1000) {
+        s_from_ms = now;
+        s_n = 0;
+    }
+    if (!len || len >= size || s_n >= cfg::kRepPwGuardPerMin) {
+        return false;
+    }
+    memcpy(pw, t, len);
+    pw[len] = '\0';
+    bool hashed = false;
+    const bool ok = auth_is_reppw(pw, &hashed);
+    if (hashed && ++s_n == cfg::kRepPwGuardPerMin) {
+        ESP_LOGW(TAG, "Стеження за паролем звіту: %d перевірок за хвилину — решту повідомлень цієї хвилини пропущено", s_n);
+    }
+    if (!ok) {
+        memset(pw, 0, size);
+    }
+    return ok;
+}
+
+static bool reppw_in_text(const char *text, char *pw, size_t size)
+{
+    static const char *const kWs = " \t\r\n";
+    text += strspn(text, kWs);
+    size_t len = strlen(text);
+    while (len && strchr(kWs, text[len - 1])) {
+        len--;
+    }
+    if (reppw_try(text, len, pw, size)) {
+        return true;
+    }
+    int words = 0;
+    size_t last = 0, last_len = 0;
+    for (size_t i = 0; i < len && words <= 3;) {
+        last = i;
+        last_len = strcspn(text + i, kWs);
+        last_len = i + last_len > len ? len - i : last_len;
+        words++;
+        i += last_len;
+        i += strspn(text + i, kWs);
+    }
+    if (words < 2 || words > 3) {
+        return false;
+    }
+    vTaskDelay(1);
+    return reppw_try(text + last, last_len, pw, size);
+}
+
+// Результат видалення пароля з групи. Поки він видимий, у групу нічого не писати: це лише привернуло б до нього увагу
+static void leak_result(DelRes r)
+{
+    if (r == kDelRefused) {
+        enqueue(nullptr, kTgOwner,
+                "⚠️ <b>Пароль звіту лишився в груповому чаті</b> — Telegram не дав боту його видалити. Видаліть "
+                "повідомлення вручну і змініть пароль.");
+        return;
+    }
+    if (r == kDelOk && s_tg.group_id[0]) {
+        send_temp(s_tg.group_id, "⚠️ Повідомлення з паролем звіту видалено. Пароль вводьте лише в чаті з ботом: надішліть "
+                                 "/report і натисніть кнопку.");
+    }
+}
+
+// Пароль звіту написали не там, де бот його чекає: видалити, кнопок звіту не давати
+static void handle_leak(const char *chat, bool group, int64_t msg_id)
+{
+    ESP_LOGW(TAG, "Пароль звіту в повідомленні %lld чату %s", (long long)msg_id, chat);
+    const DelRes r = delete_message(chat, msg_id, group);
+    if (!group) {
+        if (r == kDelOk) {
+            send_temp(chat, "🧹 Повідомлення з паролем звіту видалено.");
+        }
+        return;
+    }
+    if (r != kDelRefused) {
+        char text[512];
+        snprintf(text, sizeof(text),
+                 "⚠️ <b>Пароль звіту потрапив у груповий чат</b> — %s, але учасники могли його побачити. Змініть пароль: "
+                 "веб-інтерфейс → «Безпека».",
+                 r == kDelOk ? "повідомлення видалено" : "повідомлення буде видалено, щойно Telegram відповість");
+        enqueue(nullptr, kTgOwner, text);
+    }
+    leak_result(r);
+}
+
+// Повідомлення в особистому чаті з ботом (user — його id). true — оброблено: посилання з кодом або пароль звіту.
+// Для чату власника решта — у process_updates()
+static bool handle_reppw_private(const char *user, const char *text, int64_t msg_id, bool owner)
+{
+    static const char kStart[] = "/start r";
+    if (!strncmp(text, kStart, sizeof(kStart) - 1)) {
+        const char *code = text + sizeof(kStart) - 1;
+        for (RepPend &p : s_rpend) {
+            if (!p.expires_us || !p.code[0] || strcmp(p.code, code) != 0) {
+                continue;
+            }
+            if (esp_timer_get_time() > p.expires_us) {
+                rpend_free(p);
+                send_temp(user, "⌛ Час на введення пароля звіту вийшов. Повторіть /report.");
+                return true;
+            }
+            if (auth_reppw_locked(nullptr)) {
+                rpend_free(p);
+                send_temp(user, "🔒 Звіт тимчасово заблоковано через невірні паролі.");
+                return true;
+            }
+            for (RepPend &o : s_rpend) {   // попередній запит цієї людини замінюється
+                if (&o != &p && o.expires_us && !strcmp(o.user, user)) {
+                    rpend_free(o);
+                }
+            }
+            util_copy(p.user, sizeof(p.user), user);
+            if (send_reppw_prompt(p, "", 0)) {
+                p.code[0] = '\0';   // посилання одноразове
+            }
+            return true;
+        }
+    }
+    if (owner) {
+        return false;
+    }
+    RepPend *p = rpend_asked(user);
+    if (!p) {
+        return false;
+    }
+    if (text[0] == '/') {   // команда — не спроба, хіба що це і є пароль
+        char pw[cfg::kRepPwMaxBytes + 1];
+        if (!reppw_try(text, strlen(text), pw, sizeof(pw))) {
+            return false;
+        }
+        memset(pw, 0, sizeof(pw));
+    }
+    handle_reppw(*p, text, msg_id);
+    return true;
 }
 
 static void handle_command(const char *chat, const char *text, int64_t msg_id, bool sender_owner, const char *from)
@@ -2394,39 +2818,59 @@ static void process_updates(const char *rx, bool trunc)
         }
         char chat_s[cfg::kChatIdMaxLen + 1];
         snprintf(chat_s, sizeof(chat_s), "%lld", (long long)cid->valuedouble);
-        bool allowed = !strcmp(chat_s, s_tg.chat_id) || (s_tg.group_id[0] && !strcmp(chat_s, s_tg.group_id));
-        if (!allowed) {
-            if (txt->valuestring[0] == '/') {
-                ESP_LOGW(TAG, "Команду з чужого чату %s проігноровано", chat_s);
-            }
-            continue;
-        }
+        const bool owner_chat = !strcmp(chat_s, s_tg.chat_id);
+        const bool group_chat = s_tg.group_id[0] && !strcmp(chat_s, s_tg.group_id);
         // Власник — за id відправника (from.id = Chat ID власника), а не за чатом: так він керує і з групи
         cJSON *fid = cJSON_GetObjectItem(cJSON_GetObjectItem(msg, "from"), "id");
         char from_s[cfg::kChatIdMaxLen + 1] = "";
-        if (cJSON_IsNumber(fid)) {
+        // Від імені групи чи каналу (sender_chat) — from.id спільний для всіх анонімних: людина невідома
+        if (cJSON_IsNumber(fid) && !cJSON_GetObjectItem(msg, "sender_chat")) {
             snprintf(from_s, sizeof(from_s), "%lld", (long long)fid->valuedouble);
         }
         const bool sender_owner = s_tg.chat_id[0] && !strcmp(from_s, s_tg.chat_id);
         cJSON *mid = cJSON_GetObjectItem(msg, "message_id");
         const int64_t msg_id = cJSON_IsNumber(mid) ? static_cast<int64_t>(mid->valuedouble) : 0;
-        note_msg_id(chat_s, msg_id);
-        if (txt->valuestring[0] != '/') {
-            // Відповідь з PIN-кодом: лише власник, лише цифри, у тому чаті, де чекаємо
-            if (s_pend.kind != kPinNone && sender_owner && all_digits(txt->valuestring) && !strcmp(s_pend.chat, chat_s)) {
-                handle_pin(chat_s, txt->valuestring, msg_id);
-            } else if (s_rpend.expires_us && s_rpend.prompt_id > 0 && from_s[0] && !strcmp(s_rpend.chat, chat_s) &&
-                       !strcmp(s_rpend.user, from_s) &&
-                       cJSON_IsNumber(cJSON_GetObjectItem(cJSON_GetObjectItem(msg, "reply_to_message"), "message_id")) &&
-                       static_cast<int64_t>(cJSON_GetObjectItem(cJSON_GetObjectItem(msg, "reply_to_message"), "message_id")
-                                                ->valuedouble) == s_rpend.prompt_id) {
-                // Пароль звіту: від того, хто викликав /report, у тому ж чаті і саме відповіддю на запит бота
-                // (звичайні повідомлення учасника тим часом не чіпаємо)
-                handle_reppw(chat_s, from_s, txt->valuestring, msg_id, sender_owner);
+        const char *text = txt->valuestring;
+        // Особистий чат: пароль звіту і посилання ?start=r<код>. Решту в чужих чатах бот ігнорує
+        if (from_s[0] && !strcmp(chat_s, from_s) && handle_reppw_private(from_s, text, msg_id, owner_chat)) {
+            continue;
+        }
+        if (!owner_chat && !group_chat) {
+            if (text[0] == '/') {
+                ESP_LOGW(TAG, "Команду з чужого чату %s проігноровано", chat_s);
             }
             continue;
         }
-        handle_command(chat_s, txt->valuestring, msg_id, sender_owner, from_s);
+        note_msg_id(chat_s, msg_id);
+        if (owner_chat) {
+            // Відповідь на запит пароля звіту
+            RepPend *p = rpend_asked(from_s);
+            cJSON *rid = cJSON_GetObjectItem(cJSON_GetObjectItem(msg, "reply_to_message"), "message_id");
+            if (p && p->prompt_id > 0 && cJSON_IsNumber(rid) && static_cast<int64_t>(rid->valuedouble) == p->prompt_id &&
+                text[0] != '/') {
+                handle_reppw(*p, text, msg_id);
+                continue;
+            }
+        }
+        // Відповідь з PIN-кодом: лише власник, лише цифри, у тому чаті, де чекаємо. Раніше за пароль звіту — може збігатися
+        if (s_pend.kind != kPinNone && sender_owner && all_digits(text) && !strcmp(s_pend.chat, chat_s)) {
+            handle_pin(chat_s, text, msg_id);
+            continue;
+        }
+        char pw[cfg::kRepPwMaxBytes + 1];
+        if (reppw_in_text(text, pw, sizeof(pw))) {
+            RepPend *p = owner_chat ? rpend_asked(from_s) : nullptr;
+            if (p) {
+                handle_reppw(*p, pw, msg_id);   // власник ввів пароль не «відповіддю»
+            } else {
+                handle_leak(chat_s, group_chat, msg_id);
+            }
+            memset(pw, 0, sizeof(pw));
+            continue;
+        }
+        if (text[0] == '/') {
+            handle_command(chat_s, text, msg_id, sender_owner, from_s);
+        }
     }
     cJSON_Delete(root);
 }
@@ -2434,10 +2878,7 @@ static void process_updates(const char *rx, bool trunc)
 // Після запуску (і зміни налаштувань) — пропустити старі команди; далі оновлення забирає задача tgpoll
 static void sync_offset()
 {
-    if (!s_bot_name[0] && http_call("getMe", nullptr) == 200) {
-        json_str_field("username", s_bot_name, sizeof(s_bot_name));
-        ESP_LOGI(TAG, "Бот @%s", s_bot_name);
-    }
+    ensure_bot_name();
     if (!s_commands_set) {
         set_commands();
     }
@@ -2925,6 +3366,7 @@ static void telegram_task(void *)
             next_poll_ms = 0;
             s_commands_set = false;
             s_bot_name[0] = '\0';
+            memset(s_rpend, 0, sizeof(s_rpend));   // чати могли змінитися
             idle_logged = false;
             close_client();
         }
@@ -2994,6 +3436,7 @@ static void telegram_task(void *)
         if (s_panel_refresh.exchange(false)) {
             refresh_panel();
         }
+        fast_tick();
         temp_tick();
         clear_step();
         aclr_tick();
