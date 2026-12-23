@@ -375,33 +375,6 @@ bool auth_reppw_locked(uint32_t *lock_left_s)
     return true;
 }
 
-bool auth_is_reppw(const char *text, bool *hashed)
-{
-    *hashed = false;
-    PwRecord rec;
-    {
-        Guard g;
-        if (!s_has_rpw) {
-            return false;
-        }
-        rec = s_rpw;
-    }
-    if (!reppw_valid(text)) {
-        return false;
-    }
-    *hashed = true;
-    uint8_t hash[kHashLen];
-    const int64_t t0 = esp_timer_get_time();
-    const bool ok = pbkdf2(text, rec.salt, rec.iter, hash) && const_time_eq(hash, rec.hash, kHashLen);
-    memset(hash, 0, sizeof(hash));
-    static bool logged = false;
-    if (!logged) {   // один раз після запуску — скільки триває одна перевірка на цій платі
-        logged = true;
-        ESP_LOGI(TAG, "Одна перевірка пароля звіту: %lld мс", (long long)((esp_timer_get_time() - t0) / 1000));
-    }
-    return ok;
-}
-
 AuthResult auth_check_reppw(const char *pw, uint32_t *lock_left_s, bool *just_locked, int *fails_left)
 {
     *just_locked = false;
