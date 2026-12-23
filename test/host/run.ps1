@@ -1,4 +1,5 @@
-﻿# Host-тести — на ПК, без ESP-IDF: чисті функції (util.cpp), вразливості (psirt.cpp) і релізи (fortios.cpp).
+﻿# Host-тести — на ПК, без ESP-IDF: чисті функції (util.cpp), вразливості (psirt.cpp), релізи (fortios.cpp)
+# і бот (telegram.cpp).
 # Windows: powershell -File test\host\run.ps1
 # Потрібні g++ і gcc: у PATH (MSYS2 / MinGW) або в WSL (тоді скрипт запускає run.sh у WSL).
 $ErrorActionPreference = 'Stop'
@@ -13,6 +14,7 @@ if ($gpp) {
     $util = Join-Path $out 'test_util.exe'
     $psirt = Join-Path $out 'test_psirt.exe'
     $fos = Join-Path $out 'test_fortios.exe'
+    $tg = Join-Path $out 'test_telegram.exe'
     $obj = Join-Path $out 'cJSON.o'
     & g++ @flags "$root\main\util.cpp" "$dir\test_util.cpp" -o $util
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -22,6 +24,8 @@ if ($gpp) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & g++ @flags "$root\main\util.cpp" "$root\main\products.cpp" "$dir\test_fortios.cpp" -o $fos
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & g++ @flags "$root\main\util.cpp" "$root\main\products.cpp" "$dir\test_telegram.cpp" $obj -o $tg
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     # Усі тести — завжди, навіть якщо якийсь не пройшов
     $rc = 0
     & $util
@@ -29,6 +33,8 @@ if ($gpp) {
     & $psirt
     if ($LASTEXITCODE -ne 0) { $rc = 1 }
     & $fos
+    if ($LASTEXITCODE -ne 0) { $rc = 1 }
+    & $tg
     if ($LASTEXITCODE -ne 0) { $rc = 1 }
     exit $rc
 }

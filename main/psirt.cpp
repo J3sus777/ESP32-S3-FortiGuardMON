@@ -1548,7 +1548,7 @@ static void build_text(const PsItem &it, const Advisory &a, bool test, char *buf
 // випадають. Список доповнює «останні» (без сповіщень): номер, назва, CVE, дата публікації, рівень.
 // ---------------------------------------------------------------------------
 struct ListScan {
-    char buf[12288];
+    char buf[cfg::kPsirtListBufSize];
     size_t len;
     Recent *out;     // куди складати рядки (own — для «останніх», або зовнішній масив звіту)
     int max;
@@ -2922,18 +2922,19 @@ void psirt_init()
 
 // ===========================================================================
 // Загальний звіт вразливостей за версіями обладнання. Дані — список fortiguard.fortinet.com/psirt?product=X&version=V
-// (FortiGuard сам відбирає оголошення, що зачіпають версію): номер, назва, CVE, рівень. Плановий звіт — Critical і
-// High (+ рекомендована версія — найновіша в гілці), Medium і Low — за запитом (/reportlowcve, кнопка у веб-інтерфейсі).
+// (FortiGuard сам відбирає оголошення, що зачіпають версію): номер, назва, CVE, рівень. Плановий звіт — повний: спершу
+// Critical і High (+ рекомендована версія — найновіша в гілці), потім Medium і Low; за запитом — і кожна половина окремо.
 // ===========================================================================
 static_assert(sizeof(ReportSettings::ver[0]) == cfg::kRepVerLen, "kRepVerLen");
 
 static ReportSettings s_rep;                 // під Guard
 static uint32_t s_rep_last_key = 0;          // період останнього планового звіту (NVS "rep_key")
 static int64_t s_rep_last_ts = 0;            // коли надіслано останній звіт (NVS "rep_ts")
-static std::atomic<bool> s_rep_busy{false};
+static std::atomic<bool> s_rep_busy{false};   // звіт або запит версії: кеш s_rcache — без м'ютекса, FortiGuard — по черзі
+static std::atomic<bool> s_ver_busy{false};   // зайнято саме запитом версії
 static int64_t s_rep_retry_ms = 0;
 static char s_rep_chat[24];
-static bool s_rep_minor = false;
+static RepKind s_rep_kind = kRepFull;
 static bool s_rep_sched = false;
 // Доставка звіту (під Guard): частини — окремі повідомлення черги з refs = {номер звіту}. rep_ts / rep_key
 // зберігаються лише тоді, коли Telegram підтвердив усі частини (rep_tg_done)
@@ -3041,10 +3042,15 @@ static int rep_collect(int p, uint8_t plat, const char *ver, ListScan *s, Recent
                 *partial = true;
                 break;
             }
-            any_ok = true;
             if (s->len && s->n < s->max) {
                 list_row(s, s->buf);   // останній рядок сторінки
             }
+            if (page == 1 && !s->n && !s->none) {   // не список: «вразливостей немає» було б неправдою
+                list_health(kProducts[p].fgd[k], st, err, s);
+                *partial = true;
+                break;
+            }
+            any_ok = true;
             if (page == 1) {   // далі порожня сторінка — просто кінець списку
                 list_health(kProducts[p].fgd[k], st, err, s);
             }
@@ -3072,62 +3078,75 @@ static int rep_collect(int p, uint8_t plat, const char *ver, ListScan *s, Recent
     return any_ok ? n : -1;
 }
 
-// Кеш зібраних оголошень (лише задача звіту — одночасно один звіт, без м'ютекса)
+// Кеш зібраних оголошень (лише задача звіту або запиту версії — одночасно одна, без м'ютекса). Неповні й невдалі дані
+// (partial, n < 0) дійсні лише в межах того самого звіту (run): друга половина повного звіту не завантажує їх знову
 struct RepCache {
     int p;
     uint8_t plat;
     char ver[16];
     int n;
+    bool partial;
+    uint32_t run;
     int64_t at_ms;
-    Recent *items;   // PSRAM, n записів
+    Recent *items;   // PSRAM, n записів; nullptr — вільно
 };
 static RepCache s_rcache[kProductCount * cfg::kRepMaxVersions];
+static uint32_t s_rep_run = 0;   // номер звіту чи запиту, що виконується
+
+static bool rep_cache_key(const RepCache &c, int p, uint8_t plat, const char *ver)
+{
+    return c.items && c.p == p && c.plat == plat && !strcmp(c.ver, ver);
+}
 
 static int rep_collect_cached(int p, uint8_t plat, const char *ver, ListScan *s, Recent *all, int max, bool *partial)
 {
     const int64_t now = esp_timer_get_time() / 1000;
     for (RepCache &c : s_rcache) {
-        if (c.items && c.p == p && c.plat == plat && !strcmp(c.ver, ver) && now - c.at_ms < cfg::kRepCacheMs) {
+        const bool fresh = c.n >= 0 && !c.partial && now - c.at_ms < cfg::kRepCacheMs;
+        if (rep_cache_key(c, p, plat, ver) && (fresh || c.run == s_rep_run)) {
             const int n = c.n < max ? c.n : max;
-            memcpy(all, c.items, n * sizeof(Recent));
-            *partial = false;
+            if (n > 0) {
+                memcpy(all, c.items, n * sizeof(Recent));
+            }
+            c.run = s_rep_run;   // не застаріє до кінця цього звіту
+            *partial = c.partial;
             ESP_LOGI(TAG, "Звіт: %s %s — з кешу (%d)", kProducts[p].name, ver, n);
             return n;
         }
     }
     const int n = rep_collect(p, plat, ver, s, all, max, partial);
-    if (n < 0 || *partial) {
-        return n;   // неповні дані не кешуємо
-    }
-    // Слот: той самий ключ, вільний або найстаріший
-    RepCache *slot = &s_rcache[0];
+    // Слот: той самий ключ, вільний або найстаріший не з цього звіту
+    RepCache *slot = nullptr;
     for (RepCache &c : s_rcache) {
-        if ((c.items && c.p == p && c.plat == plat && !strcmp(c.ver, ver)) || !c.items) {
+        if (rep_cache_key(c, p, plat, ver)) {
             slot = &c;
             break;
         }
-        if (c.at_ms < slot->at_ms) {
+        const bool used = c.items != nullptr;
+        if (used && c.run == s_rep_run) {
+            continue;
+        }
+        if (!slot || (slot->items && (!used || c.at_ms < slot->at_ms))) {
             slot = &c;
         }
     }
+    if (!slot) {
+        return n;
+    }
     free(slot->items);
-    slot->items = nullptr;
+    slot->items = static_cast<Recent *>(ps_alloc((n > 0 ? n : 1) * sizeof(Recent)));   // «немає оголошень» і збій — теж запис
+    if (!slot->items) {
+        return n;
+    }
     if (n > 0) {
-        slot->items = static_cast<Recent *>(ps_alloc(n * sizeof(Recent)));
-        if (!slot->items) {
-            return n;
-        }
         memcpy(slot->items, all, n * sizeof(Recent));
-    } else {
-        slot->items = static_cast<Recent *>(ps_alloc(sizeof(Recent)));   // «немає оголошень» теж кешуємо
-        if (!slot->items) {
-            return n;
-        }
     }
     slot->p = p;
     slot->plat = plat;
     util_copy(slot->ver, sizeof(slot->ver), ver);
     slot->n = n;
+    slot->partial = *partial;
+    slot->run = s_rep_run;
     slot->at_ms = now;
     return n;
 }
@@ -3171,8 +3190,84 @@ static void rep_add(char *msg, const char *block)
     util_append(msg, cfg::kTgMsgSize, "%s", block);
 }
 
+// Вразливості однієї версії — для звіту і відповіді на «FortiOS 6.0.12»
+struct RepVer {
+    int p;
+    uint8_t plat;
+    const char *name;   // у заголовку: "FortiOS", "FortiClient (macOS)"
+    const char *ver;
+    const Recent *all;
+    int n;
+    bool partial;
+};
+
+// Блок версії: лічильники, вразливості рівнів hi…lo (4 — Critical … 1 — Low), «… і ще N», advice — порада оновитися.
+// Повертає, скільки не вмістилося
+static int rep_block(char *blk, const RepVer &r, int hi, int lo, bool advice)
+{
+    int cnt[5] = {};
+    for (int i = 0; i < r.n; i++) {
+        cnt[r.all[i].sev <= 4 ? r.all[i].sev : 0]++;
+    }
+    snprintf(blk, cfg::kTgMsgSize, "\n<b>%s %s</b>\nвразливостей: %d (🔴 %d · 🟠 %d · 🟡 %d · 🟢 %d)\n", r.name, r.ver, r.n,
+             cnt[4], cnt[3], cnt[2], cnt[1]);
+    if (r.partial) {
+        util_append(blk, cfg::kTgMsgSize, "⚠️ <i>Частину даних отримати не вдалося — перелік може бути неповним</i>\n");
+    }
+    int shown = 0, hidden = 0;
+    // Блок версії — не більше kTgVisibleMax − 300 видимих символів (запас на рекомендацію й «… і ще N»)
+    size_t blk_vis = util_tg_visible_len(blk);
+    for (int want = hi; want >= lo; want--) {
+        for (int i = 0; i < r.n; i++) {
+            const Recent &a = r.all[i];
+            if (a.sev != want) {
+                continue;
+            }
+            char t[sizeof(a.title) * 2];
+            util_html_escape(t, sizeof(t), a.title);
+            char line[420];
+            snprintf(line, sizeof(line), "%s <a href=\"%s%s\">%s</a> %s%s%s\n",
+                     want == 4 ? "🔴" : want == 3 ? "🟠" : want == 2 ? "🟡" : "🟢", kArticlePrefix, a.id, a.id, t,
+                     a.cve[0] ? " · " : "", a.cve);
+            const size_t lv = util_tg_visible_len(line);
+            if (strlen(blk) + strlen(line) + 400 < cfg::kTgMsgSize && blk_vis + lv <= cfg::kTgVisibleMax - 300) {
+                util_append(blk, cfg::kTgMsgSize, "%s", line);
+                blk_vis += lv;
+                shown++;
+            } else {
+                hidden++;
+            }
+        }
+    }
+    if (hidden) {
+        // FortiClient — список вибраної платформи (першої з кількох)
+        util_append(blk, cfg::kTgMsgSize, "… і ще %d — <a href=\"%s%s&amp;version=%s\">повний список</a>\n", hidden,
+                    cfg::kPsirtListUrl, kProducts[r.p].fgd[rep_fw_prod(r.p, r.plat) - kProducts[r.p].first], r.ver);
+    }
+    if (!shown && !hidden) {
+        util_append(blk, cfg::kTgMsgSize, "✅ %s відсутні\n", lo >= 3 ? "Critical та High" : "Medium та Low");
+    }
+    if (advice) {
+        int maj = 0, mn = 0;
+        sscanf(r.ver, "%d.%d", &maj, &mn);
+        char nv[24], note[200];
+        if (fortios_branch_newest(rep_fw_prod(r.p, r.plat), maj, mn, nv, sizeof(nv), note, sizeof(note))) {
+            if (ver_cmp3(nv, r.ver) > 0) {
+                util_append(blk, cfg::kTgMsgSize, "⬆️ Рекомендовано оновитися до <b>%s %s</b> (найновіша в гілці %d.%d)\n",
+                            r.name, nv, maj, mn);
+            } else {
+                util_append(blk, cfg::kTgMsgSize, "✅ Це найновіша версія гілки %d.%d\n", maj, mn);
+            }
+            if (!strncmp(note, "гілка застаріла", strlen("гілка застаріла"))) {
+                util_append(blk, cfg::kTgMsgSize, "⚠️ %s — варто перейти на новішу гілку\n", note);
+            }
+        }
+    }
+    return hidden;
+}
+
 // true — хоча б одну версію вдалося перевірити (або версій не задано)
-static bool rep_build(bool minor, bool sched)
+static bool rep_build(RepKind kind, bool sched)
 {
     ReportSettings rs;
     report_get_settings(&rs);
@@ -3205,92 +3300,51 @@ static bool rep_build(bool minor, bool sched)
     static const char *const kFreqName[] = {"на запит", "щоденний", "щотижневий", "щомісячний"};
     char today[16];
     util_fmt_date(time_now(), today, sizeof(today));
-    snprintf(msg, cfg::kTgMsgSize, minor ? "📋 <b>Вразливості Medium і Low</b> · %s\n" : "📊 <b>Загальний звіт вразливостей</b> · %s · %s\n",
-             minor ? today : kFreqName[sched ? rs.freq : 0], today);
-    if (!minor) {
-        util_append(msg, cfg::kTgMsgSize, "<i>Вразливості FortiGuard PSIRT, що зачіпають версії вашого обладнання</i>\n");
-    }
-    bool ok_any = false;
-    for (int p = 0; p < kProductCount; p++) {
-        char vers[cfg::kRepMaxVersions][16];
-        int nv = rep_split(rs.ver[p], vers, cfg::kRepMaxVersions);
-        for (int v = 0; v < nv; v++) {
-            bool partial = false;
-            int n = rep_collect_cached(p, plat, vers[v], s, all, cfg::kRepMaxItems, &partial);
-            char vesc[24];
-            util_copy(vesc, sizeof(vesc), vers[v]);
-            if (n < 0) {
-                snprintf(blk, cfg::kTgMsgSize, "\n<b>%s %s</b>\n❌ Не вдалося отримати дані з fortiguard.fortinet.com\n", kProducts[p].name, vesc);
-                rep_add(msg, blk);
-                continue;
-            }
-            ok_any = true;
-            int cnt[5] = {};
-            for (int i = 0; i < n; i++) {
-                cnt[all[i].sev <= 4 ? all[i].sev : 0]++;
-            }
-            snprintf(blk, cfg::kTgMsgSize, "\n<b>%s %s</b>\nвразливостей: %d (🔴 %d · 🟠 %d · 🟡 %d · 🟢 %d)\n", kProducts[p].name, vesc, n,
-                     cnt[4], cnt[3], cnt[2], cnt[1]);
-            if (partial) {
-                util_append(blk, cfg::kTgMsgSize, "⚠️ <i>Частину даних отримати не вдалося — перелік може бути неповним</i>\n");
-            }
-            int shown = 0, hidden = 0;
-            // Блок версії — не більше kTgVisibleMax − 300 видимих символів (запас на рекомендацію й «… і ще N»)
-            size_t blk_vis = util_tg_visible_len(blk);
-            for (int want = minor ? 2 : 4; minor ? want >= 1 : want >= 3; want--) {
-                for (int i = 0; i < n; i++) {
-                    if (all[i].sev != want) {
-                        continue;
-                    }
-                    char t[sizeof(all[i].title) * 2];
-                    util_html_escape(t, sizeof(t), all[i].title);
-                    char line[420];
-                    snprintf(line, sizeof(line), "%s <a href=\"%s%s\">%s</a> %s%s%s\n",
-                             want == 4 ? "🔴" : want == 3 ? "🟠" : want == 2 ? "🟡" : "🟢", kArticlePrefix, all[i].id,
-                             all[i].id, t, all[i].cve[0] ? " · " : "", all[i].cve);
-                    const size_t lv = util_tg_visible_len(line);
-                    if (strlen(blk) + strlen(line) + 400 < cfg::kTgMsgSize && blk_vis + lv <= cfg::kTgVisibleMax - 300) {
-                        util_append(blk, cfg::kTgMsgSize, "%s", line);
-                        blk_vis += lv;
-                        shown++;
-                    } else {
-                        hidden++;
-                    }
-                }
-            }
-            if (hidden) {
-                util_append(blk, cfg::kTgMsgSize, "… і ще %d — <a href=\"%s%s&amp;version=%s\">повний список</a>\n", hidden,
-                            cfg::kPsirtListUrl, kProducts[p].fgd[0], vesc);
-            }
-            if (!minor && !shown && !hidden) {
-                util_append(blk, cfg::kTgMsgSize, "✅ Critical та High відсутні\n");
-            }
-            if (minor && !shown && !hidden) {
-                util_append(blk, cfg::kTgMsgSize, "✅ Medium та Low відсутні\n");
-            }
-            if (!minor) {
-                int maj = 0, mn = 0;
-                sscanf(vers[v], "%d.%d", &maj, &mn);
-                char nv2[24], note[200];
-                if (fortios_branch_newest(rep_fw_prod(p, plat), maj, mn, nv2, sizeof(nv2), note, sizeof(note))) {
-                    if (ver_cmp3(nv2, vers[v]) > 0) {
-                        util_append(blk, cfg::kTgMsgSize, "⬆️ Рекомендовано оновитися до <b>%s %s</b> (найновіша в гілці %d.%d)\n",
-                                    kProducts[p].name, nv2, maj, mn);
-                    } else {
-                        util_append(blk, cfg::kTgMsgSize, "✅ Це найновіша версія гілки %d.%d\n", maj, mn);
-                    }
-                    if (!strncmp(note, "гілка застаріла", strlen("гілка застаріла"))) {
-                        util_append(blk, cfg::kTgMsgSize, "⚠️ %s — варто перейти на новішу гілку\n", note);
-                    }
-                }
-                minor_total += cnt[2] + cnt[1];
-            }
-            rep_add(msg, blk);
+    bool ok_any = false, ok_all = true;
+    bool half[2] = {kind != kRepLow, kind != kRepHigh};   // Critical/High, Medium/Low
+    for (int h = 0; h < 2; h++) {
+        if (!half[h]) {
+            continue;
         }
-    }
-    if (msg[0]) {
+        const bool minor = h == 1;
+        if (minor) {
+            snprintf(msg, cfg::kTgMsgSize, "📋 <b>Вразливості Medium і Low</b> · %s\n", today);
+        } else {
+            snprintf(msg, cfg::kTgMsgSize,
+                     "📊 <b>Загальний звіт вразливостей</b> · %s · %s\n"
+                     "<i>Вразливості FortiGuard PSIRT, що зачіпають версії вашого обладнання</i>\n",
+                     kFreqName[sched ? rs.freq : 0], today);
+        }
+        for (int p = 0; p < kProductCount; p++) {
+            char vers[cfg::kRepMaxVersions][16];
+            int nv = rep_split(rs.ver[p], vers, cfg::kRepMaxVersions);
+            for (int v = 0; v < nv; v++) {
+                // Друга половина бере дані з кешу, а кожна частина може хвилину чекати місця в черзі
+                health_task_beat(kTaskReport);
+                bool partial = false;
+                int n = rep_collect_cached(p, plat, vers[v], s, all, cfg::kRepMaxItems, &partial);
+                ok_all = ok_all && n >= 0 && !partial;
+                if (n < 0) {
+                    snprintf(blk, cfg::kTgMsgSize, "\n<b>%s %s</b>\n❌ Не вдалося отримати дані з fortiguard.fortinet.com\n",
+                             kProducts[p].name, vers[v]);
+                    rep_add(msg, blk);
+                    continue;
+                }
+                ok_any = true;
+                const RepVer rv = {p, plat, kProducts[p].name, vers[v], all, n, partial};
+                rep_block(blk, rv, minor ? 2 : 4, minor ? 1 : 3, !minor);
+                for (int i = 0; i < n && !minor; i++) {
+                    minor_total += all[i].sev == 1 || all[i].sev == 2;
+                }
+                rep_add(msg, blk);
+            }
+        }
+        if (!minor && kind == kRepFull && !minor_total && ok_all) {
+            rep_add(msg, "\n✅ Medium та Low відсутні\n");
+            half[1] = false;
+        }
         // Під звітом Critical/High — кнопка «Report (Medium/Low)», якщо такі оголошення є
-        rep_send(msg, !minor && minor_total ? kTgKbReportLow : 0);
+        rep_send(msg, kind == kRepHigh && minor_total ? kTgKbReportLow : 0);
     }
     free(s);
     free(all);
@@ -3389,9 +3443,9 @@ static void rep_tg_done(uint8_t origin, const uint32_t *refs, size_t n, bool del
 static void report_task(void *)
 {
     health_task_beat(kTaskReport);   // далі — на кожній сторінці списку
-    const bool minor = s_rep_minor;
+    const RepKind kind = s_rep_kind;
     const bool sched = s_rep_sched;
-    ESP_LOGI(TAG, "Звіт вразливостей (%s, %s) — формую", minor ? "Medium і Low" : "Critical і High",
+    ESP_LOGI(TAG, "Звіт вразливостей (%s, %s) — формую", kind == kRepFull ? "повний" : kind == kRepLow ? "Medium і Low" : "Critical і High",
              sched ? "плановий" : "на запит");
     {
         Guard g;
@@ -3401,7 +3455,8 @@ static void report_task(void *)
         s_rd.await = true;
         s_rd.sched = sched;
     }
-    bool ok = rep_build(minor, sched);
+    s_rep_run++;
+    bool ok = rep_build(kind, sched);
     int parts;
     {
         Guard g;
@@ -3417,7 +3472,7 @@ static void report_task(void *)
     vTaskDelete(nullptr);
 }
 
-static RepReq rep_start(const char *chat, bool minor, bool sched)
+static RepReq rep_start(const char *chat, RepKind kind, bool sched)
 {
     if (!auth_has_reppw()) {   // без пароля звіту звіт не надсилається нікому (див. report_request)
         return kRepReqNoPw;
@@ -3432,11 +3487,11 @@ static RepReq rep_start(const char *chat, bool minor, bool sched)
             return kRepReqSchedPending;
         }
         if (s_rep_busy.exchange(true)) {
-            return kRepReqBusy;
+            return s_ver_busy ? kRepReqVerBusy : kRepReqBusy;
         }
     }
     util_copy(s_rep_chat, sizeof(s_rep_chat), chat ? chat : "");
-    s_rep_minor = minor;
+    s_rep_kind = kind;
     s_rep_sched = sched;
     if (xTaskCreate(report_task, "report", cfg::kRepStack, nullptr, 3, nullptr) != pdPASS) {
         s_rep_busy = false;
@@ -3445,7 +3500,123 @@ static RepReq rep_start(const char *chat, bool minor, bool sched)
     return kRepReqOk;
 }
 
-RepReq report_request(const char *chat, bool minor) { return rep_start(chat, minor, false); }
+RepReq report_request(const char *chat, RepKind kind) { return rep_start(chat, kind, false); }
+
+// ---------------------------------------------------------------------------
+// Вразливості версії: «FortiOS 6.0.12» у чаті. Дані відкриті, версію написав сам користувач — без пароля звіту.
+// Кеш і нагляд — спільні зі звітом (s_rep_busy); стан доставки звіту s_rd не змінюється
+// ---------------------------------------------------------------------------
+struct VerReq {
+    char chat[cfg::kChatIdMaxLen + 1];
+    int p;
+    uint8_t plat;
+    char ver[16];
+};
+static VerReq s_ver_req;
+
+static void ver_send(const char *chat, const char *html)
+{
+    TgSendOpts o;
+    o.chat = chat;
+    o.html = html;
+    o.wait_ms = cfg::kTgEnqueueWaitMs;
+    if (!telegram_send_ex(o)) {
+        ESP_LOGW(TAG, "Вразливості версії: відповідь не поставлено в чергу Telegram");
+    }
+}
+
+// "FortiClient (macOS, EMS)"; усі платформи або інший продукт — лише назва
+static void ver_name(int p, uint8_t plat, char *buf, size_t size)
+{
+    util_copy(buf, size, kProducts[p].name);
+    if (kProducts[p].nplat < 2 || plat == kFctPlatAll) {
+        return;
+    }
+    const char *sep = " (";
+    for (int k = 0; k < kProducts[p].nplat; k++) {
+        if (plat & (1u << k)) {
+            util_append(buf, size, "%s%s", sep, kPlatforms[kProducts[p].first + k].plat);
+            sep = ", ";
+        }
+    }
+    util_append(buf, size, ")");
+}
+
+static void ver_answer(const VerReq &q, ListScan *s, Recent *all, char *blk)
+{
+    char name[64];
+    ver_name(q.p, q.plat, name, sizeof(name));
+    bool partial = false;
+    const int n = rep_collect_cached(q.p, q.plat, q.ver, s, all, cfg::kRepMaxItems, &partial);
+    ESP_LOGI(TAG, "Вразливості %s %s: %d%s", name, q.ver, n, partial ? " (неповні дані)" : "");
+    if (n < 0 || (!n && partial)) {
+        ver_send(q.chat, "❌ Не вдалося отримати дані з fortiguard.fortinet.com. Спробуйте пізніше.");
+        return;
+    }
+    if (!n) {
+        snprintf(blk, cfg::kTgMsgSize,
+                 "За даними FortiGuard, для %s %s вразливостей немає. Перевірте, чи правильно вказано версію.", name, q.ver);
+        ver_send(q.chat, blk);
+        return;
+    }
+    const RepVer rv = {q.p, q.plat, name, q.ver, all, n, partial};
+    int minor = 0;
+    for (int i = 0; i < n; i++) {
+        minor += all[i].sev == 1 || all[i].sev == 2;
+    }
+    // Вміщується все — одне повідомлення; ні — Critical/High з порадою, потім Medium/Low
+    if (rep_block(blk, rv, 4, 1, true) && minor) {
+        rep_block(blk, rv, 4, 3, true);
+        ver_send(q.chat, blk + 1);   // блок починається з порожнього рядка
+        rep_block(blk, rv, 2, 1, false);
+    }
+    ver_send(q.chat, blk + 1);
+}
+
+static void ver_task(void *)
+{
+    health_task_beat(kTaskReport);
+    const VerReq q = s_ver_req;
+    s_rep_run++;
+    ListScan *s = static_cast<ListScan *>(ps_alloc(sizeof(ListScan)));
+    Recent *all = static_cast<Recent *>(ps_alloc(cfg::kRepMaxItems * sizeof(Recent)));
+    char *blk = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
+    if (s && all && blk) {
+        ver_answer(q, s, all, blk);
+    } else {
+        ver_send(q.chat, "❌ Не вдалося сформувати перелік, причина: мало пам'яті. Спробуйте пізніше.");
+    }
+    free(s);
+    free(all);
+    free(blk);
+    health_task_done(kTaskReport);
+    s_ver_busy = false;
+    s_rep_busy = false;
+    vTaskDelete(nullptr);
+}
+
+bool psirt_ver_request(const char *chat, int prod, uint8_t plat, const char *ver)
+{
+    if (prod < 0 || prod >= kProductCount || s_rep_busy.exchange(true)) {
+        return false;
+    }
+    s_ver_busy = true;
+    util_copy(s_ver_req.chat, sizeof(s_ver_req.chat), chat);
+    util_copy(s_ver_req.ver, sizeof(s_ver_req.ver), ver);
+    s_ver_req.p = prod;
+    if (!plat) {
+        FosSettings fs;
+        fortios_get_settings(&fs);
+        plat = (fs.fct_plat & kFctPlatAll) ? (fs.fct_plat & kFctPlatAll) : kFctPlatAll;
+    }
+    s_ver_req.plat = plat;
+    if (xTaskCreate(ver_task, "cvever", cfg::kRepStack, nullptr, 3, nullptr) != pdPASS) {
+        s_ver_busy = false;
+        s_rep_busy = false;
+        telegram_send_chat(chat, "❌ Не вдалося сформувати перелік, причина: мало пам'яті. Спробуйте пізніше.");
+    }
+    return true;
+}
 
 // ---------------------------------------------------------------------------
 // Останні 5 вразливостей продукту одного рівня (кнопки під останніми вразливостями продукту)
@@ -3737,7 +3908,7 @@ void report_tick()
     if (now < tg || rep_key(r.freq, tg) == last) {
         return;
     }
-    rep_start(nullptr, false, true);
+    rep_start(nullptr, kRepFull, true);
 }
 
 void report_get_settings(ReportSettings *out)
@@ -3857,7 +4028,7 @@ bool report_json(char *buf, size_t size)
                      "{\"reppw\":%s,\"freq\":%u,\"hour\":%u,\"minute\":%u,\"wday\":%u,\"mday\":%u,\"busy\":%s,\"last\":\"%s\","
                      "\"next\":\"%s\",\"ver\":[",
                      auth_has_reppw() ? "true" : "false", (unsigned)rs.freq, (unsigned)rs.hour, (unsigned)rs.minute, (unsigned)rs.wday, (unsigned)rs.mday,
-                     s_rep_busy ? "true" : "false", s_rep_last_ts ? last : "—", next);
+                     s_rep_busy && !s_ver_busy ? "true" : "false", s_rep_last_ts ? last : "—", next);
     for (int p = 0; p < kProductCount && w > 0 && static_cast<size_t>(w) < size; p++) {
         char e[cfg::kRepVerLen * 2];
         util_json_escape(e, sizeof(e), rs.ver[p]);
@@ -4045,6 +4216,6 @@ void report_status_text(char *buf, size_t size, bool brief)
              "Періодичність: %s\n"
              "Останній звіт: %s\n"
              "Наступний плановий звіт: %s\n",
-             on ? "Налаштовано" : "Не налаштовано", s_rep_busy ? " · формується…" : "", freq, last,
+             on ? "Налаштовано" : "Не налаштовано", s_rep_busy && !s_ver_busy ? " · формується…" : "", freq, last,
              rs.freq != kRepOff ? next : "—");
 }

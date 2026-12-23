@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <strings.h>
 
 #include "cJSON.h"
@@ -234,7 +235,7 @@ enum TgKeyboard : uint8_t {
     kKbNone = 0,
     kKbFirmware,    // під /Firmware: кнопки продуктів → актуальні релізи ("f:N")
     kKbCve,         // під /CVE: кнопки продуктів → останні вразливості ("c:N")
-    kKbReport,      // під /Report: звіт Critical/High і Medium/Low
+    kKbReport,      // під /Report: повний звіт, Critical/High і Medium/Low
     kKbReportLow,   // під звітом Critical/High: лише Medium/Low
     kKbSystem,      // під /System: адмін-кнопки (лише власник, діють kAdminSessionSec після PIN-коду)
     kKbResetFw,     // підтвердження «Обнулити Firmware»
@@ -254,6 +255,7 @@ struct TgBtn {
     const char *text;
     const char *data;   // callback_data — див. parse_callback()
 };
+static const TgBtn kBtnReportFull = {"Report", "r:f"};
 static const TgBtn kBtnReportHigh = {"Report (Critical/High)", "r:h"};
 static const TgBtn kBtnReportLow = {"Report (Medium/Low)", "r:l"};
 
@@ -314,6 +316,7 @@ static void add_keyboard(cJSON *root, int kb)
         break;
     }
     case kKbReport:
+        kb_button(kb_row(rows), kBtnReportFull.text, kBtnReportFull.data);
         kb_button(kb_row(rows), kBtnReportHigh.text, kBtnReportHigh.data);
         kb_button(kb_row(rows), kBtnReportLow.text, kBtnReportLow.data);
         break;
@@ -842,15 +845,21 @@ struct TempMsg {
     int64_t msg_id;
     int64_t del_at;   // Unix-час
 };
-static TempMsg s_temp[cfg::kTempMsgMax];
+static TempMsg *s_temp;   // kTempMsgMax записів (PSRAM)
 static size_t s_temp_n = 0;
 static bool s_temp_loaded = false;
 
-static void temp_save() { storage_set_blob("tg_tmp", s_temp, s_temp_n * sizeof(TempMsg)); }
+static void temp_save()
+{
+    const esp_err_t err = storage_set_blob("tg_tmp", s_temp, s_temp_n * sizeof(TempMsg));
+    if (err != ESP_OK) {   // видаляться й так, але не після перезапуску
+        ESP_LOGW(TAG, "Перелік тимчасових повідомлень (%u) не збережено: %s", (unsigned)s_temp_n, esp_err_to_name(err));
+    }
+}
 
 static void temp_load()
 {
-    size_t len = sizeof(s_temp);
+    size_t len = cfg::kTempMsgMax * sizeof(TempMsg);
     if (storage_get_blob("tg_tmp", s_temp, &len) == ESP_OK && len % sizeof(TempMsg) == 0) {
         s_temp_n = len / sizeof(TempMsg);
     } else {
@@ -912,7 +921,8 @@ static void temp_tick()
     }
     const int64_t now = time_now();
     bool changed = false;
-    for (size_t i = 0; i < s_temp_n;) {
+    int calls = 0;
+    for (size_t i = 0; i < s_temp_n && calls < cfg::kTempDelPerPass;) {   // решта — наступної секунди
         TempMsg &t = s_temp[i];
         if (t.del_at < cfg::kTempMsgTtlSec * 2) {
             t.del_at += now;   // збережено без NTP — відлік від зараз
@@ -924,6 +934,7 @@ static void temp_tick()
         }
         char body[96];
         snprintf(body, sizeof(body), "{\"chat_id\":%s,\"message_id\":%lld}", t.chat, (long long)t.msg_id);
+        calls++;
         const int st = http_call("deleteMessage", body);
         // 400 — уже видалено або старше 48 год; інші помилки — повтор, але не довше доби
         if (st == 200 || del_permanent(st) || now - t.del_at > 24 * 3600) {
@@ -1250,6 +1261,7 @@ enum TgAct : uint8_t {
     kActFwFilter,    // кнопка «Firmware фільтр» під /System
     kActCveFilter,   // кнопка «CVE фільтр» під /System
     kActRepFilter,   // кнопка «Report фільтр» під /System
+    kActReportFull,  // сформувати повний звіт: Critical/High, потім Medium/Low
     kActReport,      // сформувати звіт Critical/High
     kActReportLow,   // сформувати звіт Medium/Low
     kActCheckFw,     // кнопка під /System: ручна перевірка релізів (власник)
@@ -1306,6 +1318,12 @@ static const TgCmd kCmds[] = {
     {"reportlowcve", nullptr, kActReportLow, kMenuHidden, nullptr, nullptr},
     {"reportall", nullptr, kActReportLow, kMenuHidden, nullptr, nullptr},
 };
+
+// Звіт: потрібен пароль звіту, відповіді — тимчасові
+static bool is_report_act(TgAct a)
+{
+    return a == kActRepStatus || a == kActReportFull || a == kActReport || a == kActReportLow;
+}
 
 // Команду виконує лише власник (у своєму чаті або в групі)
 static bool act_owner_only(TgAct a)
@@ -1464,6 +1482,7 @@ static void build_help(char *buf, size_t size, bool owner)
             appendf(buf, size, &o, "/%s — %s%s\n", c.label, c.help, &c == last ? "" : ";");
         }
     }
+    appendf(buf, size, &o, "\n🔎 Вразливості версії — напишіть продукт і версію, наприклад FortiOS 7.4.8\n");
     appendf(buf, size, &o, "\n📦 <a href=\"https://github.com/%s\">Репозиторій проєкту на GitHub</a>\n", cfg::kOtaRepo);
     if (o > 0 && buf[o - 1] == '\n') {
         buf[o - 1] = '\0';
@@ -1716,16 +1735,23 @@ struct TgCtx {
     const char *from;     // id відправника ("" — невідомо)
 };
 
-static void report_reply(const TgCtx &c, bool minor, char *buf, size_t size)
+static constexpr const char *kPrevBusy = "⏳ Попередній запит ще виконується — зачекайте.";
+
+static void report_reply(const TgCtx &c, RepKind kind, char *buf, size_t size)
 {
     if (!auth_has_reppw()) {
         snprintf(buf, size, "❌ Звіт недоступний, причина: не задано пароль звіту. Задайте його у веб-інтерфейсі "
                             "(вкладка «Безпека»).");
         return;
     }
-    switch (report_request(c.chat, minor)) {
+    switch (report_request(c.chat, kind)) {
     case kRepReqOk:
-        snprintf(buf, size, "⏳ Формую %s…", minor ? "перелік вразливостей Medium і Low" : "звіт вразливостей");
+        snprintf(buf, size, "⏳ Формую %s…", kind == kRepFull  ? "повний звіт вразливостей"
+                                                    : kind == kRepLow ? "перелік вразливостей Medium і Low"
+                                                                      : "звіт вразливостей");
+        break;
+    case kRepReqVerBusy:
+        snprintf(buf, size, "%s", kPrevBusy);
         break;
     case kRepReqSchedPending:
         snprintf(buf, size, "⏳ Плановий звіт ще надсилається — спробуйте, щойно він надійде");
@@ -1782,9 +1808,10 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
     case kActRepStatus:
         report_status_text(buf, size, false);
         return kKbReport;
+    case kActReportFull:
     case kActReport:
     case kActReportLow:
-        report_reply(c, act == kActReportLow, buf, size);
+        report_reply(c, act == kActReportFull ? kRepFull : act == kActReportLow ? kRepLow : kRepHigh, buf, size);
         return kKbNone;
     case kActLatest:
         if (arg >= 0 && arg < kProductCount) {
@@ -1895,7 +1922,7 @@ static void respond(TgAct act, int arg, const TgCtx &c, const char *what)
     int kb = run_action(act, arg, c, buf, cfg::kTgMsgSize);
     if (buf[0]) {
         // Відповідь на /report і «⏳ Формую…» — теж тимчасові
-        int st = send_text(c.chat, buf, kb, act == kActRepStatus || act == kActReport || act == kActReportLow);
+        int st = send_text(c.chat, buf, kb, is_report_act(act));
         ESP_LOGI(TAG, "Відповідь на %s: %u байтів -> HTTP %d", what, (unsigned)strlen(buf), st);
     }
     free(buf);
@@ -1906,8 +1933,6 @@ static void respond(TgAct act, int arg, const TgCtx &c, const char *what)
 // /reportall тощо) просить пароль у відповідь; після правильного кнопки звіту діють kRepSessionSec для того, хто його
 // ввів, у цьому чаті
 // ---------------------------------------------------------------------------
-static bool is_report_act(TgAct a) { return a == kActRepStatus || a == kActReport || a == kActReportLow; }
-
 struct RepPend {
     char chat[cfg::kChatIdMaxLen + 1];
     char user[cfg::kChatIdMaxLen + 1];
@@ -2115,9 +2140,28 @@ static void handle_command(const char *chat, const char *text, int64_t msg_id, b
     respond(act, arg, c, what);
 }
 
+// «FortiOS 6.0.12» — вразливості цієї версії; на інший текст бот не відповідає
+static void handle_version(const char *chat, const char *text)
+{
+    int prod;
+    uint8_t plat;
+    char ver[16];
+    if (!product_version_parse(text, &prod, &plat, ver, sizeof(ver))) {
+        return;
+    }
+    if (!psirt_ver_request(chat, prod, plat, ver)) {
+        send_temp(chat, kPrevBusy);
+        return;
+    }
+    // Відповідь іде через чергу, яку розбирає ця сама задача, тож це повідомлення — завжди перше
+    char buf[160];
+    snprintf(buf, sizeof(buf), "🔎 Шукаю вразливості %s %s…", kProducts[prod].name, ver);
+    send_temp(chat, buf);
+}
+
 // Мітка кнопки → дія:
 //   "f:N" / "c:N" — актуальні релізи / останні вразливості групи N (кнопки під /Firmware і /CVE);
-//   "r:h" / "r:l" — звіт Critical/High / Medium/Low (під /Report і під самим звітом);
+//   "r:f" / "r:h" / "r:l" — звіт повний / Critical/High / Medium/Low (під /Report і під самим звітом);
 //   "a:…" — адмін-кнопки під /System: f / c — перевірка релізів / CVE, w0 / w1 — вимкнути / увімкнути веб,
 //           rf / rc — обнулити Firmware / CVE (з підтвердженням xf / xc, скасування n);
 //           oc — перевірити оновлення, ou — оновитись (з підтвердженням xu);
@@ -2153,8 +2197,8 @@ static bool parse_callback(const char *data, TgAct *act, int *arg)
         return true;
     }
     case 'r':
-        if (!strcmp(v, "h") || !strcmp(v, "l")) {
-            *act = v[0] == 'l' ? kActReportLow : kActReport;
+        if (!strcmp(v, "f") || !strcmp(v, "h") || !strcmp(v, "l")) {
+            *act = v[0] == 'f' ? kActReportFull : v[0] == 'l' ? kActReportLow : kActReport;
             return true;
         }
         return false;
@@ -2423,6 +2467,8 @@ static void process_updates(const char *rx, bool trunc)
                 // Пароль звіту: від того, хто викликав /report, у тому ж чаті і саме відповіддю на запит бота
                 // (звичайні повідомлення учасника тим часом не чіпаємо)
                 handle_reppw(chat_s, from_s, txt->valuestring, msg_id, sender_owner);
+            } else {
+                handle_version(chat_s, txt->valuestring);
             }
             continue;
         }
@@ -2593,6 +2639,90 @@ static void state_fail(int k, int status, const char *why)
     xSemaphoreGive(s_st_mtx);
 }
 
+// ---------------------------------------------------------------------------
+// Права бота в групі: без права видаляти повідомлення пароль звіту і PIN-код лишаються в групі — власнику сповіщення.
+// Після запуску й зміни налаштувань — один getChatMember, далі — my_chat_member. Усе — у задачі telegram
+// ---------------------------------------------------------------------------
+enum GrpRights : uint8_t {
+    kRightsOk,        // адміністратор з правом видаляти
+    kRightsNoAdmin,   // учасник, якому можна писати
+    kRightsNoDelete,  // адміністратор без права видаляти
+    kRightsNone,      // не в групі або не може писати: про це — «Повідомлення в групу не доставляються»
+};
+static GrpRights s_rights = kRightsOk;
+static bool s_rights_known = false;     // стан відомий або питати немає сенсу (400 / 403)
+static bool s_rights_alerted = false;   // власнику вже повідомлено про цей стан
+static int64_t s_rights_next_ms = 0;    // не раніше — наступний getChatMember після збою
+
+static void rights_reset()
+{
+    s_rights = kRightsOk;
+    s_rights_known = false;
+    s_rights_alerted = false;
+    s_rights_next_ms = 0;
+}
+
+// member — ChatMember: відповідь getChatMember або new_chat_member
+static void rights_set(cJSON *member)
+{
+    const char *st = cJSON_GetStringValue(cJSON_GetObjectItem(member, "status"));
+    if (!st) {
+        return;
+    }
+    GrpRights r = kRightsNone;
+    if (!strcmp(st, "administrator")) {
+        r = cJSON_IsTrue(cJSON_GetObjectItem(member, "can_delete_messages")) ? kRightsOk : kRightsNoDelete;
+    } else if (!strcmp(st, "member") ||
+               (!strcmp(st, "restricted") && cJSON_IsTrue(cJSON_GetObjectItem(member, "can_send_messages")))) {
+        r = kRightsNoAdmin;
+    }
+    if (r != s_rights) {
+        s_rights = r;
+        s_rights_alerted = false;
+    }
+    s_rights_known = true;
+}
+
+static void rights_query()
+{
+    char body[96];
+    snprintf(body, sizeof(body), "{\"chat_id\":%s,\"user_id\":%lld}", s_tg.group_id, strtoll(s_tg.token, nullptr, 10));
+    const int st = http_call("getChatMember", body);
+    s_rights_next_ms = mono_ms() + cfg::kTgProbeMs;
+    if (st == 200) {
+        cJSON *root = cJSON_Parse(s_rx);
+        rights_set(cJSON_GetObjectItem(root, "result"));
+        cJSON_Delete(root);
+    } else if (st == 400 || st == 403) {
+        s_rights_known = true;   // бота немає в групі або Group ID хибний — до my_chat_member чи нових налаштувань
+    } else if (st == 429) {
+        set_rate_limit(tg_parse_error(st, s_rx).retry_after);
+    }
+    ESP_LOGI(TAG, "Права бота в групі: HTTP %d, стан %d", st, s_rights_known ? s_rights : -1);
+}
+
+static void rights_tick()
+{
+    if (s_tg.group_id[0] != '-') {
+        return;
+    }
+    const int64_t now = mono_ms();
+    if (!s_rights_known && s_offset_synced && now >= s_rights_next_ms && now >= s_rl_until_ms && now >= s_backoff_until_ms) {
+        rights_query();
+    }
+    if (s_rights_alerted || (s_rights != kRightsNoAdmin && s_rights != kRightsNoDelete)) {
+        return;
+    }
+    s_rights_alerted = enqueue(nullptr, kTgOwner,
+                               s_rights == kRightsNoAdmin
+                                   ? "⚠️ <b>Бот у групі не має прав адміністратора</b>\n\n"
+                                     "Він не може видаляти повідомлення учасників: пароль звіту й PIN-код, введені в групі, "
+                                     "там лишаються. Зробіть бота адміністратором групи з правом видаляти повідомлення."
+                                   : "⚠️ <b>Бот у групі не має права видаляти повідомлення</b>\n\n"
+                                     "Він адміністратор, але без цього права пароль звіту й PIN-код, введені в групі, там "
+                                     "лишаються. Дайте боту це право в налаштуваннях адміністраторів групи.");
+}
+
 // Статус бота в чаті змінився (my_chat_member): видалили / заблокували — одразу видно у стані; повернули — перевірити
 static void handle_member(cJSON *mcm)
 {
@@ -2612,6 +2742,9 @@ static void handle_member(cJSON *mcm)
     const bool restricted = !strcmp(v, "restricted");
     const bool can_send = !restricted || cJSON_IsTrue(cJSON_GetObjectItem(ncm, "can_send_messages"));
     ESP_LOGW(TAG, "Статус бота в %s %s: %s", k ? "групі" : "чаті власника", chat, v);
+    if (k) {
+        rights_set(ncm);
+    }
     if (!strcmp(v, "kicked") || !strcmp(v, "left")) {
         state_fail(k, 403, k ? "бота видалено з групи або він не має права писати"
                              : "власник заблокував бота або не натиснув Start");
@@ -2917,6 +3050,7 @@ static void telegram_task(void *)
             memset(s_st, 0, sizeof(s_st));   // нові чати — стан доставки з нуля
             xSemaphoreGive(s_st_mtx);
             s_grp_alerted = false;
+            rights_reset();
             s_backoff_ms = 0;
             s_backoff_until_ms = 0;
             s_offset_synced = false;
@@ -2998,6 +3132,7 @@ static void telegram_task(void *)
         clear_step();
         aclr_tick();
         state_tick();
+        rights_tick();
         if (s_check_req.exchange(false)) {
             do_check();
         }
@@ -3032,7 +3167,8 @@ void telegram_init()
     s_tx = static_cast<char *>(ps_alloc(cfg::kTgTxBufSize));
     s_part = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
     s_plain = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
-    configASSERT(s_rx && s_tx && s_part && s_plain);
+    s_temp = static_cast<TempMsg *>(ps_alloc(cfg::kTempMsgMax * sizeof(TempMsg)));
+    configASSERT(s_rx && s_tx && s_part && s_plain && s_temp);
     s_rx[0] = '\0';
     configASSERT(s_poll_rx);
     s_poll_rx[0] = '\0';
