@@ -156,6 +156,9 @@ constexpr size_t kPsirtProdsLen = 200;                 // назви всіх п
 constexpr size_t kPsirtHwLen = 1024;                   // рядки 🎯 / ✅ / ❔: до 3 версій кожного продукту
 constexpr size_t kPsirtRowLen = 768 + kPsirtHwLen + 256;   // запис зведення: посилання, продукти, назва, зміни, 🎯
 constexpr const char *kPsirtListUrl = "https://fortiguard.fortinet.com/psirt?product=";   // список оголошень продукту
+// Буфер розбору списку (PSRAM): має вмістити цілий запис. Записи про спільні бібліотеки перелічують багато продуктів:
+// FG-IR-25-122 (OpenSSH) — 13 077 байтів; довший за буфер запис губиться
+constexpr size_t kPsirtListBufSize = 32768;
 constexpr const char *kPsirtArticleUrl = "https://fortiguard.fortinet.com/psirt/";   // + FG-IR-yy-nnn
 constexpr const char *kPsirtCsafPrefix = "https://filestore.fortinet.com/fortiguard/psirt/csaf_";   // посилання на CSAF у статті
 constexpr uint32_t kPsirtListEveryMs = 12UL * 3600 * 1000;   // доповнення «останніх» зі списку — не частіше

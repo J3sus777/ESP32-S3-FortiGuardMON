@@ -1532,6 +1532,37 @@ static void test_csaf_bad()
     CHECK_EQ_INT(parse_csaf(ok.substr(0, ok.size() / 2).c_str(), x.a), kCsafBad);   // обірваний файл
 }
 
+// Довгий запис (багато продуктів, як FG-IR-25-122 — 13 077 байтів): і єдиний на сторінці, і між короткими
+static void test_list_long_row()
+{
+    auto row = [](int i, size_t pad) {
+        return "<div id=\"fwb_id_" + std::to_string(i) + "\"><b>FG-IR-25-12" + std::to_string(i) +
+               " OpenSSH</b><b class=\"cve\">CVE-2025-26466</b><small>" + std::string(pad, 'x') +
+               "</small>Published:</b> <br>Apr 8, 2025<p><b> Medium </b></p></div>";
+    };
+    ListScan *s = static_cast<ListScan *>(malloc(sizeof(ListScan)));
+    for (size_t pad : {size_t{12900}, size_t{25000}}) {
+        for (bool alone : {true, false}) {
+            const std::string page = alone ? "<html>" + row(1, pad) : "<html>" + row(1, 100) + row(2, pad) + row(3, 100);
+            for (size_t chunk : {size_t{512}, size_t{1460}, size_t{4096}}) {
+                memset(s, 0, sizeof(*s));
+                s->out = s->own;
+                s->max = static_cast<int>(cfg::kPsirtRecentMax);
+                for (size_t o = 0; o < page.size(); o += chunk) {
+                    list_chunk(page.data() + o, std::min(chunk, page.size() - o), s);
+                }
+                list_row(s, s->buf);
+                CHECK_EQ_INT(s->n, alone ? 1 : 3);
+                for (int i = 0; i < s->n; i++) {
+                    CHECK_EQ_STR(std::string(s->own[i].id), "FG-IR-25-12" + std::to_string(i + 1));
+                    CHECK(s->own[i].sev == 2 && !strcmp(s->own[i].cve, "CVE-2025-26466") && s->own[i].ts > 0);
+                }
+            }
+        }
+    }
+    free(s);
+}
+
 static void test_list_rows()
 {
     // Рядки таблиці fortiguard.fortinet.com розриваються між порціями будь-де
@@ -1930,6 +1961,7 @@ int main()
         {"стрічка PSIRT: дати, обрив, не RSS", test_feed_parse},
         {"CSAF: заготовка, не JSON, обрив", test_csaf_bad},
         {"список FortiGuard: рядки на межі порцій", test_list_rows},
+        {"список FortiGuard: довгий запис", test_list_long_row},
         {"версія: розбір повідомлення", test_version_parse},
         {"версія: відповідь, кеш, зайнято", test_version_answer},
         {"версія: довгий перелік — два повідомлення", test_version_long},

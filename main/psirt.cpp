@@ -1548,7 +1548,7 @@ static void build_text(const PsItem &it, const Advisory &a, bool test, char *buf
 // випадають. Список доповнює «останні» (без сповіщень): номер, назва, CVE, дата публікації, рівень.
 // ---------------------------------------------------------------------------
 struct ListScan {
-    char buf[12288];
+    char buf[cfg::kPsirtListBufSize];
     size_t len;
     Recent *out;     // куди складати рядки (own — для «останніх», або зовнішній масив звіту)
     int max;
