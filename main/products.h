@@ -120,6 +120,10 @@ uint16_t product_platforms_mask(int p);
 int product_of_csaf_name(const char *s, uint8_t *plat = nullptr);
 // Назва s починається з name окремим словом: "FortiOS", "FortiOS 7.2 …", "FortiOS/…", "FortiOS-6K7K …"
 bool product_name_is(const char *s, const char *name);
+// Повідомлення «продукт версія» («FortiOS 6.0.12», «fortigate v7.4.8», «FortiClient EMS 7.4.3»): нічого зайвого, версія —
+// рівно три числа; регістр, пробіли й дефіси в назві не важливі. plat — біт платформи FortiClient (0 — не вказано).
+// false — не такий текст або продукт не відстежуємо
+bool product_version_parse(const char *text, int *prod, uint8_t *plat, char *ver, size_t size);
 // Таблиці узгоджені (configASSERT під час запуску)
 bool products_valid();
 // Маска «сповіщати» (біти Product) з NVS key. Ключа ще немає — збирається з колишніх окремих прапорців продуктів

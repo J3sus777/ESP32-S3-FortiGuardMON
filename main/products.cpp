@@ -1,5 +1,6 @@
 #include "products.h"
 
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 
@@ -173,6 +174,95 @@ int product_of_csaf_name(const char *s, uint8_t *plat)
     return -1;
 }
 
+// Назва без пробілів і дефісів, малими літерами
+static bool squeeze(const char *s, size_t len, char *out, size_t size)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < len; i++) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c == '-' || isspace(c)) {
+            continue;
+        }
+        if (n + 1 >= size) {
+            return false;
+        }
+        out[n++] = static_cast<char>(tolower(c));
+    }
+    out[n] = '\0';
+    return n > 0;
+}
+
+static bool same_name(const char *squeezed, const char *name)
+{
+    char t[48];
+    return squeeze(name, strlen(name), t, sizeof(t)) && !strcmp(squeezed, t);
+}
+
+bool product_version_parse(const char *text, int *prod, uint8_t *plat, char *ver, size_t size)
+{
+    size_t len = strlen(text);
+    while (len && isspace(static_cast<unsigned char>(text[len - 1]))) {
+        len--;
+    }
+    // Версія — останнє слово: [v]X.Y.Z
+    size_t vs = len;
+    while (vs && !isspace(static_cast<unsigned char>(text[vs - 1]))) {
+        vs--;
+    }
+    char tok[16];
+    if (!vs || len - vs >= sizeof(tok)) {
+        return false;
+    }
+    memcpy(tok, text + vs, len - vs);
+    tok[len - vs] = '\0';
+    const char *t = tok + (tok[0] == 'v' || tok[0] == 'V');
+    int num[3] = {};
+    for (int i = 0; i < 3; i++) {
+        int digits = 0;
+        for (; *t >= '0' && *t <= '9'; t++) {
+            num[i] = num[i] * 10 + (*t - '0');
+            if (++digits > 4) {
+                return false;
+            }
+        }
+        if (!digits || *t != (i < 2 ? '.' : '\0')) {
+            return false;
+        }
+        t++;
+    }
+    char name[48];
+    if (!squeeze(text, vs, name, sizeof(name))) {
+        return false;
+    }
+    int p = -1;
+    *plat = 0;
+    for (int i = 0; i < kProductCount && p < 0; i++) {
+        if (same_name(name, kProducts[i].name)) {
+            p = i;
+        }
+        for (int k = 0; kProducts[i].nplat > 1 && k < kProducts[i].nplat && p < 0; k++) {
+            if (same_name(name, kProducts[i].fgd[k]) || same_name(name, kPlatforms[kProducts[i].first + k].name)) {
+                p = i;
+                *plat = static_cast<uint8_t>(1u << k);
+            }
+        }
+    }
+    if (p < 0) {
+        // Як продукти називають у розмові. FortiNAC 9.x — інший продукт: «вразливостей немає» було б неправдою
+        if (same_name(name, "FortiGate")) {
+            p = kFortiOS;
+        } else if (same_name(name, "FortiSwitch")) {
+            p = kFortiSwitch;
+        } else if (same_name(name, "FortiNAC") && num[0] == 7) {
+            p = kFortiNac;
+        } else {
+            return false;
+        }
+    }
+    *prod = p;
+    snprintf(ver, size, "%d.%d.%d", num[0], num[1], num[2]);
+    return true;
+}
 
 uint16_t products_load_notify(const char *key, bool psirt)
 {

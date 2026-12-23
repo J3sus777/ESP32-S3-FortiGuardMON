@@ -71,6 +71,11 @@ int64_t g_timer_us = 3600LL * 1000000;
 static std::map<std::string, std::string> g_nvs;
 static std::map<std::string, std::string> g_web;   // адреса -> тіло відповіді
 
+static std::vector<std::string> g_urls;            // звернення до мережі
+static std::set<std::string> g_http_fail;          // адреси, що відповідають 503
+static bool g_reppw = false;
+static std::map<std::string, std::string> g_newest;   // "FwProduct:гілка" -> найновіша версія
+
 struct Health {
     HealthSrc src;
     bool ok;
@@ -84,6 +89,9 @@ struct Msg {
     std::string group;   // у групу
     uint8_t origin;
     std::vector<uint32_t> refs;
+    std::string chat;    // конкретний чат ("" — власнику і в групу)
+    uint8_t kb;
+    bool temp;
 };
 static std::vector<Msg> g_tg;                  // надіслані повідомлення
 static std::map<int, TgDoneCb> g_tg_cb;
@@ -130,6 +138,13 @@ esp_err_t storage_erase(const char *key)
 
 int https_get(const char *url, HttpsChunkCb cb, void *ctx, char *err, size_t err_size)
 {
+    g_urls.push_back(url);
+    if (g_http_fail.count(url)) {
+        if (err) {
+            snprintf(err, err_size, "HTTP 503");
+        }
+        return 503;
+    }
     auto it = g_web.find(url);
     std::string body;
     if (it != g_web.end()) {
@@ -162,7 +177,8 @@ bool telegram_send_ex(const TgSendOpts &o)
     if (g_tg_room != SIZE_MAX) {
         g_tg_room--;
     }
-    g_tg.push_back({o.html, o.html_group ? o.html_group : o.html, o.origin, std::vector<uint32_t>(o.refs, o.refs + o.nrefs)});
+    g_tg.push_back({o.html, o.html_group ? o.html_group : o.html, o.origin, std::vector<uint32_t>(o.refs, o.refs + o.nrefs),
+                    o.chat ? o.chat : "", o.kb, o.temp});
     if (!g_tg_later) {
         tg_deliver();
     }
@@ -179,13 +195,27 @@ bool telegram_send(const char *html, uint8_t targets)
 void health_report(HealthSrc src, bool ok, const char *err, bool fmt) { g_health.push_back({src, ok, fmt, err ? err : ""}); }
 void health_task_beat(HealthTask) {}
 void health_task_done(HealthTask) {}
-bool auth_has_reppw() { return false; }
+bool auth_has_reppw() { return g_reppw; }
 int64_t time_now() { return 1797900000; }
 bool time_is_synced() { return true; }
 static uint8_t g_fct_plat = kFctPlatAll;
 uint8_t fortios_fct_platforms() { return g_fct_plat; }
-void fortios_get_settings(FosSettings *out) { *out = {}; }
-bool fortios_branch_newest(int, int, int, char *, size_t, char *, size_t) { return false; }
+void fortios_get_settings(FosSettings *out)
+{
+    *out = {};
+    out->fct_plat = g_fct_plat;
+}
+bool fortios_branch_newest(int prod, int maj, int min, char *ver, size_t vs, char *note, size_t ns)
+{
+    char k[32];
+    snprintf(k, sizeof(k), "%d:%d.%d", prod, maj, min);
+    if (!g_newest.count(k)) {
+        return false;
+    }
+    util_copy(ver, vs, g_newest[k].c_str());
+    util_copy(note, ns, "");
+    return true;
+}
 void fortios_fct_plat_text(char *buf, size_t size) { util_copy(buf, size, ""); }
 int64_t fortios_ps_next_sec() { return -1; }
 
@@ -300,6 +330,18 @@ static void reset()
     s_set.min_cvss10 = 0;
     memset(s_rep.ver, 0, sizeof(s_rep.ver));
     g_fct_plat = kFctPlatAll;
+    g_urls.clear();
+    g_http_fail.clear();
+    g_newest.clear();
+    g_reppw = true;
+    for (RepCache &c : s_rcache) {
+        free(c.items);
+        c = {};
+    }
+    s_rd = {};
+    s_rep_retry_ms = 0;
+    s_rep_last_key = 0;
+    s_rep_last_ts = 0;
 }
 
 static std::string run_check()
@@ -1518,6 +1560,198 @@ static void test_list_rows()
     free(s);
 }
 
+// ---------------------------------------------------------------------------
+// Вразливості версії і звіт
+// ---------------------------------------------------------------------------
+struct Row {
+    std::string id;
+    int sev;            // 4 Critical … 1 Low
+    std::string title = "Buffer overflow in daemon";
+};
+
+static std::string list_url(const std::string &prod, const std::string &ver, int page)
+{
+    return std::string(cfg::kPsirtListUrl) + prod + "&version=" + ver + "&page=" + std::to_string(page);
+}
+
+// Сторінки списку FortiGuard (по 15 рядків) для продукту й версії
+static void set_list(const std::string &prod, const std::string &ver, const std::vector<Row> &rows)
+{
+    for (size_t page = 0; page * 15 <= rows.size(); page++) {
+        std::string h = "<html>";
+        for (size_t i = page * 15; i < rows.size() && i < page * 15 + 15; i++) {
+            h += "<div id=\"fwb_id_" + std::to_string(i) + "\"><b>" + rows[i].id + " " + rows[i].title +
+                 "</b><div class=\"cve\">CVE-2026-1</div>Published:<br>Dec 1, 2026<p><b> " + kSevName[rows[i].sev] +
+                 " </b></p></div>";
+        }
+        g_web[list_url(prod, ver, static_cast<int>(page) + 1)] = h + (page * 15 == rows.size() ? "No results" : "") + "</html>";
+    }
+}
+
+static std::vector<Row> make_rows(const std::string &pre, int crit, int high, int med, int low,
+                                  const std::string &title = "Buffer overflow in daemon")
+{
+    std::vector<Row> r;
+    const int c[5] = {0, low, med, high, crit};
+    for (int s = 1; s <= 4; s++) {   // порядок сторінки — не за рівнем
+        for (int i = 0; i < c[s]; i++) {
+            char id[20];
+            snprintf(id, sizeof(id), "FG-IR-%s-%d%02d", pre.c_str(), s, i);
+            r.push_back({id, s, title});
+        }
+    }
+    return r;
+}
+
+static void test_version_parse()
+{
+    const struct {
+        const char *text;
+        int prod;   // -1 — не відповідати
+        const char *ver;
+        uint8_t plat;
+    } t[] = {
+        {"FortiOS 6.0.12", kFortiOS, "6.0.12", 0},
+        {"fortios 6.0.12", kFortiOS, "6.0.12", 0},
+        {"  Forti OS   v6.0.12 \n", kFortiOS, "6.0.12", 0},
+        {"FortiGate 6.0.12", kFortiOS, "6.0.12", 0},
+        {"FORTIGATE V7.4.8", kFortiOS, "7.4.8", 0},
+        {"FortiSIEM 7.5.1", kFortiSiem, "7.5.1", 0},
+        {"FortiPAM 1.9.0", kFortiPam, "1.9.0", 0},
+        {"FortiSOAR 7.6.8", kFortiSoar, "7.6.8", 0},
+        {"FortiSwitch 7.6.2", kFortiSwitch, "7.6.2", 0},
+        {"FortiSwitchOS 7.6.2", kFortiSwitch, "7.6.2", 0},
+        {"FortiNAC 7.4.4", kFortiNac, "7.4.4", 0},
+        {"FortiNAC-F 7.4.4", kFortiNac, "7.4.4", 0},
+        {"fortinac f 7.4.4", kFortiNac, "7.4.4", 0},
+        {"FortiClient 7.4.3", kFortiClient, "7.4.3", 0},
+        {"FortiClient EMS 7.4.3", kFortiClient, "7.4.3", 8},
+        {"FortiClientEMS 7.4.3", kFortiClient, "7.4.3", 8},
+        {"FortiClientMac 7.4.3", kFortiClient, "7.4.3", 2},
+        {"FortiClient macOS 7.4.3", kFortiClient, "7.4.3", 2},
+        {"forticlient-linux 7.4.3", kFortiClient, "7.4.3", 4},
+        {"FortiClient Windows 7.4.3", kFortiClient, "7.4.3", 1},
+        {"FortiNAC 9.4.3", -1, "", 0},
+        {"FortiProxy 7.4.3", -1, "", 0},
+        {"FortiManager Cloud 7.4.7", -1, "", 0},
+        {"FortiWebManager 7.2.1", -1, "", 0},
+        {"FortiOS 7.4", -1, "", 0},
+        {"6.0.12", -1, "", 0},
+        {" 6.0.12", -1, "", 0},
+        {"v6.0.12", -1, "", 0},
+        {"FortiOS 7.4.8.1", -1, "", 0},
+        {"FortiOS 7.4.8.", -1, "", 0},
+        {"FortiOS 7..8", -1, "", 0},
+        {"FortiOS 7.4.x", -1, "", 0},
+        {"FortiOS 7.4.123456789", -1, "", 0},
+        {"FortiOS7.4.8", -1, "", 0},
+        {"оновили FortiOS 7.4.8", -1, "", 0},
+        {"FortiOS 7.4.8 вийшла", -1, "", 0},
+        {"FortiOS", -1, "", 0},
+        {"", -1, "", 0},
+    };
+    for (const auto &c : t) {
+        int prod = -1;
+        uint8_t plat = 0;
+        char ver[16] = "";
+        const bool ok = product_version_parse(c.text, &prod, &plat, ver, sizeof(ver));
+        if (ok != (c.prod >= 0) || (ok && (prod != c.prod || plat != c.plat || strcmp(ver, c.ver)))) {
+            printf("  «%s»\n", c.text);
+            CHECK(false);
+        } else {
+            g_pass++;
+        }
+    }
+}
+
+static void test_version_answer()
+{
+    reset();
+    s_rep_busy = false;
+    g_newest["0:7.4"] = "7.4.14";
+    set_list("FortiOS", "7.4.8", make_rows("26", 5, 5, 4, 3));
+    CHECK(psirt_ver_request("77", kFortiOS, 0, "7.4.8"));
+    CHECK_EQ_INT(g_tg.size(), 1);
+    const std::string t = g_tg.empty() ? "" : g_tg[0].text;
+    CHECK(t.rfind("<b>FortiOS 7.4.8</b>\nвразливостей: 17 (🔴 5 · 🟠 5 · 🟡 4 · 🟢 3)\n🔴 ", 0) == 0);
+    CHECK_EQ_INT(count(t, "\">FG-IR-26-"), 17);
+    CHECK(t.find("🔴") < t.find("🟠 <a") && t.find("🟠 <a") < t.find("🟡 <a") && t.find("🟡 <a") < t.find("🟢 <a"));
+    CHECK(has(t, "⬆️ Рекомендовано оновитися до <b>FortiOS 7.4.14</b> (найновіша в гілці 7.4)"));
+    CHECK(!g_tg.empty() && g_tg[0].chat == "77");
+    CHECK(!s_rep_busy && !s_ver_busy && !s_rd.seq);
+    // Удруге за 30 хв — з кешу
+    const size_t urls = g_urls.size();
+    CHECK_EQ_INT(urls, 2);
+    psirt_ver_request("77", kFortiOS, 0, "7.4.8");
+    CHECK_EQ_INT(g_urls.size(), urls);
+    CHECK(g_tg.size() == 2 && g_tg[1].text == t);
+    // Зайнято звітом
+    s_rep_busy = true;
+    CHECK(!psirt_ver_request("77", kFortiOS, 0, "7.4.8"));
+    s_ver_busy = true;
+    CHECK_EQ_INT(report_request("77", false), kRepReqVerBusy);
+    s_ver_busy = false;
+    CHECK_EQ_INT(report_request("77", false), kRepReqBusy);
+    s_rep_busy = false;
+}
+
+static void test_version_long()
+{
+    reset();
+    const std::string title(110, 'x');
+    set_list("FortiOS", "6.0.12", make_rows("25", 10, 30, 60, 30, title));
+    psirt_ver_request("77", kFortiOS, 0, "6.0.12");
+    CHECK_EQ_INT(g_tg.size(), 2);
+    int shown = 0;
+    for (const Msg &m : g_tg) {
+        CHECK(util_tg_visible_len(m.text.c_str()) <= cfg::kTgVisibleMax && m.text.size() < cfg::kTgMsgSize);
+        CHECK(has(m.text, "… і ще ") && has(m.text, "FortiOS&amp;version=6.0.12\">повний список"));
+        shown += count(m.text, "\">FG-IR-25-");
+    }
+    CHECK(shown > 20);
+    CHECK(g_tg.size() == 2 && !has(g_tg[0].text, "🟡 <a") && !has(g_tg[1].text, "🔴 <a") && has(g_tg[1].text, "🟡 <a"));
+    CHECK(!has(g_tg[0].text, "⬆️"));   // гілки плата не знає
+}
+
+static void test_version_none()
+{
+    reset();
+    psirt_ver_request("77", kFortiOS, 0, "9.9.9");
+    CHECK(g_tg.size() == 1 && g_tg[0].text == "За даними FortiGuard, для FortiOS 9.9.9 вразливостей немає. Перевірте, чи "
+                                              "правильно вказано версію.");
+    // Збій і сторінка, що не є списком
+    g_http_fail.insert(list_url("FortiOS", "9.9.8", 1));
+    psirt_ver_request("77", kFortiOS, 0, "9.9.8");
+    g_web[list_url("FortiOS", "9.9.7", 1)] = "<html>Just a moment…</html>";
+    psirt_ver_request("77", kFortiOS, 0, "9.9.7");
+    CHECK_EQ_INT(g_tg.size(), 3);
+    for (size_t i = 1; i < g_tg.size(); i++) {
+        CHECK_EQ_STR(g_tg[i].text, "❌ Не вдалося отримати дані з fortiguard.fortinet.com. Спробуйте пізніше.");
+    }
+}
+
+static void test_version_forticlient()
+{
+    reset();
+    g_newest["5:7.4"] = "7.4.5";
+    set_list("FortiClientEMS", "7.4.3", make_rows("24", 1, 0, 0, 80, std::string(110, 'y')));
+    psirt_ver_request("77", kFortiClient, 8, "7.4.3");
+    CHECK_EQ_INT(g_tg.size(), 2);
+    for (const std::string &u : g_urls) {
+        CHECK(has(u, "product=FortiClientEMS&"));
+    }
+    CHECK(!g_tg.empty() && has(g_tg[0].text, "<b>FortiClient (EMS) 7.4.3</b>") && has(g_tg[0].text, "7.4.5"));
+    CHECK(g_tg.size() == 2 && has(g_tg[1].text, "product=FortiClientEMS&amp;version=7.4.3\">повний список"));
+    // Без платформи — вибрані в налаштуваннях
+    reset();
+    g_fct_plat = 3;
+    set_list("FortiClientWindows", "7.4.3", {{"FG-IR-24-001", 4}, {"FG-IR-24-002", 3}});
+    set_list("FortiClientMac", "7.4.3", {{"FG-IR-24-002", 3}, {"FG-IR-24-003", 1}});
+    psirt_ver_request("77", kFortiClient, 0, "7.4.3");
+    CHECK(g_tg.size() == 1 && has(g_tg[0].text, "<b>FortiClient (Windows, macOS) 7.4.3</b>\nвразливостей: 3 "));
+    CHECK_EQ_INT(g_urls.size(), 2);
+}
+
 int main()
 {
     psirt_init();
@@ -1558,6 +1792,11 @@ int main()
         {"стрічка PSIRT: дати, обрив, не RSS", test_feed_parse},
         {"CSAF: заготовка, не JSON, обрив", test_csaf_bad},
         {"список FortiGuard: рядки на межі порцій", test_list_rows},
+        {"версія: розбір повідомлення", test_version_parse},
+        {"версія: відповідь, кеш, зайнято", test_version_answer},
+        {"версія: довгий перелік — два повідомлення", test_version_long},
+        {"версія: немає вразливостей, збій", test_version_none},
+        {"версія: платформи FortiClient", test_version_forticlient},
     };
     for (const auto &t : tests) {
         const int before = g_fail;

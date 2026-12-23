@@ -839,6 +839,9 @@ static esp_err_t h_report_send(httpd_req_t *req)
     if (rr == kRepReqSchedPending) {
         return json_err(req, "409 Conflict", "Плановий звіт ще надсилається — спробуйте пізніше");
     }
+    if (rr == kRepReqVerBusy) {
+        return json_err(req, "409 Conflict", "⏳ Попередній запит ще виконується — зачекайте.");
+    }
     if (rr != kRepReqOk) {
         return json_err(req, "409 Conflict", "Звіт уже формується");
     }

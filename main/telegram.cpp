@@ -1606,6 +1606,7 @@ static void build_help(char *buf, size_t size, bool owner)
             appendf(buf, size, &o, "/%s — %s%s\n", c.label, c.help, &c == last ? "" : ";");
         }
     }
+    appendf(buf, size, &o, "\n🔎 Вразливості версії — напишіть продукт і версію, наприклад FortiOS 7.4.8\n");
     appendf(buf, size, &o, "\n📦 <a href=\"https://github.com/%s\">Репозиторій проєкту на GitHub</a>\n", cfg::kOtaRepo);
     if (o > 0 && buf[o - 1] == '\n') {
         buf[o - 1] = '\0';
@@ -1850,6 +1851,8 @@ struct TgCtx {
     const char *from;     // id відправника ("" — невідомо)
 };
 
+static constexpr const char *kPrevBusy = "⏳ Попередній запит ще виконується — зачекайте.";
+
 static void report_reply(const TgCtx &c, bool minor, char *buf, size_t size)
 {
     if (!auth_has_reppw()) {
@@ -1860,6 +1863,9 @@ static void report_reply(const TgCtx &c, bool minor, char *buf, size_t size)
     switch (report_request(c.chat, minor)) {
     case kRepReqOk:
         snprintf(buf, size, "⏳ Формую %s…", minor ? "перелік вразливостей Medium і Low" : "звіт вразливостей");
+        break;
+    case kRepReqVerBusy:
+        snprintf(buf, size, "%s", kPrevBusy);
         break;
     case kRepReqSchedPending:
         snprintf(buf, size, "⏳ Плановий звіт ще надсилається — спробуйте, щойно він надійде");
@@ -2539,6 +2545,25 @@ static void handle_command(const char *chat, const char *text, int64_t msg_id, b
     respond(act, arg, c, what);
 }
 
+// «FortiOS 6.0.12» — вразливості цієї версії; на інший текст бот не відповідає
+static void handle_version(const char *chat, const char *text)
+{
+    int prod;
+    uint8_t plat;
+    char ver[16];
+    if (!product_version_parse(text, &prod, &plat, ver, sizeof(ver))) {
+        return;
+    }
+    if (!psirt_ver_request(chat, prod, plat, ver)) {
+        send_temp(chat, kPrevBusy);
+        return;
+    }
+    // Відповідь іде через чергу, яку розбирає ця сама задача, тож це повідомлення — завжди перше
+    char buf[160];
+    snprintf(buf, sizeof(buf), "🔎 Шукаю вразливості %s %s…", kProducts[prod].name, ver);
+    send_temp(chat, buf);
+}
+
 // Мітка кнопки → дія:
 //   "f:N" / "c:N" — актуальні релізи / останні вразливості групи N (кнопки під /Firmware і /CVE);
 //   "r:h" / "r:l" — звіт Critical/High / Medium/Low (під /Report і під самим звітом);
@@ -2870,6 +2895,8 @@ static void process_updates(const char *rx, bool trunc)
         }
         if (text[0] == '/') {
             handle_command(chat_s, text, msg_id, sender_owner, from_s);
+        } else {
+            handle_version(chat_s, text);
         }
     }
     cJSON_Delete(root);

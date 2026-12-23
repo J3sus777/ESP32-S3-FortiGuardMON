@@ -100,6 +100,16 @@ void psirt_filter_text(char *buf, size_t size) { util_copy(buf, size, "CF"); }
 void psirt_recent_text(int, char *buf, size_t size) { util_copy(buf, size, "RECENT"); }
 void psirt_reset_history() {}
 bool psirt_sev_request(const char *, int, int) { return true; }
+static std::vector<std::string> g_ver;   // запити версії: "чат:продукт:платформа:версія"
+static bool g_ver_busy = false;
+bool psirt_ver_request(const char *chat, int prod, uint8_t plat, const char *ver)
+{
+    if (g_ver_busy) {
+        return false;
+    }
+    g_ver.push_back(std::string(chat) + ":" + kProducts[prod].name + ":" + std::to_string(plat) + ":" + ver);
+    return true;
+}
 bool psirt_test_burst(int) { return true; }
 int psirt_test_forget(int) { return 0; }
 int psirt_test_rev(int) { return 0; }
@@ -790,6 +800,31 @@ static void test_guard_limit()
     CHECK(!visible(kGroup, id));
 }
 
+static void test_version()
+{
+    reset();
+    say(kGroup, kAnna, "FortiOS 6.0.12");
+    dm(kOwner, "forticlient ems v7.4.3");
+    say(kGroup, kAnonBot, "FortiNAC 7.4.4", 0, true);
+    CHECK(g_ver == (std::vector<std::string>{std::string(kGroup) + ":FortiOS:0:6.0.12", std::string(kOwner) + ":FortiClient:8:7.4.3",
+                                             std::string(kGroup) + ":FortiNAC-F:0:7.4.4"}));
+    CHECK_EQ_INT(sent(kGroup, "🔎 Шукаю вразливості FortiOS 6.0.12…"), 1);
+    CHECK_EQ_INT(sent(kOwner, "🔎 Шукаю вразливості FortiClient 7.4.3…"), 1);
+    const int n = sent_total(kGroup);
+    say(kGroup, kAnna, "оновили FortiOS 7.4.8");
+    say(kGroup, kAnna, "FortiProxy 7.4.3");
+    dm(kAnna, "FortiOS 6.0.12");
+    CHECK_EQ_INT(sent_total(kGroup), n);
+    CHECK_EQ_INT(sent_total(kAnna), 0);
+    CHECK_EQ_INT(g_ver.size(), 3);
+    g_ver_busy = true;
+    say(kGroup, kAnna, "FortiOS 6.0.12");
+    CHECK_EQ_INT(sent(kGroup, "⏳ Попередній запит ще виконується — зачекайте."), 1);
+    g_ver_busy = false;
+    dm(kOwner, "/info");
+    CHECK_EQ_INT(sent(kOwner, "🔎 Вразливості версії — напишіть продукт і версію, наприклад FortiOS 7.4.8"), 1);
+}
+
 int main()
 {
     g_nvs["tg_token"] = std::string("T\0", 2);
@@ -814,6 +849,7 @@ int main()
         {"видалення пароля: збій мережі, 5xx, 429, перезапуск", test_leak_retry},
         {"видалення пароля: Telegram відмовив", test_leak_refused},
         {"PIN-код збігається з паролем звіту", test_pin},
+        {"«продукт версія» у чаті", test_version},
         {"стеження: не більше 20 перевірок на хвилину", test_guard_limit},
     };
     for (const auto &t : tests) {

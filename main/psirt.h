@@ -59,10 +59,14 @@ enum RepReq {
     kRepReqOk,             // формування запущено
     kRepReqBusy,           // звіт уже формується
     kRepReqSchedPending,   // плановий звіт сформовано, його частини ще доставляються — ручний перервав би відстеження
+    kRepReqVerBusy,        // виконується запит вразливостей версії (psirt_ver_request)
     kRepReqNoPw,           // не задано пароль звіту (auth_has_reppw: без нього звіт не надсилається нікому)
 };
 // Сформувати звіт: minor=false — Critical і High, true — Medium і Low. chat == nullptr — власнику і в групу
 RepReq report_request(const char *chat, bool minor);
+// Вразливості версії продукту («FortiOS 6.0.12») — у фоні, відповідь у chat. plat — біт платформи FortiClient (0 —
+// вибрані в налаштуваннях). false — виконується звіт або попередній такий запит
+bool psirt_ver_request(const char *chat, int prod, uint8_t plat, const char *ver);
 // Останні cfg::kSevListMax вразливостей продукту одного рівня (lvl: 4 Critical, 3 High, 2 Medium, 1 Low) з
 // fortiguard.fortinet.com — у фоні, відповідь у chat. false — попередній такий запит ще виконується
 bool psirt_sev_request(const char *chat, int prod, int lvl);
