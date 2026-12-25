@@ -334,6 +334,18 @@ static void known_add(uint32_t h)
     s_known[s_known_n++] = h;
 }
 
+// Запис знову у стрічці або на docs.fortinet.com — у кінець списку: витісняються ті, яких давно не видно (під Guard)
+static void known_touch(uint32_t h)
+{
+    for (uint32_t i = 0; i < s_known_n; i++) {
+        if (s_known[i] == h) {
+            memmove(&s_known[i], &s_known[i + 1], (s_known_n - i - 1) * sizeof(uint32_t));
+            s_known[s_known_n - 1] = h;
+            return;
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Сповіщення «в дорозі»: поставлено в чергу Telegram, доставку ще не підтверджено (під Guard). Відомим запис стає
 // лише в колбеку fos_tg_done; після перезапуску посеред доставки наступна перевірка знайде його у стрічці знову
@@ -2876,6 +2888,14 @@ static bool check_releases(char *t, size_t tsize)
         return false;
     }
     eol_remind(text);
+    {
+        // До обробки всіх груп: інакше новий реліз одного продукту витіснив би запис іншого, до якого черга ще не дійшла.
+        // У NVS порядок потрапить разом із наступним новим релізом, а після перезапуску відновиться першою перевіркою
+        Guard g;
+        for (int i = n - 1; i >= 0; i--) {
+            known_touch(items[i].hash);
+        }
+    }
     t[0] = '\0';
     for (int grp = 0; grp < kProductCount; grp++) {
         char part[200];

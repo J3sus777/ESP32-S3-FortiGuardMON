@@ -657,6 +657,91 @@ static void test_doc_links()
     free(s);
 }
 
+// ---------------------------------------------------------------------------
+// 4. Історія відомих релізів: давні гілки, яких немає у стрічці, не витісняються
+// ---------------------------------------------------------------------------
+static std::string doc_links(const std::string &product, const std::vector<std::string> &branches)
+{
+    std::string o = "<html>";
+    for (const std::string &b : branches) {
+        o += "<a href=\"/product/" + product + "/" + b + "\">" + b + "</a>";
+    }
+    return o + "</html>";
+}
+
+// Гілки FortiSwitchOS, FortiClient, FortiNAC-F і FortiSIEM — лише на docs.fortinet.com
+static void set_docs()
+{
+    g_web[std::string(cfg::kFswDocsUrl) + "7.6"] = "<a href=\"/document/fortiswitch/7.6.4/fortiswitchos-release-notes\">RN</a>";
+    g_web[std::string(cfg::kFswDocsUrl) + "7.0"] = "<a href=\"/document/fortiswitch/7.0.9/release-notes\">RN</a>";
+    g_web[cfg::kFctDocsUrl] = doc_links("forticlient", {"7.4", "7.2"});
+    g_web[std::string(cfg::kFctDocsUrl) + "7.4"] = "<a href=\"/document/forticlient/7.4.5/windows-release-notes\">RN</a>";
+    g_web[std::string(cfg::kFctDocsUrl) + "7.2"] = "<a href=\"/document/forticlient/7.2.12/ems-release-notes\">RN</a>";
+    g_web[cfg::kNacDocsUrl] = doc_links("fortinac-f", {"7.4", "7.2"});
+    g_web[std::string(cfg::kNacDocsUrl) + "7.4"] = "<a href=\"/document/fortinac-f/7.4.4/release-notes\">RN</a>";
+    g_web[std::string(cfg::kNacDocsUrl) + "7.2"] = "<a href=\"/document/fortinac-f/7.2.9/release-notes\">RN</a>";
+    g_web[cfg::kSiemDocsUrl] = doc_links("fortisiem", {"7.5", "7.4"});
+    g_web[std::string(cfg::kSiemDocsUrl) + "7.5"] = "<a href=\"/document/fortisiem/7.5.1/release-notes\">RN</a>";
+    g_web[std::string(cfg::kSiemDocsUrl) + "7.4"] = "<a href=\"/document/fortisiem/7.4.2/release-notes\">RN</a>";
+    for (auto &w : g_web) {
+        w.second += std::string(1000, ' ');   // посилання — не в останніх байтах сторінки
+    }
+}
+
+static void known_run(bool with_reboot)
+{
+    constexpr int kOld = 8;     // версій з docs.fortinet.com
+    reset();
+    set_docs();
+    // FortiOS 7.0 — щоб плата шукала FortiSwitchOS 7.0; решта стрічки — останні 30 релізів
+    const Fw old_fos = {"FortiOS 7.0.17", "B0700", "01 Sep 2026 10:00:00"};
+    std::vector<std::string> names;
+    for (int i = 0; i < 30 + 300; i++) {
+        names.push_back(std::string(i % 2 ? "FortiWeb 8.0." : "FortiManager 7.6.") + std::to_string(i));
+    }
+    auto feed_at = [&](int last) {
+        std::vector<Fw> v;
+        for (int i = last; i > last - 30; i--) {
+            v.push_back({names[i].c_str(), "B1234", "01 Oct 2026 10:00:00"});
+        }
+        v.push_back(kFos);
+        v.push_back(old_fos);
+        set_fw(v);
+    };
+    feed_at(29);
+    do_check(1);
+    CHECK_EQ_INT(s_known_n, 30 + 2 + kOld);
+    for (uint32_t i = 0; s_known_n < cfg::kFosKnownMax; i++) {   // список повний
+        known_add(0xF0000000u + i);
+    }
+    save_known();
+    int wrong = 0;
+    for (int i = 30; i < 330; i++) {
+        g_now += 86400;
+        g_timer_us += 86400LL * 1000000;
+        if (with_reboot) {
+            reboot();
+        }
+        clear_tg();
+        feed_at(i);
+        do_check(1);
+        int fw = 0, right = 0;
+        for (const Msg &m : g_tg) {
+            fw += m.origin == kTgOrigFw;
+            right += m.origin == kTgOrigFw && has(m.text, "Новий реліз " + names[i] + "</b>");
+        }
+        wrong += fw != 1 || right != 1;
+    }
+    CHECK_EQ_INT(wrong, 0);
+    CHECK_EQ_INT(s_known_n, cfg::kFosKnownMax);
+}
+
+static void test_known_old_branches()
+{
+    known_run(false);
+    known_run(true);
+}
+
 int main()
 {
     setenv("TZ", cfg::kTimezone, 1);
@@ -674,6 +759,7 @@ int main()
         {"стрічка прошивок", test_feed},
         {"Product Lifecycle: дати й межі порцій", test_lifecycle},
         {"docs.fortinet.com: посилання на межі порцій", test_doc_links},
+        {"давні гілки з docs: без повторного «Новий реліз»", test_known_old_branches},
     };
     for (const auto &t : tests) {
         const int before = g_fail;
