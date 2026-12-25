@@ -1972,7 +1972,7 @@ static void test_report_full()
     CHECK_EQ_INT(ids.size(), 140);
     CHECK_EQ_INT(std::set<std::string>(g_urls.begin(), g_urls.end()).size(), g_urls.size());
     CHECK_EQ_INT(count(t, "📊 <b>Загальний звіт"), 1);
-    CHECK_EQ_INT(count(t, "📋 <b>Вразливості Medium і Low"), 1);
+    CHECK_EQ_INT(count(t, "📋 <b>Вразливості Medium та Low"), 1);
     CHECK_EQ_INT(count(t, "<b>Потребує оновлення</b>"), 1);
     CHECK(!g_tg.empty() && !g_tg.back().text.rfind("<b>Потребує оновлення</b>\n", 0));
     const size_t cut = t.find("📋 <b>");

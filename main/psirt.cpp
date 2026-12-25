@@ -3324,7 +3324,7 @@ static bool rep_build(RepKind kind, bool sched)
         if (brief) {
             snprintf(msg, cfg::kTgMsgSize, "<b>Потребує оновлення</b>\n");
         } else if (minor) {
-            snprintf(msg, cfg::kTgMsgSize, "📋 <b>Вразливості Medium і Low</b> · %s\n", today);
+            snprintf(msg, cfg::kTgMsgSize, "📋 <b>Вразливості Medium та Low</b> · %s\n", today);
         } else {
             snprintf(msg, cfg::kTgMsgSize,
                      "📊 <b>Загальний звіт вразливостей</b> · %s · %s\n"

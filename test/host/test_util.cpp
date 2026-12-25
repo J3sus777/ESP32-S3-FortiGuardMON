@@ -130,7 +130,7 @@ static void test_visible_len()
 // Звіт із 72 рядків: 🟡 <a href=…>FG-IR-25-NNN</a> <назва 90–119 символів> · CVE-2025-NNNNN
 static std::string make_report(int lines)
 {
-    std::string s = "📋 <b>Вразливості Medium і Low</b> · 21.12.2026\n\n<b>FortiOS 7.4.8</b>\n"
+    std::string s = "📋 <b>Вразливості Medium та Low</b> · 21.12.2026\n\n<b>FortiOS 7.4.8</b>\n"
                     "вразливостей: 72 (🔴 0 · 🟠 0 · 🟡 40 · 🟢 32)\n";
     static const char *const kWords[] = {"Improper", "neutralization", "of", "input", "during", "web", "page",
                                          "generation", "in", "FortiOS", "SSL-VPN", "allows", "remote", "attacker",
