@@ -74,7 +74,8 @@ static std::map<std::string, std::string> g_web;   // адреса -> тіло �
 static std::vector<std::string> g_urls;            // звернення до мережі
 static std::set<std::string> g_http_fail;          // адреси, що відповідають 503
 static bool g_reppw = false;
-static std::map<std::string, std::string> g_newest;   // "FwProduct:гілка" -> найновіша версія
+static std::map<std::string, std::string> g_newest;   // "FwProduct:гілка" -> найновіша версія ("" — невідома)
+static std::map<std::string, std::string> g_note;     // … -> «гілка застаріла: …» / «підтримка до …»
 
 struct Health {
     HealthSrc src;
@@ -214,7 +215,7 @@ bool fortios_branch_newest(int prod, int maj, int min, char *ver, size_t vs, cha
         return false;
     }
     util_copy(ver, vs, g_newest[k].c_str());
-    util_copy(note, ns, "");
+    util_copy(note, ns, g_note[k].c_str());
     return true;
 }
 void fortios_fct_plat_text(char *buf, size_t size) { util_copy(buf, size, ""); }
@@ -306,6 +307,7 @@ static void set_feed(const std::vector<FeedItem> &items)
 static void reset()
 {
     g_web.clear();
+    g_note.clear();
     g_health.clear();
     g_tg.clear();
     g_tg_done = 0;
@@ -1801,6 +1803,8 @@ static void set_report()
     set_list("FortiManager", "7.6.1", make_rows("14", 4, 4, 8, 7));
     set_list("FortiManager", "7.4.3", make_rows("15", 2, 5, 6, 5));
     set_list("FortiSIEM", "7.5.1", {});
+    g_newest = {{"0:7.4", "7.4.14"}, {"0:7.2", "7.2.11"}, {"9:8.0", "8.0.5"}, {"7:7.6", "7.6.4"}, {"7:7.4", "7.4.3"}, {"11:7.5", "7.5.1"}};
+    g_note = {{"0:7.2", "гілка застаріла: підтримку завершено 30.09.2026"}, {"7:7.6", "підтримка до 25.01.2029"}};
 }
 
 static std::string all_text()
@@ -1810,6 +1814,148 @@ static std::string all_text()
         t += m.text;
     }
     return t;
+}
+
+// Короткий звіт, яким він має бути за звітом Critical/High: ті самі блоки без рядків вразливостей
+static std::string brief_of(const std::string &high)
+{
+    std::string o;
+    for (size_t p = high.find("\n<b>"); p != std::string::npos;) {
+        const size_t e = high.find("\n\n<b>", p + 1);
+        const std::string blk = high.substr(p + 1, e == std::string::npos ? e : e + 1 - p - 1);
+        std::string kept;
+        for (size_t a = 0; a < blk.size();) {
+            const size_t nl = blk.find('\n', a);
+            const std::string line = blk.substr(a, nl - a);
+            if (line.rfind("🔴 <a", 0) && line.rfind("🟠 <a", 0) && line.rfind("… і ще", 0)) {
+                kept += line + "\n";
+            }
+            a = nl == std::string::npos ? blk.size() : nl + 1;
+        }
+        if (has(kept, "⬆️") || has(kept, "⚠️") || has(kept, "❌")) {
+            o += "\n" + kept;
+        }
+        p = e == std::string::npos ? e : e + 1;
+    }
+    return o.empty() ? "✅ Рекомендацій щодо оновлення немає" : "<b>Потребує оновлення</b>\n" + o;
+}
+
+static std::string run_report(RepKind kind)
+{
+    g_tg.clear();
+    g_tg_done = 0;
+    CHECK_EQ_INT(report_request("77", kind), kRepReqOk);
+    return all_text();
+}
+
+static void test_brief_exact()
+{
+    set_report();
+    memset(s_rep.ver, 0, sizeof(s_rep.ver));
+    util_copy(s_rep.ver[kFortiOS], sizeof(s_rep.ver[0]), "7.2.12, 7.4.14");
+    util_copy(s_rep.ver[kFortiAnalyzer], sizeof(s_rep.ver[0]), "7.4.12");
+    util_copy(s_rep.ver[kFortiPam], sizeof(s_rep.ver[0]), "1.9.3");
+    set_list("FortiOS", "7.2.12", make_rows("11", 4, 3, 19, 13));
+    set_list("FortiOS", "7.4.14", make_rows("12", 1, 0, 2, 0));   // найновіша версія чинної гілки — не показувати
+    set_list("FortiAnalyzer", "7.4.12", make_rows("13", 0, 0, 1, 1));
+    g_newest["0:7.2"] = "7.2.14";
+    g_newest["10:7.4"] = "7.4.13";
+    g_newest["12:1.9"] = "1.9.3";
+    g_http_fail = {list_url("FortiPAM", "1.9.3", 1)};
+    const std::string want =
+        "<b>Потребує оновлення</b>\n"
+        "\n<b>FortiOS 7.2.12</b>\n"
+        "вразливостей: 39 (🔴 4 · 🟠 3 · 🟡 19 · 🟢 13)\n"
+        "⬆️ Рекомендовано оновитися до <b>FortiOS 7.2.14</b> (найновіша в гілці 7.2)\n"
+        "⚠️ гілка застаріла: підтримку завершено 30.09.2026 — варто перейти на новішу гілку\n"
+        "\n<b>FortiAnalyzer 7.4.12</b>\n"
+        "вразливостей: 2 (🔴 0 · 🟠 0 · 🟡 1 · 🟢 1)\n"
+        "✅ Critical та High відсутні\n"
+        "⬆️ Рекомендовано оновитися до <b>FortiAnalyzer 7.4.13</b> (найновіша в гілці 7.4)\n"
+        "\n<b>FortiPAM 1.9.3</b>\n"
+        "❌ Не вдалося отримати дані з fortiguard.fortinet.com\n";
+    CHECK_EQ_STR(run_report(kRepUpdate), want);
+    CHECK(g_tg.size() == 1 && g_tg[0].temp && !g_tg[0].kb && g_tg[0].chat == "77");
+    CHECK_EQ_STR(brief_of(run_report(kRepHigh)), want);
+    // Кнопка: ті самі сторінки, що й для Critical/High, — з кешу
+    const size_t urls = g_urls.size();
+    run_report(kRepUpdate);
+    CHECK_EQ_INT(g_urls.size(), urls + 1);   // лише невдала FortiPAM
+}
+
+static void test_brief_rules()
+{
+    // Шість версій: блоки — як у Critical/High; у повному — останнє повідомлення
+    set_report();
+    std::string brief = run_report(kRepUpdate);
+    CHECK_EQ_STR(brief, brief_of(run_report(kRepHigh)));
+    CHECK(has(brief, "FortiOS 7.4.8</b>") && has(brief, "FortiOS 7.2.11</b>") && has(brief, "FortiManager 7.6.1</b>"));
+    CHECK(has(brief, "✅ Це найновіша версія гілки 7.2\n⚠️ гілка застаріла"));
+    CHECK(!has(brief, "FortiWeb") && !has(brief, "7.4.3") && !has(brief, "FortiSIEM"));
+    CHECK(!has(brief, "FG-IR") && !has(brief, "Critical та High відсутні"));
+    run_report(kRepFull);
+    CHECK_EQ_STR(g_tg.back().text, brief);
+    // Неповні дані — навіть якщо версія найновіша
+    set_report();
+    memset(s_rep.ver, 0, sizeof(s_rep.ver));
+    util_copy(s_rep.ver[kFortiOS], sizeof(s_rep.ver[0]), "7.4.14");
+    set_list("FortiOS", "7.4.14", make_rows("11", 4, 5, 15, 15));
+    g_web[list_url("FortiOS", "7.4.14", 2)] = "<html>Just a moment…</html>";
+    brief = run_report(kRepUpdate);
+    CHECK(has(brief, "<b>FortiOS 7.4.14</b>") && has(brief, "перелік може бути неповним") && has(brief, "✅ Це найновіша версія"));
+    CHECK_EQ_STR(brief, brief_of(run_report(kRepHigh)));
+    // Показувати нічого — один рядок і на кнопку, і в повному звіті
+    set_report();
+    memset(s_rep.ver, 0, sizeof(s_rep.ver));
+    util_copy(s_rep.ver[kFortiWeb], sizeof(s_rep.ver[0]), "8.0.5");
+    CHECK_EQ_STR(run_report(kRepUpdate), "✅ Рекомендацій щодо оновлення немає");
+    CHECK_EQ_INT(g_tg.size(), 1);
+    run_report(kRepFull);
+    CHECK_EQ_STR(g_tg.back().text, "✅ Рекомендацій щодо оновлення немає");
+    // Давні гілки: найновішої версії плата не знає
+    util_copy(s_rep.ver[kFortiOS], sizeof(s_rep.ver[0]), "7.0.17, 6.4.15");
+    set_list("FortiOS", "7.0.17", make_rows("11", 1, 0, 0, 0));
+    set_list("FortiOS", "6.4.15", make_rows("12", 0, 2, 0, 0));
+    g_newest["0:7.0"] = g_newest["0:6.4"] = "";
+    g_note["0:7.0"] = "гілка застаріла: підтримку завершено 30.09.2025";
+    g_note["0:6.4"] = "гілка застаріла: підтримку завершено";
+    brief = run_report(kRepUpdate);
+    CHECK_EQ_STR(brief, "<b>Потребує оновлення</b>\n"
+                        "\n<b>FortiOS 7.0.17</b>\nвразливостей: 1 (🔴 1 · 🟠 0 · 🟡 0 · 🟢 0)\n"
+                        "⚠️ гілка застаріла: підтримку завершено 30.09.2025 — варто перейти на новішу гілку\n"
+                        "\n<b>FortiOS 6.4.15</b>\nвразливостей: 2 (🔴 0 · 🟠 2 · 🟡 0 · 🟢 0)\n"
+                        "⚠️ гілка застаріла: підтримку завершено — варто перейти на новішу гілку\n");
+    CHECK_EQ_STR(brief, brief_of(run_report(kRepHigh)));
+    // Версій не задано — наявний текст
+    memset(s_rep.ver, 0, sizeof(s_rep.ver));
+    CHECK(has(run_report(kRepUpdate), "Версії вашого обладнання не задано") && g_tg.size() == 1);
+}
+
+static void test_brief_33()
+{
+    set_report();
+    for (int p = 0; p < kProductCount; p++) {
+        util_copy(s_rep.ver[p], sizeof(s_rep.ver[0]), "7.4.1, 7.2.2, 7.0.3");
+        for (const char *b : {"7.4", "7.2", "7.0"}) {
+            const std::string k = std::to_string(rep_fw_prod(p, g_fct_plat)) + ":" + b;
+            g_newest[k] = std::string(b) + ".19";
+            g_note[k] = "гілка застаріла: немає релізів понад 12 міс., останній — 7.4.19 від ≈01.01.2025";
+        }
+    }
+    run_report(kRepUpdate);
+    CHECK(g_tg.size() > 1);
+    const std::string t = all_text();
+    CHECK_EQ_INT(count(t, "<b>Потребує оновлення</b>"), 1);
+    CHECK_EQ_INT(t.find("<b>Потребує оновлення</b>\n\n<b>"), 0);
+    CHECK_EQ_INT(count(t, "⬆️"), 33);
+    for (const ProductInfo &p : kProducts) {
+        for (const char *v : {"7.4.1", "7.2.2", "7.0.3"}) {
+            CHECK_EQ_INT(count(t, "<b>" + std::string(p.name) + " " + v + "</b>\n"), 1);
+        }
+    }
+    for (const Msg &m : g_tg) {
+        CHECK(util_tg_visible_len(m.text.c_str()) <= 4096 && m.text.size() < cfg::kTgMsgSize);
+    }
 }
 
 static void test_report_full()
@@ -1827,6 +1973,8 @@ static void test_report_full()
     CHECK_EQ_INT(std::set<std::string>(g_urls.begin(), g_urls.end()).size(), g_urls.size());
     CHECK_EQ_INT(count(t, "📊 <b>Загальний звіт"), 1);
     CHECK_EQ_INT(count(t, "📋 <b>Вразливості Medium і Low"), 1);
+    CHECK_EQ_INT(count(t, "<b>Потребує оновлення</b>"), 1);
+    CHECK(!g_tg.empty() && !g_tg.back().text.rfind("<b>Потребує оновлення</b>\n", 0));
     const size_t cut = t.find("📋 <b>");
     CHECK(cut != std::string::npos && t.rfind("🔴 <a") < cut && t.rfind("🟠 <a") < cut && t.find("🟡 <a") > cut && t.find("🟢 <a") > cut);
     CHECK(g_beats >= 12);
@@ -1840,6 +1988,7 @@ static void test_report_full()
     report_request("77", kRepHigh);
     CHECK(!g_tg.empty() && g_tg.back().kb == kTgKbReportLow);
     report_request("77", kRepLow);
+    report_request("77", kRepUpdate);
     CHECK_EQ_STR(all_text(), t);
     CHECK_EQ_INT(g_tg.size(), full.size());
 }
@@ -1852,7 +2001,7 @@ static void test_report_no_minor()
     set_list("FortiWeb", "8.0.5", make_rows("13", 2, 3, 0, 0));
     report_request("77", kRepFull);
     std::string t = all_text();
-    CHECK_EQ_INT(g_tg.size(), 1);
+    CHECK_EQ_INT(g_tg.size(), 2);   // Critical/High і короткий
     CHECK(has(t, "\n✅ Medium та Low відсутні\n") && !has(t, "📋"));
     // Дані неповні — друга половина є
     g_tg.clear();
@@ -1870,8 +2019,8 @@ static void test_report_failed_version()
     g_http_fail = {bad, part};
     report_request("77", kRepFull);
     std::string t = all_text();
-    CHECK_EQ_INT(count(t, "<b>FortiWeb 8.0.5</b>\n❌ Не вдалося отримати дані"), 2);
-    CHECK_EQ_INT(count(t, "перелік може бути неповним"), 2);
+    CHECK_EQ_INT(count(t, "<b>FortiWeb 8.0.5</b>\n❌ Не вдалося отримати дані"), 3);   // обидві половини і короткий
+    CHECK_EQ_INT(count(t, "перелік може бути неповним"), 3);
     CHECK_EQ_INT(std::count(g_urls.begin(), g_urls.end(), bad), 1);
     CHECK_EQ_INT(std::count(g_urls.begin(), g_urls.end(), part), 1);
     // Наступний звіт пробує знову
@@ -1899,7 +2048,7 @@ static void test_report_bad_page()
         const std::string good = g_web[p2];
         g_web[p2] = "<html>Just a moment…</html>";
         report_request("77", kind);
-        CHECK_EQ_INT(count(all_text(), mark), kind == kRepFull ? 2 : 1);
+        CHECK_EQ_INT(count(all_text(), mark), kind == kRepFull ? 3 : 1);   // повний — у половинах і в короткому
         CHECK(has(all_text(), "вразливостей: 15 "));
         CHECK_EQ_INT(std::count(g_urls.begin(), g_urls.end(), p2), 1);
         CHECK(std::any_of(g_health.begin(), g_health.end(), [](const Health &h) { return h.src == kSrcPsirtList && !h.ok && h.fmt; }));
@@ -1945,7 +2094,7 @@ static void test_report_sched()
     CHECK(has(all_text(), "щоденний") && has(all_text(), "📋"));
     CHECK(!g_tg.empty() && g_tg[0].chat.empty());
     // Доставлено все, крім останньої частини, — і перезапуск: звіт приходить знову
-    const Msg last = g_tg.back();
+    CHECK(has(g_tg.back().text, "<b>Потребує оновлення</b>"));
     g_tg.pop_back();
     tg_deliver();
     CHECK(!g_nvs.count("rep_key"));
@@ -2006,6 +2155,9 @@ int main()
         {"версія: платформи FortiClient", test_version_forticlient},
         {"звіт: повний і половини", test_report_full},
         {"звіт: Medium/Low немає", test_report_no_minor},
+        {"короткий звіт: текст", test_brief_exact},
+        {"короткий звіт: які версії показувати", test_brief_rules},
+        {"короткий звіт: 33 версії", test_brief_33},
         {"звіт: версія не завантажилась", test_report_failed_version},
         {"звіт: друга сторінка — не список", test_report_bad_page},
         {"звіт: вік кешу", test_report_cache_age},

@@ -2923,7 +2923,8 @@ void psirt_init()
 // ===========================================================================
 // Загальний звіт вразливостей за версіями обладнання. Дані — список fortiguard.fortinet.com/psirt?product=X&version=V
 // (FortiGuard сам відбирає оголошення, що зачіпають версію): номер, назва, CVE, рівень. Плановий звіт — повний: спершу
-// Critical і High (+ рекомендована версія — найновіша в гілці), потім Medium і Low; за запитом — і кожна половина окремо.
+// Critical і High (+ рекомендована версія — найновіша в гілці), потім Medium і Low, наприкінці — короткий («Потребує
+// оновлення»: ті самі блоки без рядків вразливостей); за запитом — і кожна частина окремо.
 // ===========================================================================
 static_assert(sizeof(ReportSettings::ver[0]) == cfg::kRepVerLen, "kRepVerLen");
 
@@ -3202,8 +3203,9 @@ struct RepVer {
 };
 
 // Блок версії: лічильники, вразливості рівнів hi…lo (4 — Critical … 1 — Low), «… і ще N», advice — порада оновитися.
-// Повертає, скільки не вмістилося
-static int rep_block(char *blk, const RepVer &r, int hi, int lo, bool advice)
+// brief (короткий звіт) — той самий блок без рядків вразливостей; *brief = true, якщо версію слід показати: є порада
+// оновитися, гілка застаріла або дані неповні. Повертає, скільки не вмістилося
+static int rep_block(char *blk, const RepVer &r, int hi, int lo, bool advice, bool *brief = nullptr)
 {
     int cnt[5] = {};
     for (int i = 0; i < r.n; i++) {
@@ -3214,11 +3216,13 @@ static int rep_block(char *blk, const RepVer &r, int hi, int lo, bool advice)
     if (r.partial) {
         util_append(blk, cfg::kTgMsgSize, "⚠️ <i>Частину даних отримати не вдалося — перелік може бути неповним</i>\n");
     }
-    int shown = 0, hidden = 0;
+    bool attention = r.partial;
+    int found = 0, hidden = 0;
     // Блок версії — не більше kTgVisibleMax − 300 видимих символів (запас на рекомендацію й «… і ще N»)
     size_t blk_vis = util_tg_visible_len(blk);
     for (int want = hi; want >= lo; want--) {
-        for (int i = 0; i < r.n; i++) {
+        found += cnt[want];
+        for (int i = 0; i < r.n && !brief; i++) {
             const Recent &a = r.all[i];
             if (a.sev != want) {
                 continue;
@@ -3233,7 +3237,6 @@ static int rep_block(char *blk, const RepVer &r, int hi, int lo, bool advice)
             if (strlen(blk) + strlen(line) + 400 < cfg::kTgMsgSize && blk_vis + lv <= cfg::kTgVisibleMax - 300) {
                 util_append(blk, cfg::kTgMsgSize, "%s", line);
                 blk_vis += lv;
-                shown++;
             } else {
                 hidden++;
             }
@@ -3244,7 +3247,7 @@ static int rep_block(char *blk, const RepVer &r, int hi, int lo, bool advice)
         util_append(blk, cfg::kTgMsgSize, "… і ще %d — <a href=\"%s%s&amp;version=%s\">повний список</a>\n", hidden,
                     cfg::kPsirtListUrl, kProducts[r.p].fgd[rep_fw_prod(r.p, r.plat) - kProducts[r.p].first], r.ver);
     }
-    if (!shown && !hidden) {
+    if (!found) {
         util_append(blk, cfg::kTgMsgSize, "✅ %s відсутні\n", lo >= 3 ? "Critical та High" : "Medium та Low");
     }
     if (advice) {
@@ -3252,16 +3255,23 @@ static int rep_block(char *blk, const RepVer &r, int hi, int lo, bool advice)
         sscanf(r.ver, "%d.%d", &maj, &mn);
         char nv[24], note[200];
         if (fortios_branch_newest(rep_fw_prod(r.p, r.plat), maj, mn, nv, sizeof(nv), note, sizeof(note))) {
-            if (ver_cmp3(nv, r.ver) > 0) {
+            if (!nv[0]) {
+                // найновішої версії гілки плата не знає — лише про кінець підтримки
+            } else if (ver_cmp3(nv, r.ver) > 0) {
+                attention = true;
                 util_append(blk, cfg::kTgMsgSize, "⬆️ Рекомендовано оновитися до <b>%s %s</b> (найновіша в гілці %d.%d)\n",
                             r.name, nv, maj, mn);
             } else {
                 util_append(blk, cfg::kTgMsgSize, "✅ Це найновіша версія гілки %d.%d\n", maj, mn);
             }
             if (!strncmp(note, "гілка застаріла", strlen("гілка застаріла"))) {
+                attention = true;
                 util_append(blk, cfg::kTgMsgSize, "⚠️ %s — варто перейти на новішу гілку\n", note);
             }
         }
+    }
+    if (brief) {
+        *brief = attention;
     }
     return hidden;
 }
@@ -3301,13 +3311,19 @@ static bool rep_build(RepKind kind, bool sched)
     char today[16];
     util_fmt_date(time_now(), today, sizeof(today));
     bool ok_any = false, ok_all = true;
-    bool half[2] = {kind != kRepLow, kind != kRepHigh};   // Critical/High, Medium/Low
-    for (int h = 0; h < 2; h++) {
-        if (!half[h]) {
+    // Critical/High, Medium/Low, короткий
+    bool part[3] = {kind == kRepFull || kind == kRepHigh, kind == kRepFull || kind == kRepLow,
+                    kind == kRepFull || kind == kRepUpdate};
+    for (int h = 0; h < 3; h++) {
+        if (!part[h]) {
             continue;
         }
         const bool minor = h == 1;
-        if (minor) {
+        const bool brief = h == 2;
+        bool brief_any = false;   // у короткому звіті є що показати
+        if (brief) {
+            snprintf(msg, cfg::kTgMsgSize, "<b>Потребує оновлення</b>\n");
+        } else if (minor) {
             snprintf(msg, cfg::kTgMsgSize, "📋 <b>Вразливості Medium і Low</b> · %s\n", today);
         } else {
             snprintf(msg, cfg::kTgMsgSize,
@@ -3319,7 +3335,7 @@ static bool rep_build(RepKind kind, bool sched)
             char vers[cfg::kRepMaxVersions][16];
             int nv = rep_split(rs.ver[p], vers, cfg::kRepMaxVersions);
             for (int v = 0; v < nv; v++) {
-                // Друга половина бере дані з кешу, а кожна частина може хвилину чекати місця в черзі
+                // Друга половина і короткий звіт беруть дані з кешу, а кожна частина може хвилину чекати місця в черзі
                 health_task_beat(kTaskReport);
                 bool partial = false;
                 int n = rep_collect_cached(p, plat, vers[v], s, all, cfg::kRepMaxItems, &partial);
@@ -3328,10 +3344,20 @@ static bool rep_build(RepKind kind, bool sched)
                     snprintf(blk, cfg::kTgMsgSize, "\n<b>%s %s</b>\n❌ Не вдалося отримати дані з fortiguard.fortinet.com\n",
                              kProducts[p].name, vers[v]);
                     rep_add(msg, blk);
+                    brief_any = true;
                     continue;
                 }
                 ok_any = true;
                 const RepVer rv = {p, plat, kProducts[p].name, vers[v], all, n, partial};
+                if (brief) {
+                    bool show = false;
+                    rep_block(blk, rv, 4, 3, true, &show);
+                    if (show) {
+                        rep_add(msg, blk);
+                        brief_any = true;
+                    }
+                    continue;
+                }
                 rep_block(blk, rv, minor ? 2 : 4, minor ? 1 : 3, !minor);
                 for (int i = 0; i < n && !minor; i++) {
                     minor_total += all[i].sev == 1 || all[i].sev == 2;
@@ -3339,9 +3365,12 @@ static bool rep_build(RepKind kind, bool sched)
                 rep_add(msg, blk);
             }
         }
-        if (!minor && kind == kRepFull && !minor_total && ok_all) {
+        if (h == 0 && kind == kRepFull && !minor_total && ok_all) {
             rep_add(msg, "\n✅ Medium та Low відсутні\n");
-            half[1] = false;
+            part[1] = false;
+        }
+        if (brief && !brief_any) {
+            snprintf(msg, cfg::kTgMsgSize, "✅ Рекомендацій щодо оновлення немає");
         }
         // Під звітом Critical/High — кнопка «Report (Medium/Low)», якщо такі оголошення є
         rep_send(msg, kind == kRepHigh && minor_total ? kTgKbReportLow : 0);
@@ -3445,7 +3474,10 @@ static void report_task(void *)
     health_task_beat(kTaskReport);   // далі — на кожній сторінці списку
     const RepKind kind = s_rep_kind;
     const bool sched = s_rep_sched;
-    ESP_LOGI(TAG, "Звіт вразливостей (%s, %s) — формую", kind == kRepFull ? "повний" : kind == kRepLow ? "Medium і Low" : "Critical і High",
+    ESP_LOGI(TAG, "Звіт вразливостей (%s, %s) — формую", kind == kRepFull     ? "повний"
+             : kind == kRepLow    ? "Medium і Low"
+             : kind == kRepUpdate ? "короткий"
+                                  : "Critical і High",
              sched ? "плановий" : "на запит");
     {
         Guard g;

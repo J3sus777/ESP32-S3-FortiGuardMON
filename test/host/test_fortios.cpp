@@ -803,6 +803,44 @@ static void test_summary()
     CHECK(fortios_json(j.data(), j.size()) && !has(j.data(), "\"text\""));
 }
 
+// ---------------------------------------------------------------------------
+// 6. Порада для версії: гілки, яких уже немає у стрічці
+// ---------------------------------------------------------------------------
+static std::string advice(int prod, int maj, int min)
+{
+    char v[24], note[200];
+    const bool ok = fortios_branch_newest(prod, maj, min, v, sizeof(v), note, sizeof(note));
+    CHECK(ok || (!v[0] && !note[0]));
+    return std::string(ok ? "+" : "-") + v + "|" + note;
+}
+
+static void test_old_branches()
+{
+    reset();
+    g_now = at("Tue, 22 Dec 2026 07:00:00 GMT");
+    auto lc = [](const char *name, const char *eos) {
+        return std::string("<item><title>") + name + "</title><description>Release: 2020-01-01, &lt;br/&gt;End of Engineering "
+               "Support: 2023-01-01, &lt;br/&gt;End of Support: " + eos + "</description></item>";
+    };
+    g_web[cfg::kLifecycleUrl] = lc("FortiOS 6.4", "2024-09-30") + lc("FortiOS 7.0", "2025-09-30") + lc("FortiOS 7.2", "2026-09-30") +
+                                lc("FortiOS 7.4", "2027-11-11") + lc("FortiOS 7.6", "2029-01-25") + lc("FortiOS 7.5", "N/A") +
+                                lc("FortiWeb 7.4", "2027-02-28") + std::string(1000, ' ');
+    set_fw({kFos, {"FortiOS 7.2.14", "B1700", "01 Sep 2026 10:00:00"}});
+    CHECK_EQ_STR(advice(kProdFortiOS, 7, 0), "-|");   // дат ще немає
+    do_check(1);
+    CHECK_EQ_STR(advice(kProdFortiOS, 7, 2), "+7.2.14|гілка застаріла: підтримку завершено 30.09.2026");
+    CHECK_EQ_STR(advice(kProdFortiOS, 7, 6), "+7.6.8|підтримка до 25.01.2029 (лише критичні виправлення)");
+    CHECK_EQ_STR(advice(kProdFortiOS, 7, 0), "+|гілка застаріла: підтримку завершено 30.09.2025");
+    CHECK_EQ_STR(advice(kProdFortiOS, 6, 4), "+|гілка застаріла: підтримку завершено");   // понад 2 роки тому
+    CHECK_EQ_STR(advice(kProdFortiOS, 7, 4), "-|");   // ще підтримується
+    CHECK_EQ_STR(advice(kProdFortiOS, 7, 5), "-|");   // дата невідома (N/A)
+    CHECK_EQ_STR(advice(kProdFortiOS, 7, 7), "-|");   // новішої гілки з датою немає
+    CHECK_EQ_STR(advice(kProdFortiWeb, 7, 0), "-|");  // новіша гілка ще підтримується
+    CHECK_EQ_STR(advice(kProdFortiSiem, 6, 7), "-|"); // даних про продукт немає
+    reboot();   // з NVS
+    CHECK_EQ_STR(advice(kProdFortiOS, 6, 4), "+|гілка застаріла: підтримку завершено");
+}
+
 int main()
 {
     setenv("TZ", cfg::kTimezone, 1);
@@ -821,6 +859,7 @@ int main()
         {"Product Lifecycle: дати й межі порцій", test_lifecycle},
         {"docs.fortinet.com: посилання на межі порцій", test_doc_links},
         {"підсумок перевірки: усі 11 продуктів", test_summary},
+        {"порада: гілки, яких немає у стрічці", test_old_branches},
         {"давні гілки з docs: без повторного «Новий реліз»", test_known_old_branches},
     };
     for (const auto &t : tests) {

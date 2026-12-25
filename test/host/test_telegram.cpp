@@ -118,7 +118,7 @@ void report_status_text(char *buf, size_t size, bool) { util_copy(buf, size, "М
 static std::vector<std::string> g_rep;   // замовлені звіти: "чат:вид"
 RepReq report_request(const char *chat, RepKind kind)
 {
-    g_rep.push_back(std::string(chat) + (kind == kRepFull ? ":full" : kind == kRepLow ? ":low" : ":high"));
+    g_rep.push_back(std::string(chat) + (kind == kRepFull ? ":full" : kind == kRepLow ? ":low" : kind == kRepUpdate ? ":update" : ":high"));
     return kRepReqOk;
 }
 
@@ -186,6 +186,7 @@ struct Srv {
     int member_fail = 0;                                 // відповідь на getChatMember: -1 — обрив, 400, 429, 500
     int member_calls = 0;
     int del_calls = 0;
+    std::vector<std::string> popups;                     // спливаючі вікна (answerCallbackQuery з show_alert)
 };
 static Srv S;
 static int64_t g_update = 1;
@@ -248,7 +249,11 @@ static int serve(const std::string &method, const std::string &body, std::string
     const std::string chat = id_of(cJSON_GetObjectItem(j, "chat_id"));
     int st = 200;
     out = "{\"ok\":true,\"result\":true}";
-    if (method == "getMe") {
+    if (method == "answerCallbackQuery") {
+        if (cJSON_IsTrue(cJSON_GetObjectItem(j, "show_alert"))) {
+            S.popups.push_back(cJSON_GetObjectItem(j, "text")->valuestring);
+        }
+    } else if (method == "getMe") {
         out = "{\"ok\":true,\"result\":{\"id\":1,\"username\":\"FgTestBot\"}}";
     } else if (method == "sendMessage") {
         SrvMsg m = {S.next_id++, "bot", cJSON_GetObjectItem(j, "text")->valuestring, {}, false};
@@ -454,14 +459,17 @@ static void check_report(const char *chat, const char *who)
     const int64_t pw = say(chat, who, kPw, q_id);
     CHECK(!visible(chat, pw) && !visible(chat, q_id));
     const SrvMsg *m = bot_msg(chat, kMenu);
-    CHECK(m && m->data == (std::vector<std::string>{"r:f", "r:h", "r:l"}));
+    CHECK(m && m->data == (std::vector<std::string>{"r:f", "r:h", "r:l", "r:u"}));
     const int64_t menu = m ? m->id : 0;
     press(chat, who, "r:f", menu);
     CHECK(g_rep == std::vector<std::string>{std::string(chat) + ":full"});
     CHECK_EQ_INT(sent(chat, "⏳ Формую повний звіт вразливостей…"), 1);
     press(chat, who, "r:h", menu);
     press(chat, who, "r:l", menu);
-    CHECK_EQ_INT(g_rep.size(), 3);
+    press(chat, who, "r:u", menu);
+    CHECK_EQ_INT(g_rep.size(), 4);
+    CHECK(!g_rep.empty() && g_rep.back() == std::string(chat) + ":update");
+    CHECK_EQ_INT(sent(chat, "⏳ Формую короткий звіт…"), 1);
     CHECK_EQ_INT(sent_total(other), 0);
 }
 
@@ -471,7 +479,9 @@ static void test_group_report()
     // Кнопки — лише тому, хто ввів пароль
     const SrvMsg *m = bot_msg(kGroup, kMenu);
     press(kGroup, kBohdan, "r:f", m ? m->id : 0);
-    CHECK_EQ_INT(g_rep.size(), 3);
+    press(kGroup, kBohdan, "r:u", m ? m->id : 0);
+    CHECK_EQ_INT(g_rep.size(), 4);
+    CHECK(S.popups.size() == 2 && S.popups[0] == S.popups[1] && S.popups[0].find("Звіт захищено паролем") != std::string::npos);
     // Сесія діє: /report — одразу меню; через 10 хв — знову пароль
     say(kGroup, kAnna, "/report");
     CHECK_EQ_INT(sent(kGroup, kMenu), 2);

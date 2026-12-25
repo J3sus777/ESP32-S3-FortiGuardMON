@@ -846,6 +846,8 @@ static esp_err_t h_report_send(httpd_req_t *req)
         kind = kRepHigh;
     } else if (!strcmp(v, "low")) {
         kind = kRepLow;
+    } else if (!strcmp(v, "update")) {
+        kind = kRepUpdate;
     } else {
         return json_err(req, "400 Bad Request", "Невідомий вид звіту — оновіть сторінку");
     }

@@ -366,6 +366,7 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 <button class="btn sec" id="rsend0">Надіслати звіт CVE</button>
 <button class="btn sec" id="rsend">Надіслати Critical/High CVE</button>
 <button class="btn sec" id="rsend2">Надіслати Medium/Low CVE</button>
+<button class="btn sec" id="rsend3">Рекомендовано оновити</button>
 <div class="msg" id="ffm"></div>
 </div>
 </section>
@@ -792,14 +793,14 @@ async function loadReport(form){
  try{const r=await api('/api/report');set('rlast',r.last);set('rnext',r.freq?r.next:'вимкнено');
   if(form||!repFormLoaded){repFormLoaded=true;$('rfreq').value=String(r.freq);r.ver.forEach((v,p)=>$('rv'+p).value=v);
    $('rtime').value=String(r.hour).padStart(2,'0')+':'+String(r.minute).padStart(2,'0');$('rwday').value=String(r.wday);$('rmday').value=r.mday;repShow();}
-  $('rsend0').disabled=$('rsend').disabled=$('rsend2').disabled=r.busy||!r.reppw;$('rpwwarn').classList.toggle('hidden',!!r.reppw);
+  $('rsend0').disabled=$('rsend').disabled=$('rsend2').disabled=$('rsend3').disabled=r.busy||!r.reppw;$('rpwwarn').classList.toggle('hidden',!!r.reppw);
   // «Пристрій» на вкладці «Стан»: налаштовано — задано періодичність і хоча б одну версію
   const on=!!r.freq&&r.ver.some(v=>v);
   set('drep',on?(r.busy?'Налаштовано · формується…':'Налаштовано'):'Не налаштовано');
   $('drepl').classList.toggle('hidden',!on);$('drepn').classList.toggle('hidden',!on);
   if(on){set('dreplast',r.last);set('drepnext',r.next);}}catch(e){}
 }
-[['rsend0','full','Формую повний звіт… перевірте Telegram за кілька хвилин'],['rsend','high','Формую звіт Critical і High… перевірте Telegram за хвилину'],['rsend2','low','Формую перелік Medium і Low… перевірте Telegram за хвилину']].forEach(([id,k,t])=>{
+[['rsend0','full','Формую повний звіт… перевірте Telegram за кілька хвилин'],['rsend','high','Формую звіт Critical і High… перевірте Telegram за хвилину'],['rsend2','low','Формую перелік Medium і Low… перевірте Telegram за хвилину'],['rsend3','update','Формую короткий звіт… перевірте Telegram за кілька хвилин']].forEach(([id,k,t])=>{
  $(id).onclick=async()=>{try{const j=await api('/api/report/send',{kind:k});msg('ffm',j.ok?t:j.error,j.ok);loadReport(false);}catch(x){}};});
 $('sf').onsubmit=e=>{e.preventDefault();saveFos('sfm');};
 // «Перевірка синхронізації»

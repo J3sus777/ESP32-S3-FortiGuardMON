@@ -63,9 +63,10 @@ enum RepReq {
     kRepReqNoPw,           // не задано пароль звіту (auth_has_reppw: без нього звіт не надсилається нікому)
 };
 enum RepKind : uint8_t {
-    kRepFull,   // Critical/High, потім Medium/Low (плановий звіт — завжди такий)
+    kRepFull,   // Critical/High, потім Medium/Low, наприкінці — короткий (плановий звіт — завжди такий)
     kRepHigh,   // Critical і High
     kRepLow,    // Medium і Low
+    kRepUpdate, // короткий («Need Update»): лише версії, про які є що сказати, без рядків вразливостей
 };
 // Сформувати звіт. chat == nullptr — власнику і в групу
 RepReq report_request(const char *chat, RepKind kind);

@@ -256,7 +256,7 @@ constexpr uint32_t kRepSessionSec = 10 * 60;           // кнопки звіт�
 // Повідомлення зі звітом (плановий, на запит, відповідь на /report) бот видаляє через стільки — і в групі, і у власника
 constexpr int64_t kTempMsgTtlSec = 30 * 60;
 constexpr size_t kTempMsgMax = 160;                        // скільки повідомлень чекають на видалення (NVS "tg_tmp"):
-                                                           // повний звіт при 33 версіях — до 70 частин у два чати
+                                                           // повний звіт при 33 версіях — до 75 частин у два чати
 constexpr int kTempDelPerPass = 5;                         // видалень за прохід: між проходами бот відповідає
 // «Очистити груповий / адмін чат» під /System: скільки останніх message_id чату перебрати (deleteMessages по 100)
 constexpr int64_t kClearSpanIds = 500;

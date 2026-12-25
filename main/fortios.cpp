@@ -1854,6 +1854,45 @@ static const FosEol *eol_of(const Latest &l)
     return nullptr;
 }
 
+// Підтримку гілки завершено (End of Support); why — «підтримку завершено 30.09.2026» (без дати, якщо вона невідома)
+static bool eol_passed(const FosEol &e, int64_t now, char *why, size_t wsize)
+{
+    if (!e.eol || (e.eol != 1 && now <= e.eol)) {
+        return false;
+    }
+    char d[16] = "";
+    if (e.eol > 1) {
+        util_fmt_date(e.eol, d, sizeof(d));
+    }
+    snprintf(why, wsize, "підтримку завершено%s%s", d[0] ? " " : "", d);
+    return true;
+}
+
+// Те саме для гілки, якої немає серед відомих релізів. Гілок, підтримка яких закінчилася понад 2 роки тому, у s_eol
+// немає (lc_item): їх видає новіша гілка того самого продукту, підтримку якої вже завершено
+static bool old_branch_ended(int prod, int maj, int min, char *why, size_t wsize)
+{
+    const int64_t now = now_s();
+    if (now <= 0) {
+        return false;
+    }
+    Latest b = {};
+    b.prod = static_cast<uint8_t>(prod);
+    b.maj = maj;
+    b.min = min;
+    if (const FosEol *e = eol_of(b)) {
+        return eol_passed(*e, now, why, wsize);
+    }
+    for (size_t i = 0; i < s_eol_n; i++) {
+        const FosEol &e = s_eol[i];
+        if (e.prod == prod && ver_cmp(e.maj, e.min, 0, maj, min, 0) > 0 && eol_passed(e, now, why, wsize)) {
+            util_copy(why, wsize, "підтримку завершено");   // дата — іншої гілки
+            return true;
+        }
+    }
+    return false;
+}
+
 // Застаріла гілка (за її найновішою версією): за датою кінця підтримки з Product Lifecycle Fortinet, а якщо гілки там
 // немає — немає релізів понад stale_months. why — пояснення («підтримку завершено 30.09.2026»).
 static bool latest_stale(const Latest &l, char *why, size_t wsize)
@@ -1865,15 +1904,7 @@ static bool latest_stale(const Latest &l, char *why, size_t wsize)
     }
     const FosEol *e = eol_of(l);
     if (e && e->eol) {
-        if (e->eol == 1 || now > e->eol) {
-            char d[16] = "";
-            if (e->eol > 1) {
-                util_fmt_date(e->eol, d, sizeof(d));
-            }
-            snprintf(why, wsize, "підтримку завершено%s%s", d[0] ? " " : "", d);
-            return true;
-        }
-        return false;
+        return eol_passed(*e, now, why, wsize);
     }
     const unsigned months = s_set.stale_months;
     const bool approx = l.ts <= 0 && l.rn_ts < 0;
@@ -3159,7 +3190,13 @@ bool fortios_branch_newest(int prod, int maj, int min, char *ver, size_t vsize, 
         }
         return true;
     }
-    return false;
+    // Гілки у стрічці вже немає: найновішої версії плата не знає, але чи скінчилася підтримка — може знати
+    char why[160];
+    if (!old_branch_ended(prod, maj, min, why, sizeof(why))) {
+        return false;
+    }
+    snprintf(note, nsize, "гілка застаріла: %s", why);
+    return true;
 }
 
 int fortios_check_result(char *text, size_t size)
