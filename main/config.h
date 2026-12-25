@@ -108,6 +108,9 @@ constexpr size_t kFosFeedMaxBytes = 512 * 1024;        // захист від н
 constexpr size_t kFosMaxItems = 160;                   // записів FortiOS у стрічці (зазвичай 10–20)
 constexpr size_t kFosKnownMax = 256;                   // історія вже відомих релізів (хеші)
 constexpr size_t kFosMaxBranches = 16;
+// Підсумок перевірки («Перевірити релізи», «Провести аналіз»), байтів: 11 продуктів по рядку (до ~250 байтів з помилкою
+// docs.fortinet.com) і підсумок вразливостей. Буфери — у PSRAM
+constexpr size_t kFosSumLen = 3072;
 // FortiClient: Release Notes — kRnFctUrlPrefix + версія + "/windows-release-notes" тощо; гілки — docs.fortinet.com
 constexpr const char *kRnFctUrlPrefix = "https://docs.fortinet.com/document/forticlient/";
 constexpr const char *kRnFacUrlPrefix = "https://docs.fortinet.com/document/fortiauthenticator/";   // + версія + /release-notes
@@ -253,7 +256,7 @@ constexpr uint32_t kRepSessionSec = 10 * 60;           // кнопки звіт�
 // Повідомлення зі звітом (плановий, на запит, відповідь на /report) бот видаляє через стільки — і в групі, і у власника
 constexpr int64_t kTempMsgTtlSec = 30 * 60;
 constexpr size_t kTempMsgMax = 160;                        // скільки повідомлень чекають на видалення (NVS "tg_tmp"):
-                                                           // повний звіт при 33 версіях — до 70 частин у два чати
+                                                           // повний звіт при 33 версіях — до 75 частин у два чати
 constexpr int kTempDelPerPass = 5;                         // видалень за прохід: між проходами бот відповідає
 // «Очистити груповий / адмін чат» під /System: скільки останніх message_id чату перебрати (deleteMessages по 100)
 constexpr int64_t kClearSpanIds = 500;

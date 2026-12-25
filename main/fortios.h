@@ -27,7 +27,8 @@ bool fortios_save_settings(const FosSettings &in, char *err, size_t err_size);
 // Перевірити зараз. reply_chat — куди надіслати результат (nullptr — лише веб-інтерфейс).
 // false — перевірка вже триває.
 // Найновіша відома версія гілки maj.min продукту (FwProduct) — для звіту вразливостей. note — «гілка застаріла: …»
-// або «підтримка до …». false — даних про гілку немає
+// або «підтримка до …». Гілки немає серед відомих релізів, але її підтримку завершено — true, ver порожня, note — «гілка
+// застаріла: …». false — даних про гілку немає
 bool fortios_branch_newest(int prod, int maj, int min, char *ver, size_t vsize, char *note, size_t nsize);
 
 // scope: 0 — релізи і вразливості (/check), 1 — лише релізи, 2 — лише вразливості

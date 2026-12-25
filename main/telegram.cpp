@@ -235,7 +235,7 @@ enum TgKeyboard : uint8_t {
     kKbNone = 0,
     kKbFirmware,    // під /Firmware: кнопки продуктів → актуальні релізи ("f:N")
     kKbCve,         // під /CVE: кнопки продуктів → останні вразливості ("c:N")
-    kKbReport,      // під /Report: повний звіт, Critical/High і Medium/Low
+    kKbReport,      // під /Report: повний звіт, Critical/High, Medium/Low і короткий
     kKbReportLow,   // під звітом Critical/High: лише Medium/Low
     kKbSystem,      // під /System: адмін-кнопки (лише власник, діють kAdminSessionSec після PIN-коду)
     kKbResetFw,     // підтвердження «Обнулити Firmware»
@@ -258,6 +258,7 @@ struct TgBtn {
 static const TgBtn kBtnReportFull = {"Report", "r:f"};
 static const TgBtn kBtnReportHigh = {"Report (Critical/High)", "r:h"};
 static const TgBtn kBtnReportLow = {"Report (Medium/Low)", "r:l"};
+static const TgBtn kBtnReportUpd = {"Need Update", "r:u"};
 
 static void kb_button(cJSON *row, const char *text, const char *data)
 {
@@ -319,6 +320,7 @@ static void add_keyboard(cJSON *root, int kb)
         kb_button(kb_row(rows), kBtnReportFull.text, kBtnReportFull.data);
         kb_button(kb_row(rows), kBtnReportHigh.text, kBtnReportHigh.data);
         kb_button(kb_row(rows), kBtnReportLow.text, kBtnReportLow.data);
+        kb_button(kb_row(rows), kBtnReportUpd.text, kBtnReportUpd.data);
         break;
     case kKbReportLow:
         kb_button(kb_row(rows), kBtnReportLow.text, kBtnReportLow.data);
@@ -1261,9 +1263,10 @@ enum TgAct : uint8_t {
     kActFwFilter,    // кнопка «Firmware фільтр» під /System
     kActCveFilter,   // кнопка «CVE фільтр» під /System
     kActRepFilter,   // кнопка «Report фільтр» під /System
-    kActReportFull,  // сформувати повний звіт: Critical/High, потім Medium/Low
+    kActReportFull,  // сформувати повний звіт: Critical/High, потім Medium/Low, наприкінці — короткий
     kActReport,      // сформувати звіт Critical/High
     kActReportLow,   // сформувати звіт Medium/Low
+    kActReportUpd,   // сформувати короткий звіт («Need Update»)
     kActCheckFw,     // кнопка під /System: ручна перевірка релізів (власник)
     kActCheckCve,    // кнопка під /System: ручна перевірка вразливостей (власник)
     kActWebOffNow,   // кнопка під /System: вимкнути веб без повторного PIN-коду (сесія)
@@ -1322,7 +1325,7 @@ static const TgCmd kCmds[] = {
 // Звіт: потрібен пароль звіту, відповіді — тимчасові
 static bool is_report_act(TgAct a)
 {
-    return a == kActRepStatus || a == kActReportFull || a == kActReport || a == kActReportLow;
+    return a == kActRepStatus || a == kActReportFull || a == kActReport || a == kActReportLow || a == kActReportUpd;
 }
 
 // Команду виконує лише власник (у своєму чаті або в групі)
@@ -1746,9 +1749,10 @@ static void report_reply(const TgCtx &c, RepKind kind, char *buf, size_t size)
     }
     switch (report_request(c.chat, kind)) {
     case kRepReqOk:
-        snprintf(buf, size, "⏳ Формую %s…", kind == kRepFull  ? "повний звіт вразливостей"
-                                                    : kind == kRepLow ? "перелік вразливостей Medium і Low"
-                                                                      : "звіт вразливостей");
+        snprintf(buf, size, "⏳ Формую %s…", kind == kRepFull     ? "повний звіт вразливостей"
+                                            : kind == kRepLow    ? "перелік вразливостей Medium і Low"
+                                            : kind == kRepUpdate ? "короткий звіт"
+                                                                 : "звіт вразливостей");
         break;
     case kRepReqVerBusy:
         snprintf(buf, size, "%s", kPrevBusy);
@@ -1811,7 +1815,13 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
     case kActReportFull:
     case kActReport:
     case kActReportLow:
-        report_reply(c, act == kActReportFull ? kRepFull : act == kActReportLow ? kRepLow : kRepHigh, buf, size);
+    case kActReportUpd:
+        report_reply(c,
+                     act == kActReportFull  ? kRepFull
+                     : act == kActReportLow ? kRepLow
+                     : act == kActReportUpd ? kRepUpdate
+                                            : kRepHigh,
+                     buf, size);
         return kKbNone;
     case kActLatest:
         if (arg >= 0 && arg < kProductCount) {
@@ -2161,7 +2171,7 @@ static void handle_version(const char *chat, const char *text)
 
 // Мітка кнопки → дія:
 //   "f:N" / "c:N" — актуальні релізи / останні вразливості групи N (кнопки під /Firmware і /CVE);
-//   "r:f" / "r:h" / "r:l" — звіт повний / Critical/High / Medium/Low (під /Report і під самим звітом);
+//   "r:f" / "r:h" / "r:l" / "r:u" — звіт повний / Critical/High / Medium/Low / короткий (під /Report, r:l — і під звітом);
 //   "a:…" — адмін-кнопки під /System: f / c — перевірка релізів / CVE, w0 / w1 — вимкнути / увімкнути веб,
 //           rf / rc — обнулити Firmware / CVE (з підтвердженням xf / xc, скасування n);
 //           oc — перевірити оновлення, ou — оновитись (з підтвердженням xu);
@@ -2197,8 +2207,8 @@ static bool parse_callback(const char *data, TgAct *act, int *arg)
         return true;
     }
     case 'r':
-        if (!strcmp(v, "f") || !strcmp(v, "h") || !strcmp(v, "l")) {
-            *act = v[0] == 'f' ? kActReportFull : v[0] == 'l' ? kActReportLow : kActReport;
+        if (!strcmp(v, "f") || !strcmp(v, "h") || !strcmp(v, "l") || !strcmp(v, "u")) {
+            *act = v[0] == 'f' ? kActReportFull : v[0] == 'l' ? kActReportLow : v[0] == 'u' ? kActReportUpd : kActReport;
             return true;
         }
         return false;

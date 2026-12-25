@@ -60,6 +60,7 @@ int64_t g_timer_us = 3600LL * 1000000;
 std::atomic<bool> g_have_ip{true};
 static std::map<std::string, std::string> g_nvs;
 static std::map<std::string, std::string> g_web;   // адреса -> тіло відповіді; немає — 404
+static bool g_docs_down = false;                   // docs.fortinet.com не відповідає
 static size_t g_chunk = 1000;
 static ReportSettings g_rep;                       // версії обладнання
 static bool g_tg_on = true;
@@ -135,6 +136,10 @@ esp_err_t storage_erase(const char *key)
 
 int https_get(const char *url, HttpsChunkCb cb, void *ctx, char *err, size_t err_size)
 {
+    if (g_docs_down && !strncmp(url, cfg::kDocsBaseUrl, strlen(cfg::kDocsBaseUrl))) {
+        snprintf(err, err_size, "HTTP 503");
+        return 503;
+    }
     auto it = g_web.find(url);
     if (it == g_web.end()) {
         if (err) {
@@ -171,7 +176,12 @@ bool telegram_send(const char *html, uint8_t targets)
     o.targets = targets;
     return telegram_send_ex(o);
 }
-bool telegram_send_chat(const char *, const char *) { return true; }
+static std::string g_chat;            // остання відповідь у чат
+bool telegram_send_chat(const char *, const char *html)
+{
+    g_chat = html;
+    return true;
+}
 
 void health_report(HealthSrc, bool, const char *, bool) {}
 void health_task_beat(HealthTask) {}
@@ -245,6 +255,7 @@ static void reboot()
 {
     free(s_known);
     free(s_work);
+    free(s_result_text);
     s_known_n = s_fly_n = s_rn_fly_n = s_re_fly_n = s_latest_n = s_pend_n = s_eol_n = 0;
     s_eol_ms = s_flc_checked_ms = 0;
     memset(s_docs_ms, 0, sizeof(s_docs_ms));
@@ -264,6 +275,7 @@ static void reset()
     memset(&g_rep, 0, sizeof(g_rep));
     g_chunk = 1000;
     g_tg_on = true;
+    g_docs_down = false;
     g_now = at("Fri, 23 Oct 2026 06:00:00 GMT");
     reboot();
 }
@@ -657,6 +669,178 @@ static void test_doc_links()
     free(s);
 }
 
+// ---------------------------------------------------------------------------
+// 4. Історія відомих релізів: давні гілки, яких немає у стрічці, не витісняються
+// ---------------------------------------------------------------------------
+static std::string doc_links(const std::string &product, const std::vector<std::string> &branches)
+{
+    std::string o = "<html>";
+    for (const std::string &b : branches) {
+        o += "<a href=\"/product/" + product + "/" + b + "\">" + b + "</a>";
+    }
+    return o + "</html>";
+}
+
+// Гілки FortiSwitchOS, FortiClient, FortiNAC-F і FortiSIEM — лише на docs.fortinet.com
+static void set_docs()
+{
+    g_web[std::string(cfg::kFswDocsUrl) + "7.6"] = "<a href=\"/document/fortiswitch/7.6.4/fortiswitchos-release-notes\">RN</a>";
+    g_web[std::string(cfg::kFswDocsUrl) + "7.0"] = "<a href=\"/document/fortiswitch/7.0.9/release-notes\">RN</a>";
+    g_web[cfg::kFctDocsUrl] = doc_links("forticlient", {"7.4", "7.2"});
+    g_web[std::string(cfg::kFctDocsUrl) + "7.4"] = "<a href=\"/document/forticlient/7.4.5/windows-release-notes\">RN</a>";
+    g_web[std::string(cfg::kFctDocsUrl) + "7.2"] = "<a href=\"/document/forticlient/7.2.12/ems-release-notes\">RN</a>";
+    g_web[cfg::kNacDocsUrl] = doc_links("fortinac-f", {"7.4", "7.2"});
+    g_web[std::string(cfg::kNacDocsUrl) + "7.4"] = "<a href=\"/document/fortinac-f/7.4.4/release-notes\">RN</a>";
+    g_web[std::string(cfg::kNacDocsUrl) + "7.2"] = "<a href=\"/document/fortinac-f/7.2.9/release-notes\">RN</a>";
+    g_web[cfg::kSiemDocsUrl] = doc_links("fortisiem", {"7.5", "7.4"});
+    g_web[std::string(cfg::kSiemDocsUrl) + "7.5"] = "<a href=\"/document/fortisiem/7.5.1/release-notes\">RN</a>";
+    g_web[std::string(cfg::kSiemDocsUrl) + "7.4"] = "<a href=\"/document/fortisiem/7.4.2/release-notes\">RN</a>";
+    for (auto &w : g_web) {
+        w.second += std::string(1000, ' ');   // посилання — не в останніх байтах сторінки
+    }
+}
+
+static void known_run(bool with_reboot)
+{
+    constexpr int kOld = 8;     // версій з docs.fortinet.com
+    reset();
+    set_docs();
+    // FortiOS 7.0 — щоб плата шукала FortiSwitchOS 7.0; решта стрічки — останні 30 релізів
+    const Fw old_fos = {"FortiOS 7.0.17", "B0700", "01 Sep 2026 10:00:00"};
+    std::vector<std::string> names;
+    for (int i = 0; i < 30 + 300; i++) {
+        names.push_back(std::string(i % 2 ? "FortiWeb 8.0." : "FortiManager 7.6.") + std::to_string(i));
+    }
+    auto feed_at = [&](int last) {
+        std::vector<Fw> v;
+        for (int i = last; i > last - 30; i--) {
+            v.push_back({names[i].c_str(), "B1234", "01 Oct 2026 10:00:00"});
+        }
+        v.push_back(kFos);
+        v.push_back(old_fos);
+        set_fw(v);
+    };
+    feed_at(29);
+    do_check(1);
+    CHECK_EQ_INT(s_known_n, 30 + 2 + kOld);
+    for (uint32_t i = 0; s_known_n < cfg::kFosKnownMax; i++) {   // список повний
+        known_add(0xF0000000u + i);
+    }
+    save_known();
+    int wrong = 0;
+    for (int i = 30; i < 330; i++) {
+        g_now += 86400;
+        g_timer_us += 86400LL * 1000000;
+        if (with_reboot) {
+            reboot();
+        }
+        clear_tg();
+        feed_at(i);
+        do_check(1);
+        int fw = 0, right = 0;
+        for (const Msg &m : g_tg) {
+            fw += m.origin == kTgOrigFw;
+            right += m.origin == kTgOrigFw && has(m.text, "Новий реліз " + names[i] + "</b>");
+        }
+        wrong += fw != 1 || right != 1;
+    }
+    CHECK_EQ_INT(wrong, 0);
+    CHECK_EQ_INT(s_known_n, cfg::kFosKnownMax);
+}
+
+static void test_known_old_branches()
+{
+    known_run(false);
+    known_run(true);
+}
+
+// ---------------------------------------------------------------------------
+// 5. Підсумок перевірки: усі продукти
+// ---------------------------------------------------------------------------
+static std::string check_text(int scope = 1)
+{
+    g_chat.clear();
+    s_check_req = false;
+    CHECK(fortios_request_check("77", scope));
+    s_check_req = false;   // задачі в тесті немає — перевірка напряму
+    do_check(scope);
+    std::vector<char> b(cfg::kFosSumLen);
+    CHECK_EQ_INT(fortios_check_result(b.data(), b.size()), 2);
+    CHECK_EQ_STR(g_chat, std::string("✅ ") + b.data());   // у Telegram і на сторінці — той самий текст
+    return b.data();
+}
+
+static void test_summary()
+{
+    reset();
+    set_docs();
+    set_fw({kFos});
+    std::string t = check_text();   // перший запуск
+    for (const ProductInfo &p : kProducts) {
+        CHECK(has("\n" + t, "\n" + std::string(p.name) + ": запам'ятовано "));
+    }
+    t = check_text();
+    CHECK_EQ_STR(t, "Без нових релізів: FortiOS, FortiSwitchOS, FortiClient, FortiAuthenticator, FortiManager, FortiNAC-F, "
+                    "FortiWeb, FortiAnalyzer, FortiSIEM, FortiPAM, FortiSOAR");
+    // docs.fortinet.com не відповідає всім, хто від нього залежить; у FortiWeb — новий реліз
+    g_docs_down = true;
+    memset(s_docs_ms, 0, sizeof(s_docs_ms));
+    set_fw({{"FortiWeb 8.0.7", "B0100", "22 Oct 2026 10:00:00"}, kFos});
+    t = check_text();
+    for (const char *n : {"FortiSwitchOS", "FortiClient", "FortiNAC-F", "FortiSIEM"}) {
+        CHECK(has("\n" + t, "\n" + std::string(n) + ": нових релізів немає (у стрічці 0) (docs.fortinet.com недоступний: "));
+    }
+    CHECK(has(t, "\nFortiWeb: нових релізів — 1, сповіщення поставлено в чергу\n"));
+    const std::string tail = "\nБез нових релізів: FortiOS, FortiAuthenticator, FortiManager, FortiAnalyzer, FortiPAM, FortiSOAR";
+    CHECK(t.size() > tail.size() && t.substr(t.size() - tail.size()) == tail);
+    // Сповіщення вимкнено — окремим рядком
+    g_docs_down = false;
+    s_set.notify &= ~product_bit(kFortiSoar);
+    t = check_text();
+    CHECK(has(t, "FortiSOAR: сповіщення вимкнено\nБез нових релізів: FortiOS, ") && has(t, ", FortiPAM"));
+    // У /api/fortios тексту немає — сторінка бере його з /api/fortios/check
+    std::vector<char> j(64 * 1024);
+    CHECK(fortios_json(j.data(), j.size()) && !has(j.data(), "\"text\""));
+}
+
+// ---------------------------------------------------------------------------
+// 6. Порада для версії: гілки, яких уже немає у стрічці
+// ---------------------------------------------------------------------------
+static std::string advice(int prod, int maj, int min)
+{
+    char v[24], note[200];
+    const bool ok = fortios_branch_newest(prod, maj, min, v, sizeof(v), note, sizeof(note));
+    CHECK(ok || (!v[0] && !note[0]));
+    return std::string(ok ? "+" : "-") + v + "|" + note;
+}
+
+static void test_old_branches()
+{
+    reset();
+    g_now = at("Tue, 22 Dec 2026 07:00:00 GMT");
+    auto lc = [](const char *name, const char *eos) {
+        return std::string("<item><title>") + name + "</title><description>Release: 2020-01-01, &lt;br/&gt;End of Engineering "
+               "Support: 2023-01-01, &lt;br/&gt;End of Support: " + eos + "</description></item>";
+    };
+    g_web[cfg::kLifecycleUrl] = lc("FortiOS 6.4", "2024-09-30") + lc("FortiOS 7.0", "2025-09-30") + lc("FortiOS 7.2", "2026-09-30") +
+                                lc("FortiOS 7.4", "2027-11-11") + lc("FortiOS 7.6", "2029-01-25") + lc("FortiOS 7.5", "N/A") +
+                                lc("FortiWeb 7.4", "2027-02-28") + std::string(1000, ' ');
+    set_fw({kFos, {"FortiOS 7.2.14", "B1700", "01 Sep 2026 10:00:00"}});
+    CHECK_EQ_STR(advice(kProdFortiOS, 7, 0), "-|");   // дат ще немає
+    do_check(1);
+    CHECK_EQ_STR(advice(kProdFortiOS, 7, 2), "+7.2.14|гілка застаріла: підтримку завершено 30.09.2026");
+    CHECK_EQ_STR(advice(kProdFortiOS, 7, 6), "+7.6.8|підтримка до 25.01.2029 (лише критичні виправлення)");
+    CHECK_EQ_STR(advice(kProdFortiOS, 7, 0), "+|гілка застаріла: підтримку завершено 30.09.2025");
+    CHECK_EQ_STR(advice(kProdFortiOS, 6, 4), "+|гілка застаріла: підтримку завершено");   // понад 2 роки тому
+    CHECK_EQ_STR(advice(kProdFortiOS, 7, 4), "-|");   // ще підтримується
+    CHECK_EQ_STR(advice(kProdFortiOS, 7, 5), "-|");   // дата невідома (N/A)
+    CHECK_EQ_STR(advice(kProdFortiOS, 7, 7), "-|");   // новішої гілки з датою немає
+    CHECK_EQ_STR(advice(kProdFortiWeb, 7, 0), "-|");  // новіша гілка ще підтримується
+    CHECK_EQ_STR(advice(kProdFortiSiem, 6, 7), "-|"); // даних про продукт немає
+    reboot();   // з NVS
+    CHECK_EQ_STR(advice(kProdFortiOS, 6, 4), "+|гілка застаріла: підтримку завершено");
+}
+
 int main()
 {
     setenv("TZ", cfg::kTimezone, 1);
@@ -674,6 +858,9 @@ int main()
         {"стрічка прошивок", test_feed},
         {"Product Lifecycle: дати й межі порцій", test_lifecycle},
         {"docs.fortinet.com: посилання на межі порцій", test_doc_links},
+        {"підсумок перевірки: усі 11 продуктів", test_summary},
+        {"порада: гілки, яких немає у стрічці", test_old_branches},
+        {"давні гілки з docs: без повторного «Новий реліз»", test_known_old_branches},
     };
     for (const auto &t : tests) {
         const int before = g_fail;

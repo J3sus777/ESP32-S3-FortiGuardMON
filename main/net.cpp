@@ -166,7 +166,7 @@ static void on_wifi_event(void *, esp_event_base_t base, int32_t id, void *data)
 static void sta_apply_config()
 {
     wifi_config_t wc = {};
-    util_copy(reinterpret_cast<char *>(wc.sta.ssid), sizeof(wc.sta.ssid), s_ssid);
+    memcpy(wc.sta.ssid, s_ssid, strnlen(s_ssid, sizeof(wc.sta.ssid)));   // 32 байти — без '\0'
     util_copy(reinterpret_cast<char *>(wc.sta.password), sizeof(wc.sta.password), s_pass);
     wc.sta.threshold.authmode = s_pass[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
     wc.sta.pmf_cfg.capable = true;

@@ -109,7 +109,7 @@ static int64_t s_ps_last_ms = 0;      // остання перевірка вр�
 static bool s_ps_failed = false;      // остання перевірка вразливостей не вдалася — повтор за kFosRetryMin
 static int s_feed_items = 0;
 static char s_last_err[96];
-static char s_result_text[600];
+static char *s_result_text;   // підсумок останньої перевірки (PSRAM, kFosSumLen; під Guard)
 
 static TaskHandle_t s_task;
 static std::atomic<bool> s_check_req{false};
@@ -332,6 +332,18 @@ static void known_add(uint32_t h)
         s_known_n = cfg::kFosKnownMax - 1;
     }
     s_known[s_known_n++] = h;
+}
+
+// Запис знову у стрічці або на docs.fortinet.com — у кінець списку: витісняються ті, яких давно не видно (під Guard)
+static void known_touch(uint32_t h)
+{
+    for (uint32_t i = 0; i < s_known_n; i++) {
+        if (s_known[i] == h) {
+            memmove(&s_known[i], &s_known[i + 1], (s_known_n - i - 1) * sizeof(uint32_t));
+            s_known[s_known_n - 1] = h;
+            return;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1842,6 +1854,45 @@ static const FosEol *eol_of(const Latest &l)
     return nullptr;
 }
 
+// Підтримку гілки завершено (End of Support); why — «підтримку завершено 30.09.2026» (без дати, якщо вона невідома)
+static bool eol_passed(const FosEol &e, int64_t now, char *why, size_t wsize)
+{
+    if (!e.eol || (e.eol != 1 && now <= e.eol)) {
+        return false;
+    }
+    char d[16] = "";
+    if (e.eol > 1) {
+        util_fmt_date(e.eol, d, sizeof(d));
+    }
+    snprintf(why, wsize, "підтримку завершено%s%s", d[0] ? " " : "", d);
+    return true;
+}
+
+// Те саме для гілки, якої немає серед відомих релізів. Гілок, підтримка яких закінчилася понад 2 роки тому, у s_eol
+// немає (lc_item): їх видає новіша гілка того самого продукту, підтримку якої вже завершено
+static bool old_branch_ended(int prod, int maj, int min, char *why, size_t wsize)
+{
+    const int64_t now = now_s();
+    if (now <= 0) {
+        return false;
+    }
+    Latest b = {};
+    b.prod = static_cast<uint8_t>(prod);
+    b.maj = maj;
+    b.min = min;
+    if (const FosEol *e = eol_of(b)) {
+        return eol_passed(*e, now, why, wsize);
+    }
+    for (size_t i = 0; i < s_eol_n; i++) {
+        const FosEol &e = s_eol[i];
+        if (e.prod == prod && ver_cmp(e.maj, e.min, 0, maj, min, 0) > 0 && eol_passed(e, now, why, wsize)) {
+            util_copy(why, wsize, "підтримку завершено");   // дата — іншої гілки
+            return true;
+        }
+    }
+    return false;
+}
+
 // Застаріла гілка (за її найновішою версією): за датою кінця підтримки з Product Lifecycle Fortinet, а якщо гілки там
 // немає — немає релізів понад stale_months. why — пояснення («підтримку завершено 30.09.2026»).
 static bool latest_stale(const Latest &l, char *why, size_t wsize)
@@ -1853,15 +1904,7 @@ static bool latest_stale(const Latest &l, char *why, size_t wsize)
     }
     const FosEol *e = eol_of(l);
     if (e && e->eol) {
-        if (e->eol == 1 || now > e->eol) {
-            char d[16] = "";
-            if (e->eol > 1) {
-                util_fmt_date(e->eol, d, sizeof(d));
-            }
-            snprintf(why, wsize, "підтримку завершено%s%s", d[0] ? " " : "", d);
-            return true;
-        }
-        return false;
+        return eol_passed(*e, now, why, wsize);
     }
     const unsigned months = s_set.stale_months;
     const bool approx = l.ts <= 0 && l.rn_ts < 0;
@@ -2475,37 +2518,41 @@ static void recheck_pending()
     }
 }
 
-static void finish(bool ok, const char *text)
-{
-    char chat[cfg::kChatIdMaxLen + 1];
-    {
-        Guard g;
-        util_copy(s_result_text, sizeof(s_result_text), text);
-        util_copy(chat, sizeof(chat), s_reply_chat);
-        s_reply_chat[0] = '\0';
-    }
-    s_result = ok ? 2 : 3;
-    if (chat[0]) {
-        char msg[680];
-        snprintf(msg, sizeof(msg), "%s %s", ok ? "✅" : "❌", text);
-        telegram_send_chat(chat, msg);
-    }
-}
-
-// Робочі масиви process_group() (PSRAM; лише задача fortios)
+// Робочі буфери задачі fortios (PSRAM)
 struct FosWork {
+    // process_group()
     int new_idx[cfg::kFosMaxItems];
     int notify_idx[cfg::kFosMaxItems];
     int cl_of[cfg::kFosMaxItems];
     uint32_t refs[cfg::kFosMaxItems];
     int starts[cfg::kFosMaxItems + 1];   // межі частин зведення
     char tail[1024];                     // посилання наприкінці зведення
+    // do_check(), finish()
+    char sum_fw[cfg::kFosSumLen];        // підсумок релізів
+    char sum[cfg::kFosSumLen];           // підсумок усієї перевірки
+    char msg[cfg::kFosSumLen + 8];       // він же з ✅ / ❌ — у Telegram
 };
 static FosWork *s_work;
 
-// Обробити записи групи продуктів; t — підсумок одним рядком.
+static void finish(bool ok, const char *text)
+{
+    char chat[cfg::kChatIdMaxLen + 1];
+    {
+        Guard g;
+        util_copy(s_result_text, cfg::kFosSumLen, text);
+        util_copy(chat, sizeof(chat), s_reply_chat);
+        s_reply_chat[0] = '\0';
+    }
+    s_result = ok ? 2 : 3;
+    if (chat[0]) {
+        snprintf(s_work->msg, sizeof(s_work->msg), "%s %s", ok ? "✅" : "❌", text);
+        telegram_send_chat(chat, s_work->msg);
+    }
+}
+
+// Обробити записи групи продуктів; t — підсумок одним рядком. true — сказати про продукт нічого: «нових релізів немає».
 // FortiClient: нові записи однієї версії на різних платформах — одним повідомленням.
-static void process_group(int grp, const FosItem *items, int n, const FosSettings &set, char *text, char *t, size_t tsize)
+static bool process_group(int grp, const FosItem *items, int n, const FosSettings &set, char *text, char *t, size_t tsize)
 {
     const char *gname = kProducts[grp].name;
     const uint16_t gm = grp_mask(grp);
@@ -2556,7 +2603,7 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
         }
         ESP_LOGI(TAG, "%s: перший запуск, запам'ятовано %d релізів", gname, count);
         snprintf(t, tsize, "%s: запам'ятовано %d релізів, моніторинг запущено", gname, count);
-        return;
+        return false;
     }
 
     {
@@ -2760,7 +2807,9 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
         snprintf(t, tsize, "%s: сповіщення вимкнено", gname);
     } else {
         snprintf(t, tsize, "%s: нових релізів немає (у стрічці %d)", gname, count);
+        return true;
     }
+    return false;
 }
 
 // Наприкінці перевірки релізів: docs.fortinet.com відповів не на все — повторити раніше за звичайний інтервал
@@ -2876,16 +2925,32 @@ static bool check_releases(char *t, size_t tsize)
         return false;
     }
     eol_remind(text);
+    {
+        // До обробки всіх груп: інакше новий реліз одного продукту витіснив би запис іншого, до якого черга ще не дійшла.
+        // У NVS порядок потрапить разом із наступним новим релізом, а після перезапуску відновиться першою перевіркою
+        Guard g;
+        for (int i = n - 1; i >= 0; i--) {
+            known_touch(items[i].hash);
+        }
+    }
     t[0] = '\0';
+    char quiet[256] = "";   // без новин — одним рядком наприкінці (усі 11 назв — ~130 байтів)
     for (int grp = 0; grp < kProductCount; grp++) {
         char part[200];
-        process_group(grp, items, n, set, text, part, sizeof(part));
+        const bool none = process_group(grp, items, n, set, text, part, sizeof(part));
         ESP_LOGI(TAG, "%s", part);
-        util_append(t, tsize, "%s%s", t[0] ? "\n" : "", part);
         const char *e = derr ? derr[grp] : "";
+        if (none && !e[0]) {
+            util_append(quiet, sizeof(quiet), "%s%s", quiet[0] ? ", " : "", kProducts[grp].name);
+            continue;
+        }
+        util_append(t, tsize, "%s%s", t[0] ? "\n" : "", part);
         if (e[0]) {
             util_append(t, tsize, " (docs.fortinet.com недоступний: %s)", e);
         }
+    }
+    if (quiet[0]) {
+        util_append(t, tsize, "%sБез нових релізів: %s", t[0] ? "\n" : "", quiet);
     }
     notify_reissues(text);
     free(text);
@@ -2899,12 +2964,13 @@ static bool check_releases(char *t, size_t tsize)
 static void do_check(int scope = 0)
 {
     s_checking = true;
-    char t1[400] = "";
+    char *const t1 = s_work->sum_fw;
+    t1[0] = '\0';
     char t2[220] = "";
     bool ok1 = true;
     int ok2 = 0;
     if (scope != 2) {
-        ok1 = check_releases(t1, sizeof(t1));
+        ok1 = check_releases(t1, sizeof(s_work->sum_fw));
     }
     if (scope != 1) {
         if (scope == 2) {
@@ -2915,13 +2981,15 @@ static void do_check(int scope = 0)
         s_ps_last_ms = mono_ms();
         s_ps_failed = ok2 < 0;
     }
-    char t[640];
+    char *const t = s_work->sum;
+    constexpr size_t kSize = sizeof(s_work->sum);
     if (scope == 2) {
-        util_copy(t, sizeof(t), ok2 == 0 ? "Вразливості: сповіщення про вразливості вимкнено для всіх продуктів" : t2);
+        util_copy(t, kSize, ok2 == 0 ? "Вразливості: сповіщення про вразливості вимкнено для всіх продуктів" : t2);
     } else if (ok2 == 0) {
-        util_copy(t, sizeof(t), t1);
+        util_copy(t, kSize, t1);
     } else {
-        snprintf(t, sizeof(t), "%s\n%s", t1, t2);
+        util_copy(t, kSize, t1);
+        util_append(t, kSize, "\n%s", t2);
     }
     finish(ok1 && ok2 >= 0, t);
     s_checking = false;
@@ -3122,7 +3190,13 @@ bool fortios_branch_newest(int prod, int maj, int min, char *ver, size_t vsize, 
         }
         return true;
     }
-    return false;
+    // Гілки у стрічці вже немає: найновішої версії плата не знає, але чи скінчилася підтримка — може знати
+    char why[160];
+    if (!old_branch_ended(prod, maj, min, why, sizeof(why))) {
+        return false;
+    }
+    snprintf(note, nsize, "гілка застаріла: %s", why);
+    return true;
 }
 
 int fortios_check_result(char *text, size_t size)
@@ -3231,11 +3305,9 @@ bool fortios_json(char *buf, size_t size)
     char last[24];
     char ok[24];
     char err[200];
-    char res[1250];
     util_fmt_datetime(s_last_check_ts, last, sizeof(last));
     util_fmt_datetime(s_last_ok_ts, ok, sizeof(ok));
     util_json_escape(err, sizeof(err), s_last_err);
-    util_json_escape(res, sizeof(res), s_result_text);
     int64_t left = s_next_check_ms ? (s_next_check_ms - mono_ms()) / 1000 : -1;
     // Вмикачі продуктів — під тими ж іменами, що й поля форми (fos, fsw, fct, …)
     int w = snprintf(buf, size, "{");
@@ -3249,11 +3321,11 @@ bool fortios_json(char *buf, size_t size)
     w = snprintf(buf + o, size - o,
                  "\"stale_months\":%u,\"interval\":%u,\"interval_min\":%u,\"interval_max\":%u,\"fips\":%s,"
                  "\"fct_plat\":%u,\"up\":\"%s\",\"flc\":\"%s\","
-                 "\"checking\":%s,\"state\":%d,\"text\":\"%s\",\"last_check\":\"%s\",\"last_ok\":\"%s\","
+                 "\"checking\":%s,\"state\":%d,\"last_check\":\"%s\",\"last_ok\":\"%s\","
                  "\"err\":\"%s\",\"next_in\":%lld,\"ps_next_in\":%lld,\"known\":%u,\"items\":%d,\"seeded\":%s,\"feed\":\"%s\"",
                  (unsigned)s_set.stale_months, (unsigned)s_set.interval_min, (unsigned)cfg::kFosIntervalMinMin,
                  (unsigned)cfg::kFosIntervalMaxMin, s_set.fips ? "true" : "false", (unsigned)s_set.fct_plat,
-                 cfg::kUpgradeToolUrl, s_flc_url, s_checking ? "true" : "false", s_result.load(), res, last, ok, err,
+                 cfg::kUpgradeToolUrl, s_flc_url, s_checking ? "true" : "false", s_result.load(), last, ok, err,
                  (long long)left, ps_left, (unsigned)s_known_n, s_feed_items, s_seeded[kProdFortiOS] ? "true" : "false",
                  cfg::kFwFeedUrl);
     if (w < 0 || o + static_cast<size_t>(w) >= size) {
@@ -3315,6 +3387,9 @@ void fortios_init()
     configASSERT(s_known);
     s_work = static_cast<FosWork *>(ps_alloc(sizeof(FosWork)));
     configASSERT(s_work);
+    s_result_text = static_cast<char *>(ps_alloc(cfg::kFosSumLen));
+    configASSERT(s_result_text);
+    s_result_text[0] = '\0';
     load_state();
     load_eol_sent();
     telegram_set_done_cb(kTgOrigFw, fos_tg_done);
