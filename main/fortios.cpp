@@ -109,7 +109,7 @@ static int64_t s_ps_last_ms = 0;      // остання перевірка вр�
 static bool s_ps_failed = false;      // остання перевірка вразливостей не вдалася — повтор за kFosRetryMin
 static int s_feed_items = 0;
 static char s_last_err[96];
-static char s_result_text[600];
+static char *s_result_text;   // підсумок останньої перевірки (PSRAM, kFosSumLen; під Guard)
 
 static TaskHandle_t s_task;
 static std::atomic<bool> s_check_req{false};
@@ -2487,37 +2487,41 @@ static void recheck_pending()
     }
 }
 
-static void finish(bool ok, const char *text)
-{
-    char chat[cfg::kChatIdMaxLen + 1];
-    {
-        Guard g;
-        util_copy(s_result_text, sizeof(s_result_text), text);
-        util_copy(chat, sizeof(chat), s_reply_chat);
-        s_reply_chat[0] = '\0';
-    }
-    s_result = ok ? 2 : 3;
-    if (chat[0]) {
-        char msg[680];
-        snprintf(msg, sizeof(msg), "%s %s", ok ? "✅" : "❌", text);
-        telegram_send_chat(chat, msg);
-    }
-}
-
-// Робочі масиви process_group() (PSRAM; лише задача fortios)
+// Робочі буфери задачі fortios (PSRAM)
 struct FosWork {
+    // process_group()
     int new_idx[cfg::kFosMaxItems];
     int notify_idx[cfg::kFosMaxItems];
     int cl_of[cfg::kFosMaxItems];
     uint32_t refs[cfg::kFosMaxItems];
     int starts[cfg::kFosMaxItems + 1];   // межі частин зведення
     char tail[1024];                     // посилання наприкінці зведення
+    // do_check(), finish()
+    char sum_fw[cfg::kFosSumLen];        // підсумок релізів
+    char sum[cfg::kFosSumLen];           // підсумок усієї перевірки
+    char msg[cfg::kFosSumLen + 8];       // він же з ✅ / ❌ — у Telegram
 };
 static FosWork *s_work;
 
-// Обробити записи групи продуктів; t — підсумок одним рядком.
+static void finish(bool ok, const char *text)
+{
+    char chat[cfg::kChatIdMaxLen + 1];
+    {
+        Guard g;
+        util_copy(s_result_text, cfg::kFosSumLen, text);
+        util_copy(chat, sizeof(chat), s_reply_chat);
+        s_reply_chat[0] = '\0';
+    }
+    s_result = ok ? 2 : 3;
+    if (chat[0]) {
+        snprintf(s_work->msg, sizeof(s_work->msg), "%s %s", ok ? "✅" : "❌", text);
+        telegram_send_chat(chat, s_work->msg);
+    }
+}
+
+// Обробити записи групи продуктів; t — підсумок одним рядком. true — сказати про продукт нічого: «нових релізів немає».
 // FortiClient: нові записи однієї версії на різних платформах — одним повідомленням.
-static void process_group(int grp, const FosItem *items, int n, const FosSettings &set, char *text, char *t, size_t tsize)
+static bool process_group(int grp, const FosItem *items, int n, const FosSettings &set, char *text, char *t, size_t tsize)
 {
     const char *gname = kProducts[grp].name;
     const uint16_t gm = grp_mask(grp);
@@ -2568,7 +2572,7 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
         }
         ESP_LOGI(TAG, "%s: перший запуск, запам'ятовано %d релізів", gname, count);
         snprintf(t, tsize, "%s: запам'ятовано %d релізів, моніторинг запущено", gname, count);
-        return;
+        return false;
     }
 
     {
@@ -2772,7 +2776,9 @@ static void process_group(int grp, const FosItem *items, int n, const FosSetting
         snprintf(t, tsize, "%s: сповіщення вимкнено", gname);
     } else {
         snprintf(t, tsize, "%s: нових релізів немає (у стрічці %d)", gname, count);
+        return true;
     }
+    return false;
 }
 
 // Наприкінці перевірки релізів: docs.fortinet.com відповів не на все — повторити раніше за звичайний інтервал
@@ -2897,15 +2903,23 @@ static bool check_releases(char *t, size_t tsize)
         }
     }
     t[0] = '\0';
+    char quiet[256] = "";   // без новин — одним рядком наприкінці (усі 11 назв — ~130 байтів)
     for (int grp = 0; grp < kProductCount; grp++) {
         char part[200];
-        process_group(grp, items, n, set, text, part, sizeof(part));
+        const bool none = process_group(grp, items, n, set, text, part, sizeof(part));
         ESP_LOGI(TAG, "%s", part);
-        util_append(t, tsize, "%s%s", t[0] ? "\n" : "", part);
         const char *e = derr ? derr[grp] : "";
+        if (none && !e[0]) {
+            util_append(quiet, sizeof(quiet), "%s%s", quiet[0] ? ", " : "", kProducts[grp].name);
+            continue;
+        }
+        util_append(t, tsize, "%s%s", t[0] ? "\n" : "", part);
         if (e[0]) {
             util_append(t, tsize, " (docs.fortinet.com недоступний: %s)", e);
         }
+    }
+    if (quiet[0]) {
+        util_append(t, tsize, "%sБез нових релізів: %s", t[0] ? "\n" : "", quiet);
     }
     notify_reissues(text);
     free(text);
@@ -2919,12 +2933,13 @@ static bool check_releases(char *t, size_t tsize)
 static void do_check(int scope = 0)
 {
     s_checking = true;
-    char t1[400] = "";
+    char *const t1 = s_work->sum_fw;
+    t1[0] = '\0';
     char t2[220] = "";
     bool ok1 = true;
     int ok2 = 0;
     if (scope != 2) {
-        ok1 = check_releases(t1, sizeof(t1));
+        ok1 = check_releases(t1, sizeof(s_work->sum_fw));
     }
     if (scope != 1) {
         if (scope == 2) {
@@ -2935,13 +2950,15 @@ static void do_check(int scope = 0)
         s_ps_last_ms = mono_ms();
         s_ps_failed = ok2 < 0;
     }
-    char t[640];
+    char *const t = s_work->sum;
+    constexpr size_t kSize = sizeof(s_work->sum);
     if (scope == 2) {
-        util_copy(t, sizeof(t), ok2 == 0 ? "Вразливості: сповіщення про вразливості вимкнено для всіх продуктів" : t2);
+        util_copy(t, kSize, ok2 == 0 ? "Вразливості: сповіщення про вразливості вимкнено для всіх продуктів" : t2);
     } else if (ok2 == 0) {
-        util_copy(t, sizeof(t), t1);
+        util_copy(t, kSize, t1);
     } else {
-        snprintf(t, sizeof(t), "%s\n%s", t1, t2);
+        util_copy(t, kSize, t1);
+        util_append(t, kSize, "\n%s", t2);
     }
     finish(ok1 && ok2 >= 0, t);
     s_checking = false;
@@ -3251,11 +3268,9 @@ bool fortios_json(char *buf, size_t size)
     char last[24];
     char ok[24];
     char err[200];
-    char res[1250];
     util_fmt_datetime(s_last_check_ts, last, sizeof(last));
     util_fmt_datetime(s_last_ok_ts, ok, sizeof(ok));
     util_json_escape(err, sizeof(err), s_last_err);
-    util_json_escape(res, sizeof(res), s_result_text);
     int64_t left = s_next_check_ms ? (s_next_check_ms - mono_ms()) / 1000 : -1;
     // Вмикачі продуктів — під тими ж іменами, що й поля форми (fos, fsw, fct, …)
     int w = snprintf(buf, size, "{");
@@ -3269,11 +3284,11 @@ bool fortios_json(char *buf, size_t size)
     w = snprintf(buf + o, size - o,
                  "\"stale_months\":%u,\"interval\":%u,\"interval_min\":%u,\"interval_max\":%u,\"fips\":%s,"
                  "\"fct_plat\":%u,\"up\":\"%s\",\"flc\":\"%s\","
-                 "\"checking\":%s,\"state\":%d,\"text\":\"%s\",\"last_check\":\"%s\",\"last_ok\":\"%s\","
+                 "\"checking\":%s,\"state\":%d,\"last_check\":\"%s\",\"last_ok\":\"%s\","
                  "\"err\":\"%s\",\"next_in\":%lld,\"ps_next_in\":%lld,\"known\":%u,\"items\":%d,\"seeded\":%s,\"feed\":\"%s\"",
                  (unsigned)s_set.stale_months, (unsigned)s_set.interval_min, (unsigned)cfg::kFosIntervalMinMin,
                  (unsigned)cfg::kFosIntervalMaxMin, s_set.fips ? "true" : "false", (unsigned)s_set.fct_plat,
-                 cfg::kUpgradeToolUrl, s_flc_url, s_checking ? "true" : "false", s_result.load(), res, last, ok, err,
+                 cfg::kUpgradeToolUrl, s_flc_url, s_checking ? "true" : "false", s_result.load(), last, ok, err,
                  (long long)left, ps_left, (unsigned)s_known_n, s_feed_items, s_seeded[kProdFortiOS] ? "true" : "false",
                  cfg::kFwFeedUrl);
     if (w < 0 || o + static_cast<size_t>(w) >= size) {
@@ -3335,6 +3350,9 @@ void fortios_init()
     configASSERT(s_known);
     s_work = static_cast<FosWork *>(ps_alloc(sizeof(FosWork)));
     configASSERT(s_work);
+    s_result_text = static_cast<char *>(ps_alloc(cfg::kFosSumLen));
+    configASSERT(s_result_text);
+    s_result_text[0] = '\0';
     load_state();
     load_eol_sent();
     telegram_set_done_cb(kTgOrigFw, fos_tg_done);

@@ -713,13 +713,23 @@ static esp_err_t h_fos_check_get(httpd_req_t *req)
     if (!require_auth(req)) {
         return ESP_OK;
     }
-    char text[620];
-    char esc[1250];
-    int st = fortios_check_result(text, sizeof(text));
-    util_json_escape(esc, sizeof(esc), text);
-    char json[1340];
-    snprintf(json, sizeof(json), "{\"state\":%d,\"text\":\"%s\"}", st, esc);
-    return send_json(req, "200 OK", json);
+    constexpr size_t kEscSize = cfg::kFosSumLen * 2;   // екранований текст — до двох разів довший
+    constexpr size_t kJsonSize = kEscSize + 64;
+    char *text = static_cast<char *>(heap_caps_malloc(cfg::kFosSumLen, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    char *json = static_cast<char *>(heap_caps_malloc(kJsonSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!text || !json) {
+        free(text);
+        free(json);
+        return send_json(req, "500 Internal Server Error", "{\"error\":\"мало пам'яті\"}");
+    }
+    const int st = fortios_check_result(text, cfg::kFosSumLen);
+    const int o = snprintf(json, kJsonSize, "{\"state\":%d,\"text\":\"", st);
+    util_json_escape(json + o, kEscSize, text);
+    util_append(json, kJsonSize, "\"}");
+    const esp_err_t ret = send_json(req, "200 OK", json);
+    free(text);
+    free(json);
+    return ret;
 }
 
 // «Перевірка синхронізації»: /api/sync/test/fw (support.fortinet.com), /api/sync/test/ps (FortiGuard PSIRT)

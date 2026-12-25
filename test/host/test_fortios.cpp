@@ -60,6 +60,7 @@ int64_t g_timer_us = 3600LL * 1000000;
 std::atomic<bool> g_have_ip{true};
 static std::map<std::string, std::string> g_nvs;
 static std::map<std::string, std::string> g_web;   // адреса -> тіло відповіді; немає — 404
+static bool g_docs_down = false;                   // docs.fortinet.com не відповідає
 static size_t g_chunk = 1000;
 static ReportSettings g_rep;                       // версії обладнання
 static bool g_tg_on = true;
@@ -135,6 +136,10 @@ esp_err_t storage_erase(const char *key)
 
 int https_get(const char *url, HttpsChunkCb cb, void *ctx, char *err, size_t err_size)
 {
+    if (g_docs_down && !strncmp(url, cfg::kDocsBaseUrl, strlen(cfg::kDocsBaseUrl))) {
+        snprintf(err, err_size, "HTTP 503");
+        return 503;
+    }
     auto it = g_web.find(url);
     if (it == g_web.end()) {
         if (err) {
@@ -171,7 +176,12 @@ bool telegram_send(const char *html, uint8_t targets)
     o.targets = targets;
     return telegram_send_ex(o);
 }
-bool telegram_send_chat(const char *, const char *) { return true; }
+static std::string g_chat;            // остання відповідь у чат
+bool telegram_send_chat(const char *, const char *html)
+{
+    g_chat = html;
+    return true;
+}
 
 void health_report(HealthSrc, bool, const char *, bool) {}
 void health_task_beat(HealthTask) {}
@@ -245,6 +255,7 @@ static void reboot()
 {
     free(s_known);
     free(s_work);
+    free(s_result_text);
     s_known_n = s_fly_n = s_rn_fly_n = s_re_fly_n = s_latest_n = s_pend_n = s_eol_n = 0;
     s_eol_ms = s_flc_checked_ms = 0;
     memset(s_docs_ms, 0, sizeof(s_docs_ms));
@@ -264,6 +275,7 @@ static void reset()
     memset(&g_rep, 0, sizeof(g_rep));
     g_chunk = 1000;
     g_tg_on = true;
+    g_docs_down = false;
     g_now = at("Fri, 23 Oct 2026 06:00:00 GMT");
     reboot();
 }
@@ -742,6 +754,55 @@ static void test_known_old_branches()
     known_run(true);
 }
 
+// ---------------------------------------------------------------------------
+// 5. Підсумок перевірки: усі продукти
+// ---------------------------------------------------------------------------
+static std::string check_text(int scope = 1)
+{
+    g_chat.clear();
+    s_check_req = false;
+    CHECK(fortios_request_check("77", scope));
+    s_check_req = false;   // задачі в тесті немає — перевірка напряму
+    do_check(scope);
+    std::vector<char> b(cfg::kFosSumLen);
+    CHECK_EQ_INT(fortios_check_result(b.data(), b.size()), 2);
+    CHECK_EQ_STR(g_chat, std::string("✅ ") + b.data());   // у Telegram і на сторінці — той самий текст
+    return b.data();
+}
+
+static void test_summary()
+{
+    reset();
+    set_docs();
+    set_fw({kFos});
+    std::string t = check_text();   // перший запуск
+    for (const ProductInfo &p : kProducts) {
+        CHECK(has("\n" + t, "\n" + std::string(p.name) + ": запам'ятовано "));
+    }
+    t = check_text();
+    CHECK_EQ_STR(t, "Без нових релізів: FortiOS, FortiSwitchOS, FortiClient, FortiAuthenticator, FortiManager, FortiNAC-F, "
+                    "FortiWeb, FortiAnalyzer, FortiSIEM, FortiPAM, FortiSOAR");
+    // docs.fortinet.com не відповідає всім, хто від нього залежить; у FortiWeb — новий реліз
+    g_docs_down = true;
+    memset(s_docs_ms, 0, sizeof(s_docs_ms));
+    set_fw({{"FortiWeb 8.0.7", "B0100", "22 Oct 2026 10:00:00"}, kFos});
+    t = check_text();
+    for (const char *n : {"FortiSwitchOS", "FortiClient", "FortiNAC-F", "FortiSIEM"}) {
+        CHECK(has("\n" + t, "\n" + std::string(n) + ": нових релізів немає (у стрічці 0) (docs.fortinet.com недоступний: "));
+    }
+    CHECK(has(t, "\nFortiWeb: нових релізів — 1, сповіщення поставлено в чергу\n"));
+    const std::string tail = "\nБез нових релізів: FortiOS, FortiAuthenticator, FortiManager, FortiAnalyzer, FortiPAM, FortiSOAR";
+    CHECK(t.size() > tail.size() && t.substr(t.size() - tail.size()) == tail);
+    // Сповіщення вимкнено — окремим рядком
+    g_docs_down = false;
+    s_set.notify &= ~product_bit(kFortiSoar);
+    t = check_text();
+    CHECK(has(t, "FortiSOAR: сповіщення вимкнено\nБез нових релізів: FortiOS, ") && has(t, ", FortiPAM"));
+    // У /api/fortios тексту немає — сторінка бере його з /api/fortios/check
+    std::vector<char> j(64 * 1024);
+    CHECK(fortios_json(j.data(), j.size()) && !has(j.data(), "\"text\""));
+}
+
 int main()
 {
     setenv("TZ", cfg::kTimezone, 1);
@@ -759,6 +820,7 @@ int main()
         {"стрічка прошивок", test_feed},
         {"Product Lifecycle: дати й межі порцій", test_lifecycle},
         {"docs.fortinet.com: посилання на межі порцій", test_doc_links},
+        {"підсумок перевірки: усі 11 продуктів", test_summary},
         {"давні гілки з docs: без повторного «Новий реліз»", test_known_old_branches},
     };
     for (const auto &t : tests) {
