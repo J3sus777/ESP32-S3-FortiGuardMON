@@ -3045,13 +3045,13 @@ static int rep_collect(int p, uint8_t plat, const char *ver, ListScan *s, Recent
             if (s->len && s->n < s->max) {
                 list_row(s, s->buf);   // останній рядок сторінки
             }
-            if (page == 1 && !s->n && !s->none) {   // не список: «вразливостей немає» було б неправдою
+            if (!s->n && !s->none) {   // не список: «вразливостей немає» чи «це вся решта» було б неправдою
                 list_health(kProducts[p].fgd[k], st, err, s);
                 *partial = true;
                 break;
             }
             any_ok = true;
-            if (page == 1) {   // далі порожня сторінка — просто кінець списку
+            if (page == 1) {   // решта сторінок — лише про збої
                 list_health(kProducts[p].fgd[k], st, err, s);
             }
             // Прибрати повтори (той самий FG-IR на іншій платформі чи сторінці)

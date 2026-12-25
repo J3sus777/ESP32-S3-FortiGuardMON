@@ -1886,6 +1886,43 @@ static void test_report_failed_version()
     CHECK_EQ_INT(std::count(g_urls.begin(), g_urls.end(), list_url("FortiManager", "7.6.1", 1)), 1);
 }
 
+// Друга сторінка — не список: зібране лишається, але з позначкою. Рівно 15 чи 30 вразливостей — кінець списку справжній
+static void test_report_bad_page()
+{
+    const std::string mark = "⚠️ <i>Частину даних отримати не вдалося — перелік може бути неповним</i>";
+    const std::string p2 = list_url("FortiOS", "7.4.8", 2);
+    for (RepKind kind : {kRepFull, kRepHigh, kRepLow}) {
+        set_report();
+        memset(s_rep.ver, 0, sizeof(s_rep.ver));
+        util_copy(s_rep.ver[kFortiOS], sizeof(s_rep.ver[0]), "7.4.8");
+        set_list("FortiOS", "7.4.8", make_rows("11", 4, 5, 15, 15));
+        const std::string good = g_web[p2];
+        g_web[p2] = "<html>Just a moment…</html>";
+        report_request("77", kind);
+        CHECK_EQ_INT(count(all_text(), mark), kind == kRepFull ? 2 : 1);
+        CHECK(has(all_text(), "вразливостей: 15 "));
+        CHECK_EQ_INT(std::count(g_urls.begin(), g_urls.end(), p2), 1);
+        CHECK(std::any_of(g_health.begin(), g_health.end(), [](const Health &h) { return h.src == kSrcPsirtList && !h.ok && h.fmt; }));
+        g_web[p2] = good;   // наступний звіт пробує знову
+        g_tg.clear();
+        g_tg_done = 0;
+        report_request("77", kind);
+        CHECK(!has(all_text(), mark) && has(all_text(), "вразливостей: 39 "));
+        CHECK_EQ_INT(std::count(g_urls.begin(), g_urls.end(), p2), 2);
+    }
+    reset();
+    set_list("FortiOS", "7.4.8", make_rows("11", 4, 5, 15, 15));
+    g_web[p2] = "<html>Just a moment…</html>";
+    psirt_ver_request("77", kFortiOS, 0, "7.4.8");
+    CHECK(g_tg.size() == 1 && has(g_tg[0].text, mark));
+    for (int n : {15, 30}) {
+        reset();
+        set_list("FortiOS", "7.4.8", make_rows("11", 4, 5, n - 9, 0));
+        psirt_ver_request("77", kFortiOS, 0, "7.4.8");
+        CHECK(g_tg.size() == 1 && !has(g_tg[0].text, mark) && has(g_tg[0].text, "вразливостей: " + std::to_string(n) + " "));
+    }
+}
+
 static void test_report_cache_age()
 {
     // Кеш, що застарів би між половинами, служить до кінця звіту; після 30 хв — нове завантаження
@@ -1970,6 +2007,7 @@ int main()
         {"звіт: повний і половини", test_report_full},
         {"звіт: Medium/Low немає", test_report_no_minor},
         {"звіт: версія не завантажилась", test_report_failed_version},
+        {"звіт: друга сторінка — не список", test_report_bad_page},
         {"звіт: вік кешу", test_report_cache_age},
         {"звіт: плановий, перезапуск до доставки", test_report_sched},
     };
