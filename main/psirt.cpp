@@ -77,14 +77,14 @@ struct Advisory {
     Lost fixed_lost;
     char summary[420];
     bool has_score;       // у CSAF є хоч одна оцінка CVSS v3 (будь-якої вразливості)
-    bool exploited;       // у references[].summary сказано, що вразливість експлуатують
+    bool exploited;       // експлуатують: сказано в references[].summary або є в каталозі CISA KEV
     bool csaf;            // CSAF завантажено й розібрано (зокрема заготовку)
     uint32_t aff_hash;    // суми хешів унікальних рядків: не залежать від порядку
     uint32_t fix_hash;
     HwRes hw;             // версії обладнання; усе по нулях (CSAF немає, заготовка) — «не вдалося перевірити»
 };
 
-// Експлуатується — за стрічкою або за CSAF
+// Експлуатується — за стрічкою, за CSAF або за каталогом CISA KEV
 static bool is_exploited(const PsItem &it, const Advisory &a) { return it.exploited || a.exploited; }
 
 // Останні оголошення продукту (NVS kRecentKey)
@@ -324,6 +324,20 @@ static RevRec *rev_find(RevRec *a, size_t n, uint32_t h)
         }
     }
     return nullptr;
+}
+
+// 🔥 у списках і звіті: ознака збереженого запису, стан оголошення зі стрічки або каталог CISA KEV (під Guard).
+// Перевіряється під час показу — збережені записи не змінюються
+static bool rec_exploited(const Recent &r)
+{
+    const RevRec *v = rev_find(s_rev, s_rev_n, util_fnv1a(r.id));
+    return r.exploited || (v && (v->flags & kRevExploited)) || kev_find(r.id, r.cve);
+}
+
+static bool rec_exploited_lock(const Recent &r)
+{
+    Guard g;
+    return rec_exploited(r);
 }
 
 static void rev_put(const RevRec &r)
@@ -1315,7 +1329,7 @@ static void text_mask(const PsItem &it, Advisory *a)
 }
 
 // 1 — розібрано (або CSAF без переліку вразливостей: продукти за текстом), 0 — CSAF недоступний (рішення за текстом стрічки)
-static int analyze(const PsItem &it, Advisory *a)
+static int analyze_csaf(const PsItem &it, Advisory *a)
 {
     memset(a, 0, sizeof(*a));
     a->cvss10 = -1;
@@ -1380,6 +1394,14 @@ static int analyze(const PsItem &it, Advisory *a)
     }
     text_mask(it, a);
     return 0;
+}
+
+// Розбір оголошення (див. analyze_csaf). Експлуатацію підтверджує і каталог CISA KEV — навіть коли CSAF недоступний
+static int analyze(const PsItem &it, Advisory *a)
+{
+    const int ok = analyze_csaf(it, a);
+    a->exploited = a->exploited || kev_find(it.id, a->cves);
+    return ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -2105,7 +2127,7 @@ static void upd_what(const RevRec *o, const RevRec &r, const PsItem &it, char *b
     if (o) {
         // Стан зі стрічки (CSAF тоді не завантажився) порівнюємо лише зі стрічкою
         const bool old_csaf = o->flags & kRevCsaf;
-        const bool ex = old_csaf ? (r.flags & kRevExploited) != 0 : it.exploited;
+        const bool ex = old_csaf ? (r.flags & kRevExploited) != 0 : (it.exploited || kev_find(it.id, nullptr));
         if (ex && !(o->flags & kRevExploited)) {
             add("почали експлуатувати");
         }
@@ -2859,7 +2881,7 @@ void psirt_recent_text(int prod, char *buf, size_t size)
         util_fmt_datetime(r.ts, date, sizeof(date));
         util_html_escape(t, sizeof(t), r.title);
         util_append(buf, size, "%s <a href=\"%s%s\">%s</a>%s", sev_emoji(r.cvss10, r.sev), kArticlePrefix, r.id, r.id,
-                    r.exploited ? " 🔥" : "");
+                    rec_exploited(r) ? " 🔥" : "");
         if (r.cvss10 >= 0) {
             util_append(buf, size, " · CVSS %d.%d", r.cvss10 / 10, r.cvss10 % 10);
         } else if (r.sev >= 1 && r.sev <= 4) {
@@ -2909,7 +2931,7 @@ bool psirt_json(char *buf, size_t size)
             w = snprintf(buf + o, size - o,
                          "%s{\"id\":\"%s\",\"t\":\"%s\",\"cve\":\"%s\",\"cvss\":%d,\"sev\":%d,\"ex\":%s,\"d\":\"%s\","
                          "\"url\":\"%s%s\"}",
-                         i ? "," : "", r.id, t, r.cve, r.cvss10, r.sev <= 4 ? r.sev : 0, r.exploited ? "true" : "false", date,
+                         i ? "," : "", r.id, t, r.cve, r.cvss10, r.sev <= 4 ? r.sev : 0, rec_exploited(r) ? "true" : "false", date,
                          kArticlePrefix, r.id);
             if (w < 0 || o + static_cast<size_t>(w) >= size) {
                 return false;
@@ -3299,8 +3321,9 @@ static int rep_block(char *blk, const RepVer &r, int hi, int lo, bool advice, bo
             char t[sizeof(a.title) * 2];
             util_html_escape(t, sizeof(t), a.title);
             char line[420];
-            snprintf(line, sizeof(line), "%s <a href=\"%s%s\">%s</a> %s%s%s\n",
-                     want == 4 ? "🔴" : want == 3 ? "🟠" : want == 2 ? "🟡" : "🟢", kArticlePrefix, a.id, a.id, t,
+            snprintf(line, sizeof(line), "%s <a href=\"%s%s\">%s</a>%s %s%s%s\n",
+                     want == 4 ? "🔴" : want == 3 ? "🟠" : want == 2 ? "🟡" : "🟢", kArticlePrefix, a.id, a.id,
+                     rec_exploited_lock(a) ? " 🔥" : "", t,
                      a.cve[0] ? " · " : "", a.cve);
             const size_t lv = util_tg_visible_len(line);
             if (strlen(blk) + strlen(line) + 400 < cfg::kTgMsgSize && blk_vis + lv <= cfg::kTgVisibleMax - 300) {
@@ -3869,8 +3892,8 @@ static void sev_task(void *)
                     char t[240];
                     util_fmt_date(r.ts, date, sizeof(date));
                     util_html_escape(t, sizeof(t), r.title);
-                    util_append(text, cfg::kTgMsgSize, "%s <a href=\"%s%s\">%s</a> · %s\n%s%s%s\n\n", kE[lvl], kArticlePrefix,
-                                r.id, r.id, date, t, r.cve[0] ? "\n" : "", r.cve);
+                    util_append(text, cfg::kTgMsgSize, "%s <a href=\"%s%s\">%s</a>%s · %s\n%s%s%s\n\n", kE[lvl], kArticlePrefix,
+                                r.id, r.id, rec_exploited_lock(r) ? " 🔥" : "", date, t, r.cve[0] ? "\n" : "", r.cve);
                 }
                 if (partial) {
                     util_append(text, cfg::kTgMsgSize, "⚠️ Частину даних отримати не вдалося — перелік може бути неповним.\n");
@@ -3954,7 +3977,7 @@ bool psirt_sev_web(int prod, int lvl, char *buf, size_t size)
                 w = snprintf(buf + o, size - o,
                              "%s{\"id\":\"%s\",\"t\":\"%s\",\"cve\":\"%s\",\"cvss\":%d,\"sev\":%d,\"ex\":%s,\"d\":\"%s\","
                              "\"url\":\"%s%s\"}",
-                             i ? "," : "", r.id, t, r.cve, r.cvss10, r.sev <= 4 ? r.sev : 0, r.exploited ? "true" : "false",
+                             i ? "," : "", r.id, t, r.cve, r.cvss10, r.sev <= 4 ? r.sev : 0, rec_exploited(r) ? "true" : "false",
                              date, kArticlePrefix, r.id);
                 if (w < 0 || o + static_cast<size_t>(w) >= size) {
                     return false;

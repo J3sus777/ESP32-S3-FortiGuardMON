@@ -169,7 +169,12 @@ int https_get(const char *url, HttpsChunkCb cb, void *ctx, char *err, size_t err
 }
 
 std::atomic<bool> g_have_ip{true};
-bool telegram_send_chat(const char *, const char *) { return true; }
+static std::string g_chat;                         // остання відповідь telegram_send_chat
+bool telegram_send_chat(const char *, const char *html)
+{
+    g_chat = html;
+    return true;
+}
 bool telegram_configured() { return true; }
 void telegram_set_done_cb(uint8_t origin, TgDoneCb cb) { g_tg_cb[origin] = cb; }
 bool telegram_send_ex(const TgSendOpts &o)
@@ -2313,6 +2318,95 @@ static void test_kev_fail()
     }
 }
 
+// 🔥 в сповіщенні про нове оголошення без жодної фрази: за номером, за CVE, немає
+static void test_kev_new()
+{
+    const struct {
+        const char *id, *cve;
+        bool csaf, fire;
+    } k[] = {{"FG-IR-25-084", "CVE-2026-5", true, true},    {"FG-IR-26-901", "CVE-2018-13379", true, true},
+             {"FG-IR-26-901", "CVE-2026-5", true, false},   {"FG-IR-25-084", "CVE-2026-5", false, true}};
+    for (const auto &c : k) {
+        reset();
+        kev_load(data_file("kev.json"));
+        const std::string js = make_csaf(true, {{c.cve, {}, 7.5, "", {"FortiOS 7.4.1"}, "", "Plain summary of the issue."}});
+        set_feed({{c.id, "Heap overflow", 9, "7.5", "FortiOS text.", js}});
+        if (!c.csaf) {
+            g_web.erase(std::string(cfg::kPsirtCsafPrefix) + c.id + ".json");
+        }
+        for (int i = 0; i < (c.csaf ? 1 : cfg::kPsirtCsafRetries); i++) {
+            run_check();
+        }
+        CHECK_EQ_INT(g_tg.size(), 1);
+        CHECK(!g_tg.empty() && has(g_tg[0].text, "🔥 <b>Активно експлуатується!</b>") == c.fire);
+        CHECK_EQ_INT(s_recent[kFortiOS][0].exploited, c.fire);
+    }
+    // Оголошення додали до каталогу, а потім переглянули — «почали експлуатувати»
+    reset();
+    FeedItem i = {"FG-IR-25-084", "Heap overflow", 9, "7.5", "Text.",
+                  make_csaf(true, {{"CVE-2026-5", {}, 7.5, "", {"FortiOS 7.4.1"}, "", ""}}), "2026-12-09"};
+    set_feed({i});
+    run_check();
+    kev_load(data_file("kev.json"));
+    i.rev = "2026-12-12";
+    set_feed({i});
+    run_check();
+    CHECK(g_tg.size() == 2 && has(g_tg[1].text, "• 🔥🟠 7.5 ") && has(g_tg[1].text, "(почали експлуатувати)"));
+}
+
+// 🔥 у списках і звіті: за каталогом; за текстом Fortinet, коли в каталозі запису ще немає; без 🔥
+static void test_kev_lists()
+{
+    for (int c = 0; c < 4; c++) {   // 0 — каталог за номером, 1 — за CVE, 2 — текст Fortinet, 3 — немає
+        const std::string id = c == 0 ? "FG-IR-25-084" : "FG-IR-26-901", cve = c == 1 ? "CVE-2018-13379" : "CVE-2026-5";
+        const bool fire = c < 3;
+        reset();
+        kev_load(data_file("kev.json"));
+        if (c == 2) {
+            RevRec v = {};
+            v.hash = util_fnv1a(id.c_str());
+            v.flags = kRevExploited;
+            rev_put(v);
+        }
+        Recent r = {};
+        util_copy(r.id, sizeof(r.id), id.c_str());
+        util_copy(r.title, sizeof(r.title), "Title");
+        util_copy(r.cve, sizeof(r.cve), cve.c_str());
+        r.cvss10 = -1;
+        r.sev = 4;
+        r.ts = time_now();
+        s_recent[kFortiOS][0] = r;
+        s_recent_n[kFortiOS] = 1;
+        std::vector<char> b(cfg::kTgMsgSize);
+        const std::string link = "\">" + id + "</a>";
+        psirt_recent_text(kFortiOS, b.data(), b.size());
+        CHECK(has(b.data(), link + (fire ? " 🔥 · Critical" : " · Critical")));
+        std::vector<char> js(32768);
+        CHECK(psirt_json(js.data(), js.size()));
+        CHECK(has(js.data(), fire ? "\"ex\":true" : "\"ex\":false"));
+        CHECK_EQ_INT(s_recent[kFortiOS][0].exploited, 0);   // збережене не змінюється
+        // «Останні 5 Critical» у боті й на сторінці
+        const std::string row = "<html>fwb_id_1 <b>" + id + " Title</b><span class=\"cve\">" + cve +
+                                "</span><b>Published:</b><br>Dec 01, 2026<p><b> Critical </b></p></html>";
+        g_web[std::string(cfg::kPsirtListUrl) + "FortiOS&severity=5"] = row;
+        CHECK(psirt_sev_request("77", kFortiOS, 4));
+        CHECK(has(g_chat, "🔴 <a href=\"https://fortiguard.fortinet.com/psirt/" + id + link + (fire ? " 🔥 · 01.12.2026\n" : " · 01.12.2026\n")));
+        free(s_sev_cache);
+        s_sev_cache = nullptr;
+        psirt_sev_web(kFortiOS, 4, js.data(), js.size());
+        psirt_sev_web(kFortiOS, 4, js.data(), js.size());
+        CHECK(has(js.data(), "\"state\":\"ready\"") && has(js.data(), fire ? "\"ex\":true" : "\"ex\":false"));
+        // Звіт і «FortiOS 7.4.8»; короткий звіт — без рядків вразливостей
+        g_web[list_url("FortiOS", "7.4.8", 1)] = row;
+        CHECK(psirt_ver_request("77", kFortiOS, 0, "7.4.8"));
+        const std::string line = "🔴 <a href=\"https://fortiguard.fortinet.com/psirt/" + id + link + (fire ? " 🔥 " : " ") + "Title · " + cve + "\n";
+        CHECK(!g_tg.empty() && has(g_tg.back().text, line));
+        set_hw(kFortiOS, "7.4.8");
+        CHECK(has(run_report(kRepHigh), line));
+        CHECK(!has(run_report(kRepUpdate), "🔥"));
+    }
+}
+
 int main()
 {
     psirt_init();
@@ -2358,6 +2452,8 @@ int main()
         {"каталог CISA KEV: записи Fortinet, порції", test_kev_catalog},
         {"каталог CISA KEV: дужки й лапки в рядках, межі", test_kev_strings},
         {"каталог CISA KEV: збої", test_kev_fail},
+        {"🔥 за каталогом: сповіщення", test_kev_new},
+        {"🔥 за каталогом: списки й звіт", test_kev_lists},
         {"версія: розбір повідомлення", test_version_parse},
         {"версія: відповідь, кеш, зайнято", test_version_answer},
         {"версія: довгий перелік — два повідомлення", test_version_long},
