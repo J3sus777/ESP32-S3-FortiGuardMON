@@ -471,7 +471,7 @@ static esp_err_t h_status(httpd_req_t *req)
 
     char ntp[96];
     time_sync_server(ntp, sizeof(ntp));
-    constexpr size_t kJsonSize = 8192;   // стан + health (6 джерел) + стан доставки Telegram
+    constexpr size_t kJsonSize = 8192;   // стан + health (7 джерел) + стан доставки Telegram
     char *json = static_cast<char *>(heap_caps_malloc(kJsonSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!json) {
         return send_json(req, "500 Internal Server Error", "{\"error\":\"мало пам'яті\"}");
@@ -751,11 +751,11 @@ static esp_err_t h_sync_test_get(httpd_req_t *req)
     if (!require_auth(req)) {
         return ESP_OK;
     }
-    char text[600];
-    char esc[1220];
+    char text[800];
+    char esc[1620];
     int st = health_test_result(sync_grp(req), text, sizeof(text));
     util_json_escape(esc, sizeof(esc), text);
-    char json[1300];
+    char json[1700];
     snprintf(json, sizeof(json), "{\"state\":%d,\"text\":\"%s\"}", st, esc);
     return send_json(req, "200 OK", json);
 }

@@ -164,6 +164,12 @@ constexpr const char *kPsirtListUrl = "https://fortiguard.fortinet.com/psirt?pro
 constexpr size_t kPsirtListBufSize = 32768;
 constexpr const char *kPsirtArticleUrl = "https://fortiguard.fortinet.com/psirt/";   // + FG-IR-yy-nnn
 constexpr const char *kPsirtCsafPrefix = "https://filestore.fortinet.com/fortiguard/psirt/csaf_";   // посилання на CSAF у статті
+// Каталог CISA KEV (вразливості, які вже використовують в атаках): офіційна копія на GitHub CISA, ~2 МБ, розбір — потоком
+constexpr const char *kKevUrl = "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json";
+constexpr uint32_t kKevEveryMs = 24UL * 3600 * 1000;
+constexpr uint32_t kKevRetryMs = 3600UL * 1000;        // після збою — не раніше ніж за стільки
+constexpr size_t kKevRecBuf = 16 * 1024;               // один запис каталогу (найдовший — 2,6 КБ)
+constexpr size_t kKevMax = 256;                        // записів Fortinet (наприкінці 2026 року — 34)
 constexpr uint32_t kPsirtListEveryMs = 12UL * 3600 * 1000;   // доповнення «останніх» зі списку — не частіше
 constexpr int kPsirtCsafRetries = 3;
 // Оголошення «в дорозі»: поставлено в чергу Telegram, доставку ще не підтверджено (відомим стане після підтвердження)

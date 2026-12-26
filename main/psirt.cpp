@@ -23,6 +23,7 @@
 #include "fortios.h"
 #include "health.h"
 #include "https.h"
+#include "kev.h"
 #include "net.h"
 #include "storage.h"
 #include "telegram.h"
@@ -2366,6 +2367,7 @@ int psirt_run(char *summary, size_t size)
         return 0;
     }
     hw_load();
+    kev_update();   // до розбору стрічки: 🔥 за каталогом — уже в сповіщеннях цієї перевірки
     char err[96] = "";
     PsItem *items = static_cast<PsItem *>(ps_alloc(cfg::kPsirtMaxItems * sizeof(PsItem)));
     Advisory *adv = static_cast<Advisory *>(ps_alloc(sizeof(Advisory)));
@@ -2935,6 +2937,7 @@ void psirt_init()
 #if CONFIG_FG_TEST_HOOKS
     telegram_set_done_cb(kTgOrigTest, test_tg_done);
 #endif
+    kev_init();
     report_load();
     s_known = static_cast<uint32_t *>(ps_alloc(cfg::kPsirtKnownMax * sizeof(uint32_t)));
     configASSERT(s_known);

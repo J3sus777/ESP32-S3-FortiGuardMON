@@ -20,7 +20,7 @@ if ($gpp) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & gcc -O1 -g -c "$cjson\cJSON.c" -o $obj
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & g++ @flags "$root\main\util.cpp" "$root\main\products.cpp" "$dir\test_psirt.cpp" $obj -o $psirt
+    & g++ @flags "$root\main\util.cpp" "$root\main\products.cpp" "$root\main\kev.cpp" "$dir\test_psirt.cpp" $obj -o $psirt
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & g++ @flags "$root\main\util.cpp" "$root\main\products.cpp" "$dir\test_fortios.cpp" -o $fos
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

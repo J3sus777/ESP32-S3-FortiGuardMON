@@ -40,11 +40,13 @@ static const SrcDef kSrc[kSrcCount] = {
      "https://fortiguard.fortinet.com/psirt", "https://fortiguard.fortinet.com/psirt?product=FortiOS", "fwb_id_"},
     {"Подробиці вразливостей (CSAF)", "точні продукти, CVSS і CVE у сповіщеннях про вразливості",
      "https://filestore.fortinet.com/fortiguard/psirt/", nullptr, nullptr},
+    {"Експлуатовані вразливості (CISA KEV)", "сповіщення про експлуатовані вразливості", cfg::kKevUrl, cfg::kKevUrl,
+     "\"Fortinet\""},
 };
 
 // Групи «Перевірки синхронізації» (картки у веб-інтерфейсі)
 static const HealthSrc kGrp0[] = {kSrcFirmware, kSrcLifecycle, kSrcDocs};
-static const HealthSrc kGrp1[] = {kSrcPsirt, kSrcPsirtList, kSrcCsaf};
+static const HealthSrc kGrp1[] = {kSrcPsirt, kSrcPsirtList, kSrcCsaf, kSrcKev};
 static const HealthSrc *grp_list(int grp, int *n)
 {
     *n = grp == 0 ? static_cast<int>(sizeof(kGrp0) / sizeof(kGrp0[0])) : static_cast<int>(sizeof(kGrp1) / sizeof(kGrp1[0]));
@@ -378,7 +380,7 @@ void health_summary_text(char *buf, size_t size)
             util_fmt_datetime(s.last_ok, last, sizeof(last));
         }
         if (!src_bad(i)) {
-            // Один рядок на джерело: джерел шість, а /system має вміститися в ліміт Telegram
+            // Один рядок на джерело: джерел сім, а /system має вміститися в ліміт Telegram
             util_append(buf, size, "%s %s%s%s\n", last[0] ? "✅" : "⏳", kSrc[i].name, last[0] ? " · " : "", last);
         } else {
             char since[24];
@@ -402,7 +404,7 @@ void health_summary_text(char *buf, size_t size)
 // Перевірка синхронізації (кнопка у веб-інтерфейсі)
 // ---------------------------------------------------------------------------
 static volatile int s_test_state[2];
-static char s_test_text[2][600];
+static char s_test_text[2][800];   // чотири джерела PSIRT, навіть коли всі недоступні
 
 struct Count {
     const char *marker;
@@ -527,7 +529,7 @@ bool health_send_test(int grp)
     if (grp < 0 || grp > 1 || !telegram_configured()) {
         return false;
     }
-    char text[1400];
+    char text[1800];
     snprintf(text, sizeof(text), "🧪 <b>Тестове повідомлення · Синхронізація з %s</b>\n\n",
              grp == 0 ? "support.fortinet.com" : "FortiGuard PSIRT");
     int n = 0;

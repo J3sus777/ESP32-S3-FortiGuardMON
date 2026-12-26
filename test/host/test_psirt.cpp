@@ -27,6 +27,7 @@ static void *test_malloc(size_t n)
 #include "../../main/psirt.cpp"
 #undef malloc
 #undef heap_caps_malloc
+#include "../../main/kev.h"
 
 static int g_fail = 0;
 static int g_pass = 0;
@@ -73,6 +74,7 @@ static std::map<std::string, std::string> g_web;   // адреса -> тіло �
 
 static std::vector<std::string> g_urls;            // звернення до мережі
 static std::set<std::string> g_http_fail;          // адреси, що відповідають 503
+static size_t g_chunk = 1000;                      // порція відповіді, байтів
 static bool g_reppw = false;
 static std::map<std::string, std::string> g_newest;   // "FwProduct:гілка" -> найновіша версія ("" — невідома)
 static std::map<std::string, std::string> g_note;     // … -> «гілка застаріла: …» / «підтримка до …»
@@ -158,8 +160,8 @@ int https_get(const char *url, HttpsChunkCb cb, void *ctx, char *err, size_t err
         }
         return 404;
     }
-    for (size_t o = 0; o < body.size(); o += 1000) {   // порціями, як з мережі
-        if (!cb(body.data() + o, std::min<size_t>(1000, body.size() - o), ctx)) {
+    for (size_t o = 0; o < body.size(); o += g_chunk) {   // порціями, як з мережі
+        if (!cb(body.data() + o, std::min<size_t>(g_chunk, body.size() - o), ctx)) {
             break;
         }
     }
@@ -303,7 +305,11 @@ static void set_feed(const std::vector<FeedItem> &items)
     g_web[cfg::kPsirtFeedUrl] = f + "</channel></rss>";
 }
 
-// Стан «плата вже працює»: стрічку колись бачили, нічого не відомо, пробне завантаження CSAF сьогодні вже було
+// Каталог, у якому є один давній запис Fortinet, якого немає в жодній стрічці тестів
+static const char *const kKevStub = "{\"vulnerabilities\":[{\"cveID\":\"CVE-2001-0001\",\"vendorProject\":\"Fortinet\","
+                                    "\"dateAdded\":\"2021-11-03\",\"notes\":\"\"}]}";
+
+// Стан «плата вже працює»: стрічку колись бачили, нічого не відомо, пробне завантаження CSAF і каталог сьогодні вже були
 static void reset()
 {
     g_web.clear();
@@ -345,6 +351,13 @@ static void reset()
     s_rep_retry_ms = 0;
     s_rep_last_key = 0;
     s_rep_last_ts = 0;
+    g_chunk = 1000;
+    kev_init();
+    g_web[cfg::kKevUrl] = kKevStub;
+    kev_update();
+    g_nvs.clear();
+    g_health.clear();
+    g_urls.clear();
 }
 
 static std::string run_check()
@@ -2162,6 +2175,144 @@ static void test_report_sched()
     CHECK(g_nvs.count("rep_key") == 1);
 }
 
+// ---------------------------------------------------------------------------
+// 6. Каталог CISA KEV
+// ---------------------------------------------------------------------------
+static size_t kev_calls() { return std::count(g_urls.begin(), g_urls.end(), std::string(cfg::kKevUrl)); }
+
+// Завантажити такий каталог з чистого стану
+static void kev_load(const std::string &body)
+{
+    g_web[cfg::kKevUrl] = body;
+    kev_init();
+    kev_update();
+}
+
+static std::string kev_day(int64_t ts)
+{
+    char d[16];
+    util_fmt_date(ts, d, sizeof(d));
+    return d;
+}
+
+static void test_kev_catalog()
+{
+    const std::string file = data_file("kev.json");
+    std::string blob;
+    for (size_t chunk : {1, 7, 2048}) {
+        reset();
+        g_chunk = chunk;
+        kev_load(file);
+        CHECK_EQ_INT(kev_count(), 34);
+        CHECK(g_health.size() == 1 && g_health[0].src == kSrcKev && g_health[0].ok);
+        CHECK(blob.empty() || g_nvs["kev"] == blob);
+        blob = g_nvs["kev"];
+    }
+    CHECK_EQ_INT(blob.size(), 34 * 16);
+    KevHit h;
+    CHECK(kev_find("FG-IR-25-084", nullptr, &h));
+    CHECK_EQ_STR(h.cves, "CVE-2025-25249");
+    CHECK_EQ_STR(kev_day(h.added), "09.09.2026");
+    CHECK(kev_find("FG-IR-99-999", "CVE-2020-1, CVE-2018-13379", &h));   // номера в записі немає — за CVE
+    CHECK_EQ_STR(h.cves, "CVE-2018-13379");
+    CHECK(kev_find("FG-IR-24-535", nullptr, &h));   // два записи: обидва CVE, дата — найдавніша
+    CHECK_EQ_STR(h.cves, "CVE-2025-24472, CVE-2024-55591");
+    CHECK_EQ_STR(kev_day(h.added), "14.01.2025");
+    CHECK(kev_find("FG-IR-25-1142", nullptr));
+    CHECK(!kev_find("FG-IR-26-296", nullptr, &h) && !h.cves[0] && !h.added);
+    CHECK(!kev_find("FG-IR-25-08", nullptr) && !kev_find("FG-IR-25-0840", nullptr));
+    CHECK(!kev_find(nullptr, "CVE-2018-133790, CVE-2018-1337"));
+    CHECK(!kev_find("", "") && !kev_find(nullptr, nullptr));
+    CHECK(!kev_find(nullptr, "CVE-2026-156442"));   // Quantum — чужий виробник
+    // Перезапуск без інтернету — таблиця з NVS
+    g_http_fail.insert(cfg::kKevUrl);
+    kev_init();
+    kev_update();
+    CHECK_EQ_INT(kev_count(), 34);
+    CHECK(kev_find("FG-IR-25-084", nullptr));
+}
+
+static void test_kev_strings()
+{
+    // Дужки й лапки в рядках, вкладений об'єкт, чужий виробник зі згадкою Fortinet, запис довший за буфер
+    const std::string fg = "\"vendorProject\":\"Fortinet\",\"dateAdded\":\"2026-01-02\"";
+    const std::string body =
+        "{\"title\":\"a } { \\\" b\",\"meta\":[1,2],\"vulnerabilities\":["
+        "{\"cveID\":\"CVE-2026-0011\"," + fg + ",\"shortDescription\":\"x } \\\" { \\\\\",\"notes\":\"FG-IR-x FG-IR-26-011\"},"
+        "{\"cveID\":\"CVE-2026-0012\"," + fg + ",\"extra\":{\"a\":{\"b\":\"}\"}},\"notes\":\"\"},"
+        "{\"cveID\":\"CVE-2026-0013\",\"vendorProject\":\"Apache\",\"notes\":\"Fortinet FG-IR-26-013\"},"
+        "{\"cveID\":\"CVE-2026-0014\"," + fg + ",\"notes\":\"" + std::string(cfg::kKevRecBuf, 'x') + "\"},"
+        "{\"cveID\":\"CVE-2026-0015\"," + fg + "}]}";
+    for (size_t chunk : {1, 7, 2048}) {
+        reset();
+        g_chunk = chunk;
+        kev_load(body);
+        CHECK_EQ_INT(kev_count(), 3);
+        CHECK(kev_find("FG-IR-26-011", nullptr) && kev_find(nullptr, "CVE-2026-0012") && kev_find(nullptr, "CVE-2026-0015"));
+        CHECK(!kev_find("FG-IR-26-013", "CVE-2026-0013") && !kev_find(nullptr, "CVE-2026-0014"));
+    }
+    // Понад kKevMax — найновіші
+    std::string many = "{\"vulnerabilities\":[";
+    for (size_t i = 0; i < cfg::kKevMax + 5; i++) {
+        many += std::string(i ? "," : "") + "{\"cveID\":\"CVE-2026-" + std::to_string(10000 + i) + "\"," + fg + "}";
+    }
+    reset();
+    kev_load(many + "]}");
+    CHECK_EQ_INT(kev_count(), cfg::kKevMax);
+    CHECK(kev_find(nullptr, "CVE-2026-10000") && !kev_find(nullptr, "CVE-2026-10256"));
+}
+
+static void test_kev_fail()
+{
+    const std::string file = data_file("kev.json");
+    const struct {
+        std::string body;   // "" — HTTP 503
+        bool fmt;
+    } bad[] = {{"", false},
+               {"<html><style>a{b:c}</style><script>f({\"x\":1})</script>Just a moment…</html>", true},
+               {file.substr(0, file.size() / 2), true},
+               {"{}", true},
+               {"{\"vulnerabilities\":[{\"cveID\":\"CVE-2026-1\",\"vendorProject\":\"Apache\"}]}", true}};
+    for (const auto &b : bad) {
+        reset();
+        kev_load(file);
+        const std::string saved = g_nvs["kev"];
+        set_feed({{"FG-IR-26-900", "x", 9, "5.0", "Text.", make_csaf(true, {{"CVE-2026-1", {}, 5.0, "", {"FortiMail 1.0.0"}, "", ""}})}});
+        g_timer_us += static_cast<int64_t>(cfg::kKevEveryMs) * 1000;
+        g_health.clear();
+        g_urls.clear();
+        g_web[cfg::kKevUrl] = b.body;
+        if (b.body.empty()) {
+            g_http_fail.insert(cfg::kKevUrl);
+        }
+        run_check();
+        const Health *k = nullptr;
+        for (const Health &h : g_health) {
+            k = h.src == kSrcKev ? &h : k;
+        }
+        CHECK(k && !k->ok && k->fmt == b.fmt && !k->err.empty());
+        CHECK_EQ_INT(kev_count(), 34);
+        CHECK(g_nvs["kev"] == saved);
+        CHECK_EQ_INT(g_tg.size(), 0);
+        // Повтор — за годину, не раніше
+        g_timer_us += 59LL * 60 * 1000000;
+        run_check();
+        CHECK_EQ_INT(kev_calls(), 1);
+        g_timer_us += 60LL * 1000000;
+        g_http_fail.clear();
+        g_web[cfg::kKevUrl] = file;
+        run_check();
+        CHECK_EQ_INT(kev_calls(), 2);
+        g_timer_us += static_cast<int64_t>(cfg::kKevEveryMs - 1000) * 1000;   // далі — раз на добу
+        run_check();
+        CHECK_EQ_INT(kev_calls(), 2);
+        g_timer_us += 1000000;
+        run_check();
+        CHECK_EQ_INT(kev_calls(), 3);
+        CHECK(g_nvs["kev"] == saved);
+    }
+}
+
 int main()
 {
     psirt_init();
@@ -2204,6 +2355,9 @@ int main()
         {"CSAF: заготовка, не JSON, обрив", test_csaf_bad},
         {"список FortiGuard: рядки на межі порцій", test_list_rows},
         {"список FortiGuard: довгий запис", test_list_long_row},
+        {"каталог CISA KEV: записи Fortinet, порції", test_kev_catalog},
+        {"каталог CISA KEV: дужки й лапки в рядках, межі", test_kev_strings},
+        {"каталог CISA KEV: збої", test_kev_fail},
         {"версія: розбір повідомлення", test_version_parse},
         {"версія: відповідь, кеш, зайнято", test_version_answer},
         {"версія: довгий перелік — два повідомлення", test_version_long},
