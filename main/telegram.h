@@ -50,7 +50,7 @@ struct TgSendOpts {
     uint8_t targets = kTgAll;        // kTgOwner / kTgGroup; без групи — лише власнику
     const char *html = nullptr;      // текст у форматі HTML Telegram
     uint8_t kb = 0;                  // kTgKb…
-    bool temp = false;               // звіт: бот видалить повідомлення через cfg::kTempMsgTtlSec
+    uint32_t temp = 0;               // через скільки секунд бот видалить повідомлення (до cfg::kTempMsgMaxSec); 0 — не видаляти
     uint32_t wait_ms = 0;            // > 0 — чекати місця в черзі до стількох мс; 0 — черга повна → false
     uint8_t origin = kTgOrigNone;    // TgOrigin
     const uint32_t *refs = nullptr;  // посилання на записи (копіюються), передаються в колбек
@@ -71,7 +71,7 @@ bool telegram_send(const char *html, uint8_t targets);
 // Відповідь у конкретний чат (наприклад, на команду)
 bool telegram_send_chat(const char *chat_id, const char *html);
 // Те саме з кнопкою під повідомленням (chat_id = nullptr — за targets)
-bool telegram_send_kb(const char *chat_id, uint8_t targets, const char *html, uint8_t kb, bool temp = false);
+bool telegram_send_kb(const char *chat_id, uint8_t targets, const char *html, uint8_t kb, uint32_t temp = 0);
 
 // Веб-інтерфейс увімкнено / вимкнено — оновити останню панель /system (кнопка «Вимкнути / Увімкнути»)
 void telegram_web_state_changed();

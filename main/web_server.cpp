@@ -821,8 +821,15 @@ static esp_err_t h_report_post(httpd_req_t *req)
             util_copy(rs.ver[p], sizeof(rs.ver[p]), v);
         }
     }
-    char err[96];
-    if (!report_save_settings(rs, err, sizeof(err))) {
+    const char *clear = nullptr;   // сторінка, відкрита до оновлення, поля не надсилає — час не змінювати
+    if (strstr(body, "clear=")) {
+        if (!form_get(body, "clear", v, sizeof(v))) {
+            v[0] = '\0';   // не вмістилося — помилка, як і порожнє
+        }
+        clear = v;
+    }
+    char err[160];
+    if (!report_save_settings(rs, err, sizeof(err), clear)) {
         return json_err(req, "400 Bad Request", err);
     }
     return json_ok(req);

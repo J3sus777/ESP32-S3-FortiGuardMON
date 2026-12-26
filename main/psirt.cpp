@@ -3008,6 +3008,7 @@ void psirt_init()
 static_assert(sizeof(ReportSettings::ver[0]) == cfg::kRepVerLen, "kRepVerLen");
 
 static ReportSettings s_rep;                 // під Guard
+static uint32_t s_rep_clear = cfg::kRepClearDefaultMin;   // автоочищення звіту, хв (NVS "rep_clr"; 0 — вимкнено), під Guard
 static uint32_t s_rep_last_key = 0;          // період останнього планового звіту (NVS "rep_key")
 static int64_t s_rep_last_ts = 0;            // коли надіслано останній звіт (NVS "rep_ts")
 static std::atomic<bool> s_rep_busy{false};   // звіт, запит версії або звірка з CISA KEV: кеш s_rcache — без м'ютекса, FortiGuard — по черзі
@@ -3233,7 +3234,7 @@ static int rep_collect_cached(int p, uint8_t plat, const char *ver, ListScan *s,
 
 static void rep_send(const char *text, uint8_t kb = 0)
 {
-    // Звіт формується лише з паролем звіту (rep_start); видалиться через 30 хв. Повна черга — чекати місця
+    // Звіт формується лише з паролем звіту (rep_start); видалиться через час із вкладки «Звіт». Повна черга — чекати місця
     uint32_t seq;
     {
         Guard g;
@@ -3245,7 +3246,10 @@ static void rep_send(const char *text, uint8_t kb = 0)
     o.targets = kTgAll;
     o.html = text;
     o.kb = kb;
-    o.temp = true;
+    {
+        Guard g;
+        o.temp = s_rep_clear * 60;
+    }
     o.wait_ms = cfg::kTgEnqueueWaitMs;
     o.origin = kTgOrigReport;
     o.refs = &seq;
@@ -4379,8 +4383,26 @@ void report_get_settings(ReportSettings *out)
 
 int report_split(const char *in, char out[][16], int max) { return rep_split(in, out, max); }
 
-bool report_save_settings(const ReportSettings &in, char *err, size_t err_size)
+static bool rep_clear_ok(uint32_t min)
 {
+    return !min || (min >= cfg::kRepClearMinMin && min <= cfg::kRepClearMaxMin);
+}
+
+bool report_save_settings(const ReportSettings &in, char *err, size_t err_size, const char *clear)
+{
+    uint32_t clr = 0;
+    if (clear) {   // лише цифри: порожнє поле — не нуль, а помилка
+        bool ok = clear[0] && strlen(clear) <= 6;
+        for (const char *c = clear; *c && ok; c++) {
+            ok = isdigit(static_cast<unsigned char>(*c));
+        }
+        clr = ok ? static_cast<uint32_t>(atoi(clear)) : 0;
+        if (!ok || !rep_clear_ok(clr)) {
+            snprintf(err, err_size, "Автоочищення звіту — від %u до %u хвилин або 0, щоб вимкнути", (unsigned)cfg::kRepClearMinMin,
+                     (unsigned)cfg::kRepClearMaxMin);
+            return false;
+        }
+    }
     if (in.freq > kRepMonthly) {
         snprintf(err, err_size, "Невідома періодичність звіту");
         return false;
@@ -4396,11 +4418,15 @@ bool report_save_settings(const ReportSettings &in, char *err, size_t err_size)
             return false;
         }
     }
-    if (storage_set_blob("rep_set", &in, sizeof(in)) != ESP_OK) {
+    if (storage_set_blob("rep_set", &in, sizeof(in)) != ESP_OK ||
+        (clear && storage_set_u32("rep_clr", clr) != ESP_OK)) {
         snprintf(err, err_size, "Не вдалося зберегти");
         return false;
     }
     Guard g;
+    if (clear) {
+        s_rep_clear = clr;
+    }
     const bool sched_changed = in.freq != s_rep.freq || in.hour != s_rep.hour || in.minute != s_rep.minute ||
                                in.wday != s_rep.wday || in.mday != s_rep.mday;
     if (sched_changed && in.freq != kRepOff && time_is_synced()) {
@@ -4465,6 +4491,8 @@ static void report_load()
         v[sizeof(v) - 1] = '\0';
     }
     uint32_t k = 0;
+    s_rep_clear = storage_get_u32("rep_clr", &k) == ESP_OK && rep_clear_ok(k) ? k : cfg::kRepClearDefaultMin;
+    k = 0;
     if (storage_get_u32("rep_key", &k) == ESP_OK) {
         s_rep_last_key = k;
     }
@@ -4484,10 +4512,16 @@ bool report_json(char *buf, size_t size)
     util_fmt_datetime(s_rep_last_ts, last, sizeof(last));
     char next[128];
     rep_next_str(rs, next, sizeof(next));
+    uint32_t clear;
+    {
+        Guard g;
+        clear = s_rep_clear;
+    }
     int w = snprintf(buf, size,
-                     "{\"reppw\":%s,\"freq\":%u,\"hour\":%u,\"minute\":%u,\"wday\":%u,\"mday\":%u,\"busy\":%s,\"last\":\"%s\","
+                     "{\"reppw\":%s,\"freq\":%u,\"hour\":%u,\"minute\":%u,\"wday\":%u,\"mday\":%u,\"clear\":%u,\"busy\":%s,\"last\":\"%s\","
                      "\"next\":\"%s\",\"ver\":[",
                      auth_has_reppw() ? "true" : "false", (unsigned)rs.freq, (unsigned)rs.hour, (unsigned)rs.minute, (unsigned)rs.wday, (unsigned)rs.mday,
+                     (unsigned)clear,
                      s_rep_busy && !s_ver_busy ? "true" : "false", s_rep_last_ts ? last : "—", next);
     for (int p = 0; p < kProductCount && w > 0 && static_cast<size_t>(w) < size; p++) {
         char e[cfg::kRepVerLen * 2];

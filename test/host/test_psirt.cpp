@@ -94,7 +94,7 @@ struct Msg {
     std::vector<uint32_t> refs;
     std::string chat;    // конкретний чат ("" — власнику і в групу)
     uint8_t kb;
-    bool temp;
+    uint32_t temp;
 };
 static std::vector<Msg> g_tg;                  // надіслані повідомлення
 static std::map<int, TgDoneCb> g_tg_cb;
@@ -2413,6 +2413,73 @@ static void test_kev_lists()
     }
 }
 
+static std::string rep_js()
+{
+    std::vector<char> b(1536);
+    CHECK(report_json(b.data(), b.size()));
+    return b.data();
+}
+
+static void test_report_clear()
+{
+    set_report();
+    s_rep_clear = cfg::kRepClearDefaultMin;
+    storage_set_blob("rep_set", &s_rep, sizeof(s_rep));   // NVS від 1.4.0: ключа rep_clr немає
+    report_load();
+    CHECK(has(rep_js(), "\"clear\":30,"));
+    const std::string old = g_nvs["rep_set"];
+    ReportSettings in = s_rep;
+    char err[160];
+    // Помилка в одному полі — не змінюється нічого
+    in.hour = 7;
+    for (const char *bad : {"", "1", "4", "1441", "-5", "5.5", "abc", " 30", "4294967296", "00000000030"}) {
+        err[0] = '\0';
+        CHECK(!report_save_settings(in, err, sizeof(err), bad));
+        CHECK_EQ_STR(err, "Автоочищення звіту — від 5 до 1440 хвилин або 0, щоб вимкнути");
+        CHECK(g_nvs["rep_set"] == old && !g_nvs.count("rep_clr") && s_rep.hour == 0 && s_rep_clear == 30);
+    }
+    in.hour = 24;
+    CHECK(!report_save_settings(in, err, sizeof(err), "60"));
+    CHECK(!g_nvs.count("rep_clr") && s_rep_clear == 30);
+    in.hour = 0;
+    for (const char *good : {"5", "1440", "0"}) {
+        CHECK(report_save_settings(in, err, sizeof(err), good));
+        s_rep_clear = 77;
+        report_load();   // перезапуск
+        CHECK(has(rep_js(), std::string("\"clear\":") + good + ","));
+        CHECK_EQ_INT(g_nvs["rep_set"].size(), old.size());   // 1.4.0 після відкату прочитає
+        CHECK(report_save_settings(in, err, sizeof(err)));    // сторінка до оновлення поля не надсилає
+        CHECK_EQ_INT(s_rep_clear, atoi(good));
+    }
+    storage_set_u32("rep_clr", 3);
+    report_load();
+    CHECK_EQ_INT(s_rep_clear, 30);
+    // Усі види звіту, на запит і за розкладом, — із заданим часом; відповідь на версію — без строку
+    for (uint32_t min : {90u, 0u}) {
+        s_rep_clear = min;
+        for (RepKind k : {kRepFull, kRepHigh, kRepLow, kRepUpdate}) {
+            CHECK(!run_report(k).empty());
+            for (const Msg &m : g_tg) {
+                CHECK_EQ_INT(m.temp, min * 60);
+            }
+        }
+        g_tg.clear();
+        g_tg_done = 0;
+        s_rep_last_key = 0;
+        report_tick();
+        CHECK(g_tg.size() > 1);
+        for (const Msg &m : g_tg) {
+            CHECK(m.temp == min * 60 && m.chat.empty());
+        }
+    }
+    s_rep_clear = 60;
+    g_tg.clear();
+    g_tg_done = 0;
+    CHECK(psirt_ver_request("77", kFortiOS, 0, "7.4.8"));
+    CHECK(!g_tg.empty() && g_tg[0].temp == 0);
+    s_rep_clear = cfg::kRepClearDefaultMin;
+}
+
 // ---------------------------------------------------------------------------
 // 7. Звірка каталогу CISA KEV з версіями обладнання
 // ---------------------------------------------------------------------------
@@ -2781,6 +2848,7 @@ int main()
         {"звірка з каталогом: збої FortiGuard", test_kev_check_fail},
         {"звірка з каталогом: звіт, черга", test_kev_check_busy},
         {"звірка з каталогом: 80 вразливостей", test_kev_check_many},
+        {"автоочищення звіту: межі, збереження, види", test_report_clear},
         {"версія: розбір повідомлення", test_version_parse},
         {"версія: відповідь, кеш, зайнято", test_version_answer},
         {"версія: довгий перелік — два повідомлення", test_version_long},

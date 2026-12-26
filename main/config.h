@@ -261,8 +261,14 @@ constexpr int kRepPwMaxFails = 5;                      // невірних по�
 constexpr uint32_t kRepPwLockSec = 30 * 60;
 constexpr uint32_t kRepPwTtlSec = 120;                 // скільки бот чекає на пароль у відповідь
 constexpr uint32_t kRepSessionSec = 10 * 60;           // кнопки звіту діють стільки після пароля (для того, хто ввів)
-// Повідомлення зі звітом (плановий, на запит, відповідь на /report) бот видаляє через стільки — і в групі, і у власника
-constexpr int64_t kTempMsgTtlSec = 30 * 60;
+// Прохання пароля звіту, кнопки після /report і «⏳ Формую…» бот видаляє через стільки — і в групі, і у власника
+constexpr uint32_t kTempMsgTtlSec = 30 * 60;
+// Сам звіт — через стільки хвилин, скільки задано на вкладці «Звіт» (NVS "rep_clr"; 0 — не видаляти)
+constexpr uint32_t kRepClearDefaultMin = 30;
+constexpr uint32_t kRepClearMinMin = 5;
+constexpr uint32_t kRepClearMaxMin = 1440;                 // повідомлення, старші за 48 год, Telegram видаляти не дає
+constexpr int64_t kTempMsgMaxSec = kRepClearMaxMin * 60;   // найдовший строк: менший del_at — записано без NTP
+constexpr size_t kTempMsgSpare = 16;                       // понад kTempMsgMax, лише в RAM: чекають видалення після збою
 constexpr size_t kTempMsgMax = 160;                        // скільки повідомлень чекають на видалення (NVS "tg_tmp"):
                                                            // повний звіт при 33 версіях — до 75 частин у два чати
 constexpr int kTempDelPerPass = 5;                         // видалень за прохід: між проходами бот відповідає
