@@ -731,7 +731,6 @@ struct TgMsg {
     TgDeliv d[2];                        // стан доставки: [0] — власник (або chat), [1] — група
     int64_t enq_ms;                      // коли поставлено в чергу (mono_ms)
     char *text;                          // у PSRAM, звільняє задача
-    char *text_group;                    // окремий текст для групи (PSRAM); nullptr — спільний text
     uint32_t *refs;                      // посилання на записи (PSRAM) — для колбека завершення
     uint16_t nrefs;
     uint8_t origin;                      // TgOrigin
@@ -752,10 +751,8 @@ static char *text_dup(const char *s)
 static void msg_free(TgMsg &m)
 {
     free(m.text);
-    free(m.text_group);
     free(m.refs);
     m.text = nullptr;
-    m.text_group = nullptr;
     m.refs = nullptr;
 }
 
@@ -786,8 +783,7 @@ bool telegram_send_ex(const TgSendOpts &o)
     m.origin = o.origin < kTgOrigCount ? o.origin : static_cast<uint8_t>(kTgOrigNone);
     m.enq_ms = mono_ms();
     m.text = text_dup(o.html);
-    m.text_group = o.html_group ? text_dup(o.html_group) : nullptr;
-    if (!m.text || (o.html_group && !m.text_group)) {   // без тексту групи не надсилати: у спільному — версії обладнання
+    if (!m.text) {
         msg_free(m);
         return false;
     }
@@ -1178,7 +1174,7 @@ static int64_t deliver_step(TgMsg &m)
         if (s_last_sent_ms[slot] && now < ready) {
             return ready;
         }
-        switch (send_step(chat, slot == 1 && m.text_group ? m.text_group : m.text, m.kb, m.temp, m.d[t])) {
+        switch (send_step(chat, m.text, m.kb, m.temp, m.d[t])) {
         case kStepDone:
             m.sent |= bit;
             m.ok |= bit;

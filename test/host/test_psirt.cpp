@@ -88,8 +88,7 @@ struct Health {
 static std::vector<Health> g_health;
 
 struct Msg {
-    std::string text;    // власнику
-    std::string group;   // у групу
+    std::string text;    // власнику і в групу — той самий
     uint8_t origin;
     std::vector<uint32_t> refs;
     std::string chat;    // конкретний чат ("" — власнику і в групу)
@@ -185,7 +184,7 @@ bool telegram_send_ex(const TgSendOpts &o)
     if (g_tg_room != SIZE_MAX) {
         g_tg_room--;
     }
-    g_tg.push_back({o.html, o.html_group ? o.html_group : o.html, o.origin, std::vector<uint32_t>(o.refs, o.refs + o.nrefs),
+    g_tg.push_back({o.html, o.origin, std::vector<uint32_t>(o.refs, o.refs + o.nrefs),
                     o.chat ? o.chat : "", o.kb, o.temp});
     if (!g_tg_later) {
         tg_deliver();
@@ -381,6 +380,15 @@ static int count(const std::string &s, const std::string &sub)
         n++;
     }
     return n;
+}
+
+static std::string all_text()
+{
+    std::string t;
+    for (const Msg &m : g_tg) {
+        t += m.text;
+    }
+    return t;
 }
 
 static int fmt_fails()
@@ -1068,7 +1076,7 @@ static std::string data_file(const std::string &name)
 
 static void set_hw(int p, const char *vers) { util_copy(s_rep.ver[p], sizeof(s_rep.ver[p]), vers); }
 
-// Рядки 🎯 / ✅ / ❔ для CSAF json і введених версій
+// Рядки «Впливає на» / ✅ / ❔ для CSAF json і введених версій
 static std::string hw_of(const std::string &json)
 {
     hw_load();
@@ -1087,7 +1095,7 @@ static std::string hw_rows(const Strs &rows)
 static void test_hw_table()
 {
     reset();
-    const std::string hit = "🎯 Зачіпає ваше обладнання: ", no = "✅ Не в переліку уражених: ", unk = "❔ Не вдалося перевірити: ",
+    const std::string hit = "Впливає на: ", no = "✅ Не в переліку уражених: ", unk = "❔ Не вдалося перевірити: ",
                       see = " — дивіться статтю\n";
     set_hw(kFortiOS, "7.6.9, 7.4.14, 8.0.1");
     CHECK_EQ_STR(hw_of(data_file("csaf-26-182.json")), hit + "FortiOS 7.6.9, 7.4.14\n" + no + "FortiOS 8.0.1\n");
@@ -1128,7 +1136,7 @@ static void test_hw_table()
     CHECK_EQ_STR(hw_rows({"FortiOS 7.4 all versions", "FortiManager 7.4.7"}), hit + "FortiOS 7.4.9; FortiManager 7.4.7\n");
 }
 
-// Повідомлення з даними про обладнання: у групі — той самий текст без цих рядків
+// Повідомлення з даними про обладнання — власнику і в групу той самий текст
 static void test_hw_message()
 {
     reset();
@@ -1147,20 +1155,15 @@ static void test_hw_message()
     if (g_tg.size() != 3) {
         return;
     }
-    CHECK(has(g_tg[0].text, "🚨 <b>Нова вразливість FortiOS</b>\n🎯 Зачіпає ваше обладнання: FortiOS 7.4.77\n"
+    CHECK(has(g_tg[0].text, "🚨 <b>Нова вразливість FortiOS</b>\nВпливає на: FortiOS 7.4.77\n"
                             "✅ Не в переліку уражених: FortiOS 7.6.66\n\n<b>FG-IR-26-501"));
     CHECK(has(g_tg[1].text, "❔ Не вдалося перевірити: FortiWeb 8.0.55 — дивіться статтю\n"));
     CHECK(has(g_tg[2].text, "❔ Не вдалося перевірити: FortiWeb 8.0.55 — дивіться статтю\n"));
-    for (const Msg &m : g_tg) {
-        std::string t = m.text;
-        for (const char *e : {"🎯", "✅", "❔"}) {
-            const size_t p = t.find(e);
-            if (p != std::string::npos) {
-                t.erase(p, t.find('\n', p) + 1 - p);
-            }
-        }
-        CHECK_EQ_STR(m.group, t);
-    }
+    CHECK(!has(all_text(), "🎯"));
+    // «Телеграм тест» — ті самі рядки
+    CHECK(psirt_request_test(kFortiOS));
+    psirt_poll_test();
+    CHECK(has(g_tg.back().text, "🧪") && has(g_tg.back().text, "Впливає на: FortiOS 7.4.77\n✅ Не в переліку уражених: FortiOS 7.6.66\n"));
 }
 
 static void test_hw_overflow()
@@ -1176,19 +1179,22 @@ static void test_hw_overflow()
     sent(&full, &rest);
     CHECK_EQ_STR(join(full), "284 291 283 288 289");
     CHECK_EQ_STR(join(rest), "287 285 286 280 290 295 296 294 293 292");
-    std::string own, grp;
+    const std::string t = all_text();
+    CHECK_EQ_INT(count(t, "\n• 🟡 4.9 <a"), 1);
+    CHECK_EQ_INT(count(t, "Впливає на: "), 8);
+    CHECK(!has(t, "🎯"));
+    // Зведення: рядок — під записом, який зачіпає введені версії, і лише там
+    std::string ov;
     for (const Msg &m : g_tg) {
-        own += m.text;
-        grp += m.group;
+        ov += has(m.text, "Ще нові вразливості") ? m.text : "";
     }
-    CHECK_EQ_INT(count(own, "\n• 🎯🟡 4.9 <a"), 1);
-    CHECK_EQ_INT(count(own, "🎯"), 8);
-    CHECK(!has(grp, "🎯"));
-    CHECK(has(grp, "\n• 🟡 4.9 <a"));
+    CHECK_EQ_INT(count(ov, "\n  Впливає на: FortiSIEM 7.4.3\n") + count(ov, "\n  Впливає на: FortiOS 7.4.4\n"), 3);
+    CHECK_EQ_INT(count(ov, "Впливає на"), 3);
+    CHECK(ov.find("Впливає на") < ov.find("FG-IR-26-280") && ov.rfind("Впливає на") < ov.find("FG-IR-26-280"));
 }
 
-// Жодного номера версії обладнання в тексті групи — для всіх видів повідомлень про вразливості
-static void test_hw_group_leak()
+// Усі версії й продукти: рядок «Впливає на» — у кожному виді повідомлень, ліміт Telegram дотримано
+static void test_hw_all()
 {
     reset();
     std::vector<FeedItem> f;
@@ -1219,12 +1225,9 @@ static void test_hw_group_leak()
     CHECK(has(g_tg.back().text, "🧪"));
     int marks = 0;
     for (const Msg &m : g_tg) {
-        marks += count(m.text, "🎯");
+        marks += count(m.text, "Впливає на: ");
         CHECK(util_tg_visible_len(m.text.c_str()) <= cfg::kTgVisibleMax);
-        for (const char *bad : {"🎯", "✅", "❔", ".71", ".72", ".73"}) {
-            CHECK(!has(m.group, bad));
-        }
-        CHECK_EQ_STR(join(ids_in(m.group)), join(ids_in(m.text)));
+        CHECK(m.text.size() < cfg::kTgMsgSize);
     }
     CHECK_EQ_INT(marks, 71);
 }
@@ -1371,12 +1374,12 @@ static void test_rev_message()
     const std::string t = g_tg[0].text;
     CHECK_EQ_INT(t.find(kUpd + "4)</b>\n\n• 🔥🔴 9.8 <a href=\"https://fortiguard.fortinet.com/psirt/FG-IR-26-280\">FG-IR-26-280</a> · FortiWeb — "
                                       "Path confusion in GUI (почали експлуатувати · змінилися виправлення)\n"
-                                      "  🎯 Зачіпає ваше обладнання: FortiWeb 8.0.5\n• 🔴 9.1"), 0);
+                                      "  Впливає на: FortiWeb 8.0.5\n• 🔴 9.1"), 0);
     CHECK(has(t, "Score (CVSS 6.5 → 9.1)\n"));
     CHECK(has(t, "FortiOS — Only text (змінився опис)\n"));
     CHECK(has(t, "FortiOS, FortiSwitchOS — Double free (змінився перелік уражених версій)\n"));
     CHECK_EQ_STR(join(ids_in(t)), "280 301 300 182");
-    CHECK(!has(g_tg[0].group, "🎯") && !has(g_tg[0].group, "8.0.5"));
+    CHECK(!has(t, "🎯"));
     CHECK_EQ_INT(g_tg[0].origin, kTgOrigPsirtUpd);
     CHECK_EQ_INT(s_recent[kFortiPam][0].cvss10, 91);
     CHECK_EQ_INT(s_recent[kFortiWeb][0].exploited, 1);
@@ -1510,8 +1513,8 @@ static void test_rev_parts()
     for (const Msg &m : g_tg) {
         CHECK(has(m.text, kUpd + "80) · частина "));
         CHECK(util_tg_visible_len(m.text.c_str()) <= cfg::kTgVisibleMax);
-        CHECK_EQ_INT(count(m.text, "🎯"), m.refs.size());
-        CHECK_EQ_INT(ids_in(m.group).size(), m.refs.size());
+        CHECK_EQ_INT(count(m.text, "\n  Впливає на: FortiOS 7.4.1\n"), m.refs.size());
+        CHECK_EQ_INT(ids_in(m.text).size(), m.refs.size());
         refs.insert(m.refs.begin(), m.refs.end());
         n += m.refs.size();
     }
@@ -1878,15 +1881,6 @@ static void set_report()
     set_list("FortiSIEM", "7.5.1", {});
     g_newest = {{"0:7.4", "7.4.14"}, {"0:7.2", "7.2.11"}, {"9:8.0", "8.0.5"}, {"7:7.6", "7.6.4"}, {"7:7.4", "7.4.3"}, {"11:7.5", "7.5.1"}};
     g_note = {{"0:7.2", "гілка застаріла: підтримку завершено 30.09.2026"}, {"7:7.6", "підтримка до 25.01.2029"}};
-}
-
-static std::string all_text()
-{
-    std::string t;
-    for (const Msg &m : g_tg) {
-        t += m.text;
-    }
-    return t;
 }
 
 // Короткий звіт, яким він має бути за звітом Critical/High: ті самі блоки без рядків вразливостей
@@ -2438,7 +2432,7 @@ int main()
         {"версії обладнання: форми known_affected", test_hw_table},
         {"версії обладнання: повне сповіщення", test_hw_message},
         {"версії обладнання: порядок і зведення", test_hw_overflow},
-        {"версії обладнання: у групу не потрапляють", test_hw_group_leak},
+        {"версії обладнання: усі продукти, частинами", test_hw_all},
         {"переліки: уточнення перед діапазоном", test_fmt_affected},
         {"оновлені: перша перевірка — мовчки", test_rev_upgrade},
         {"оновлені: повідомлення, доставка, перезапуск", test_rev_message},

@@ -156,8 +156,8 @@ constexpr size_t kPsirtLostMax = 64;                   // Advisory: рядки �
 constexpr size_t kPsirtLineLen = 200;                  // один рядок переліку версій
 constexpr int kPsirtCvesShown = 10;                    // CVE у сповіщенні, далі «і ще N»
 constexpr size_t kPsirtProdsLen = 200;                 // назви всіх продуктів через кому (138 Б) + платформи FortiClient
-constexpr size_t kPsirtHwLen = 1024;                   // рядки 🎯 / ✅ / ❔: до 3 версій кожного продукту
-constexpr size_t kPsirtRowLen = 768 + kPsirtHwLen + 256;   // запис зведення: посилання, продукти, назва, зміни, 🎯
+constexpr size_t kPsirtHwLen = 1024;                   // рядки «Впливає на» / ✅ / ❔: до 3 версій кожного продукту
+constexpr size_t kPsirtRowLen = 768 + kPsirtHwLen + 256;   // запис зведення: посилання, продукти, назва, зміни, «Впливає на»
 constexpr const char *kPsirtListUrl = "https://fortiguard.fortinet.com/psirt?product=";   // список оголошень продукту
 // Буфер розбору списку (PSRAM): має вмістити цілий запис. Записи про спільні бібліотеки перелічують багато продуктів:
 // FG-IR-25-122 (OpenSSH) — 13 077 байтів; довший за буфер запис губиться
