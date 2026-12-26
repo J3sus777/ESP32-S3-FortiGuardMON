@@ -74,6 +74,7 @@ static std::map<std::string, std::string> g_web;   // адреса -> тіло �
 
 static std::vector<std::string> g_urls;            // звернення до мережі
 static std::set<std::string> g_http_fail;          // адреси, що відповідають 503
+static void (*g_on_http)(const std::string &) = nullptr;   // подія під час завантаження
 static size_t g_chunk = 1000;                      // порція відповіді, байтів
 static bool g_reppw = false;
 static std::map<std::string, std::string> g_newest;   // "FwProduct:гілка" -> найновіша версія ("" — невідома)
@@ -141,6 +142,9 @@ esp_err_t storage_erase(const char *key)
 int https_get(const char *url, HttpsChunkCb cb, void *ctx, char *err, size_t err_size)
 {
     g_urls.push_back(url);
+    if (g_on_http) {
+        g_on_http(url);
+    }
     if (g_http_fail.count(url)) {
         if (err) {
             snprintf(err, err_size, "HTTP 503");
@@ -202,7 +206,8 @@ bool telegram_send(const char *html, uint8_t targets)
 void health_report(HealthSrc src, bool ok, const char *err, bool fmt) { g_health.push_back({src, ok, fmt, err ? err : ""}); }
 static int g_beats = 0;
 void health_task_beat(HealthTask t) { g_beats += t == kTaskReport; }
-void health_task_done(HealthTask) {}
+static int g_done = 0;                             // скільки разів вимкнено нагляд за звітом
+void health_task_done(HealthTask t) { g_done += t == kTaskReport; }
 bool auth_has_reppw() { return g_reppw; }
 int64_t time_now() { return 1797900000; }
 bool time_is_synced() { return true; }
@@ -356,6 +361,10 @@ static void reset()
     s_rep_last_key = 0;
     s_rep_last_ts = 0;
     g_chunk = 1000;
+    free(s_kev_sent);
+    free(s_kev_fly);
+    s_kev_sent = nullptr;
+    kev_sent_load();
     kev_init();
     g_web[cfg::kKevUrl] = kKevStub;
     kev_update();
@@ -1264,6 +1273,9 @@ static void reboot()
     free(s_hw);
     free(s_rev);
     free(s_rev_fly);
+    free(s_kev_sent);
+    free(s_kev_fly);
+    s_kev_sent = nullptr;
     s_known_n = 0;
     s_inflight_n = 0;
     memset(s_fail, 0, sizeof(s_fail));
@@ -2401,6 +2413,321 @@ static void test_kev_lists()
     }
 }
 
+// ---------------------------------------------------------------------------
+// 7. Звірка каталогу CISA KEV з версіями обладнання
+// ---------------------------------------------------------------------------
+static const std::string kKevHead =
+    "<b>🔥 За даними американського агентства з кібербезпеки <a href=\"https://www.cisa.gov/known-exploited-vulnerabilities-catalog\">"
+    "CISA</a>, ці вразливості вже застосовують у реальних атаках. (";
+static std::string kev_link(const std::string &id)
+{
+    return "<a href=\"https://fortiguard.fortinet.com/psirt/" + id + "\">" + id + "</a>";
+}
+// Номери оголошень (без року) у порядку показу
+static Strs kev_ids(const std::string &t)
+{
+    Strs r;
+    for (size_t p = t.find("\">FG-IR-"); p != std::string::npos; p = t.find("\">FG-IR-", p + 1)) {
+        r.push_back(t.substr(p + 11, t.find('<', p) - p - 11));
+    }
+    return r;
+}
+// Перезапуск: версії обладнання — теж з NVS
+static void kev_reboot()
+{
+    storage_set_blob("rep_set", &s_rep, sizeof(s_rep));
+    reboot();
+}
+static void pass_min(int m) { g_timer_us += m * 60LL * 1000000; }
+static void kev_hour(int hours = 1)   // планові перевірки щогодини
+{
+    for (int i = 0; i < hours; i++) {
+        pass_min(60);
+        kev_update();
+        psirt_kev_check();
+    }
+}
+static size_t kev_lists()   // завантажень списків версій
+{
+    return std::count_if(g_urls.begin(), g_urls.end(), [](const std::string &u) { return has(u, "&version="); });
+}
+static uint32_t kev_ver_hash_test(int p, const char *v) { return util_fnv1a((std::string(kProducts[p].name) + " " + v).c_str()); }
+static const std::vector<Row> kRow280 = {{"FG-IR-26-280", 4, "Path confusion vulnerability in GUI"}, {"FG-IR-26-296", 4, "Other"}};
+static const std::vector<Row> kRow084 = {{"FG-IR-25-999", 3, "Other"}, {"FG-IR-25-084", 3, "Heap-based buffer overflow in cw_acd daemon"}};
+
+// Приклад з опису: FortiWeb 8.0.5 і дві версії FortiOS
+static void kev_set()
+{
+    reset();
+    kev_load(data_file("kev.json"));
+    g_urls.clear();
+    set_hw(kFortiWeb, "8.0.5");
+    set_hw(kFortiOS, "7.4.8, 7.2.11");
+    set_list("FortiWeb", "8.0.5", kRow280);
+    set_list("FortiOS", "7.4.8", kRow084);
+    set_list("FortiOS", "7.2.11", kRow084);
+}
+
+static void test_kev_check_text()
+{
+    kev_set();
+    g_done = 0;
+    psirt_kev_check();
+    CHECK_EQ_INT(g_tg.size(), 1);
+    CHECK_EQ_STR(all_text(), kKevHead + "2)</b>\n\n"
+        "• 🔴 " + kev_link("FG-IR-26-280") + " · CVE-2026-142383 — Path confusion vulnerability in GUI (у CISA KEV з 16.12.2026)\n"
+        "  Впливає на: FortiWeb 8.0.5\n"
+        "• 🟠 " + kev_link("FG-IR-25-084") + " · CVE-2025-25249 — Heap-based buffer overflow in cw_acd daemon (у CISA KEV з 09.09.2026)\n"
+        "  Впливає на: FortiOS 7.4.8, 7.2.11\n");
+    CHECK(!g_tg.empty() && g_tg[0].origin == kTgOrigKev && g_tg[0].chat.empty() && !g_tg[0].temp);
+    CHECK(!s_rep_busy && !s_ver_busy && g_done == 1);
+    CHECK_EQ_INT(g_nvs["kev_sent"].size(), 3 * 8);
+    // Кілька продуктів і кілька CVE; дата — найдавніша; введене двічі — один раз
+    reset();
+    kev_load(data_file("kev.json"));
+    set_hw(kFortiOS, "7.0.16, 7.0.16");
+    set_hw(kFortiWeb, "8.0.5");
+    set_list("FortiOS", "7.0.16", {{"FG-IR-24-535", 4, "A & B"}});
+    set_list("FortiWeb", "8.0.5", {{"FG-IR-24-535", 4, "A & B"}});
+    psirt_kev_check();
+    CHECK(has(all_text(), " · CVE-2025-24472, CVE-2024-55591 — A &amp; B (у CISA KEV з 14.01.2025)\n  Впливає на: FortiOS 7.0.16; FortiWeb 8.0.5\n"));
+    // Порядок: рівень, далі дата в каталозі
+    reset();
+    kev_load(data_file("kev.json"));
+    set_hw(kFortiOS, "7.0.1");
+    set_list("FortiOS", "7.0.1", {{"FG-IR-24-535", 3, "x"}, {"FG-IR-25-084", 3, "x"}, {"FG-IR-26-280", 1, "x"}, {"FG-IR-24-029", 4, "x"}});
+    psirt_kev_check();
+    CHECK_EQ_STR(join(kev_ids(all_text())), "029 084 535 280");
+}
+
+static void test_kev_check_days()
+{
+    kev_set();
+    psirt_kev_check();
+    g_tg.clear();
+    g_tg_done = 0;
+    g_urls.clear();
+    kev_hour(240);
+    CHECK_EQ_INT(g_tg.size(), 0);
+    CHECK_EQ_INT(kev_calls(), 10);
+    CHECK_EQ_INT(kev_lists(), 30);
+    // Перезапуск — нічого
+    kev_reboot();
+    psirt_kev_check();
+    CHECK_EQ_INT(g_tg.size(), 0);
+    // «Забути вразливості» стан не чіпає
+    psirt_reset_history();
+    kev_hour(25);
+    CHECK_EQ_INT(g_tg.size(), 0);
+}
+
+static void test_kev_check_once()
+{
+    // CISA додала запис — лише про нього
+    std::string file = data_file("kev.json");
+    kev_set();
+    const size_t cut = file.find("CVE-2026-142383");
+    CHECK(cut != std::string::npos);
+    file.replace(file.find("Fortinet", cut), 8, "Another!");
+    kev_load(file);
+    psirt_kev_check();
+    CHECK_EQ_STR(join(kev_ids(all_text())), "084");
+    g_tg.clear();
+    g_tg_done = 0;
+    kev_load(data_file("kev.json"));
+    psirt_kev_check();
+    CHECK_EQ_STR(join(kev_ids(all_text())), "280");
+    // Введено іншу версію — лише про неї, без очікування доби
+    g_tg.clear();
+    g_tg_done = 0;
+    set_hw(kFortiOS, "7.4.8, 7.2.11, 7.0.1");
+    set_list("FortiOS", "7.0.1", kRow084);
+    psirt_kev_check();
+    CHECK(g_tg.size() == 1 && has(all_text(), "(1)</b>") && has(all_text(), "Впливає на: FortiOS 7.0.1\n"));
+    CHECK_EQ_INT(g_nvs["kev_sent"].size(), 4 * 8);
+    // Версію прибрано — пари забуто; повернули — знову повідомлення
+    set_hw(kFortiOS, "7.2.11, 7.0.1");
+    psirt_kev_check();
+    CHECK_EQ_INT(g_nvs["kev_sent"].size(), 3 * 8);
+    g_tg.clear();
+    g_tg_done = 0;
+    set_hw(kFortiOS, "7.4.8, 7.2.11, 7.0.1");
+    psirt_kev_check();
+    CHECK(g_tg.size() == 1 && has(all_text(), "Впливає на: FortiOS 7.4.8\n"));
+    set_hw(kFortiOS, "");
+    set_hw(kFortiWeb, "");
+    psirt_kev_check();
+    CHECK(!g_nvs.count("kev_sent"));
+    // Перезапуск, поки повідомлення в черзі, — те саме ще раз; без перезапуску — вдруге не надсилати
+    kev_set();
+    g_tg_later = true;
+    psirt_kev_check();
+    const std::string first = all_text();
+    kev_hour(25);
+    CHECK_EQ_INT(g_tg.size(), 1);
+    CHECK(!g_nvs.count("kev_sent"));
+    kev_reboot();
+    psirt_kev_check();
+    CHECK(!first.empty() && all_text() == first);
+    // Остаточна відмова — більше не надсилати
+    kev_set();
+    g_tg_later = true;
+    psirt_kev_check();
+    CHECK_EQ_INT(g_tg.size(), 1);
+    g_tg_cb[kTgOrigKev](kTgOrigKev, g_tg[0].refs.data(), g_tg[0].refs.size(), false);
+    g_tg_done = 1;
+    kev_reboot();
+    kev_hour(25);
+    CHECK_EQ_INT(g_tg.size(), 0);
+    // Fortinet уже повідомила про атаки — повідомлення однаково надходить
+    kev_set();
+    RevRec v = {};
+    v.hash = util_fnv1a("FG-IR-26-280");
+    v.flags = kRevExploited;
+    rev_put(v);
+    psirt_kev_check();
+    CHECK(has(all_text(), "FG-IR-26-280"));
+    // Таблиця повна — решту не надсилати
+    kev_set();
+    for (size_t i = 0; i < cfg::kKevSentMax - 1; i++) {
+        s_kev_sent[s_kev_sent_n++] = {static_cast<uint32_t>(i), kev_ver_hash_test(kFortiWeb, "8.0.5")};
+    }
+    psirt_kev_check();
+    CHECK_EQ_INT(kev_ids(all_text()).size(), 1);
+    CHECK_EQ_INT(s_kev_sent_n, cfg::kKevSentMax);
+    kev_hour(25);
+    CHECK_EQ_INT(g_tg.size(), 1);
+    // Сповіщення про продукт вимкнено
+    kev_set();
+    PsirtSettings set;
+    psirt_get_settings(&set);
+    set.notify = static_cast<uint16_t>(set.notify & ~product_bit(kFortiOS));
+    {
+        Guard g;
+        s_set = set;
+    }
+    psirt_kev_check();
+    CHECK_EQ_STR(join(kev_ids(all_text())), "280");
+    set.notify |= product_bit(kFortiOS);
+    s_set = set;
+}
+
+static void test_kev_check_fail()
+{
+    // Друга сторінка недоступна: збіг з першої — одразу, з другої — коли відкрилася
+    reset();
+    kev_load(data_file("kev.json"));
+    g_urls.clear();
+    set_hw(kFortiOS, "7.4.8");
+    std::vector<Row> rows = make_rows("11", 0, 20, 0, 0);
+    rows[0] = {"FG-IR-25-084", 3, "One"};
+    rows[17] = {"FG-IR-24-535", 3, "Two"};
+    set_list("FortiOS", "7.4.8", rows);
+    g_http_fail.insert(list_url("FortiOS", "7.4.8", 2));
+    psirt_kev_check();
+    CHECK_EQ_STR(join(kev_ids(all_text())), "084");
+    g_tg.clear();
+    g_tg_done = 0;
+    g_http_fail.clear();
+    pass_min(59);
+    psirt_kev_check();
+    CHECK_EQ_INT(g_tg.size(), 0);
+    pass_min(1);
+    psirt_kev_check();
+    CHECK_EQ_STR(join(kev_ids(all_text())), "535");
+    // FortiGuard не відповідає, 33 версії: не більше двох за спробу, спроба — раз на годину
+    reset();
+    kev_load(data_file("kev.json"));
+    for (int p = 0; p < kProductCount; p++) {
+        set_hw(p, "7.4.1, 7.2.2, 7.0.3");
+    }
+    for (int p = 0; p < kProductCount; p++) {
+        for (const char *ver : {"7.4.1", "7.2.2", "7.0.3"}) {
+            for (const char *n : {"FortiClientWindows", "FortiClientMac", "FortiClientLinux", "FortiClientEMS", kProducts[p].name}) {
+                g_http_fail.insert(list_url(n, ver, 1));
+            }
+        }
+    }
+    g_urls.clear();
+    for (int m = 0; m < 180; m += 10) {   // перевірка кожні 10 хвилин, 3 години
+        psirt_kev_check();
+        pass_min(10);
+    }
+    CHECK_EQ_INT(kev_lists(), 3 * 2);
+    CHECK_EQ_INT(std::set<std::string>(g_urls.begin(), g_urls.end()).size(), 2);
+    CHECK(!s_rep_busy && !s_ver_busy);
+    CHECK_EQ_INT(g_tg.size(), 0);
+}
+
+static int g_kev_req = -1;   // відповідь на звіт, замовлений під час звірки
+static void test_kev_check_busy()
+{
+    kev_set();
+    s_rep_busy = true;
+    psirt_kev_check();
+    CHECK_EQ_INT(kev_lists() + g_tg.size(), 0);
+    s_rep_busy = false;
+    g_on_http = [](const std::string &u) {
+        if (has(u, "&version=") && g_kev_req < 0) {
+            g_kev_req = report_request("77", kRepHigh);
+        }
+    };
+    psirt_kev_check();
+    g_on_http = nullptr;
+    CHECK_EQ_INT(g_kev_req, kRepReqVerBusy);
+    CHECK_EQ_INT(g_tg.size(), 1);
+    CHECK_EQ_INT(report_request("77", kRepHigh), kRepReqOk);
+    // Каталог порожній — чекати
+    kev_set();
+    g_nvs.erase("kev");
+    kev_init();
+    psirt_kev_check();
+    CHECK_EQ_INT(kev_lists() + g_tg.size(), 0);
+    // Черга повна — збіг не губиться
+    kev_set();
+    g_tg_room = 0;
+    psirt_kev_check();
+    CHECK_EQ_INT(s_kev_fly_n, 0);
+    CHECK(!g_nvs.count("kev_sent"));
+    g_tg_room = SIZE_MAX;
+    kev_hour();
+    CHECK_EQ_STR(join(kev_ids(all_text())), "280 084");
+}
+
+static void test_kev_check_many()
+{
+    // 80 вразливостей, 3 версії; черга вміщує дві частини — решта за годину
+    for (size_t room : {SIZE_MAX, static_cast<size_t>(2)}) {
+        reset();
+        std::string cat = "{\"vulnerabilities\":[";
+        std::vector<Row> rows;
+        for (int i = 0; i < 80; i++) {
+            const std::string id = "FG-IR-26-" + std::to_string(100 + i);
+            cat += std::string(i ? "," : "") + "{\"cveID\":\"CVE-2026-" + std::to_string(5000 + i) +
+                   "\",\"vendorProject\":\"Fortinet\",\"dateAdded\":\"2026-12-01\",\"notes\":\"" + id + "\"}";
+            rows.push_back({id, 1 + i % 4, std::string(110, '&')});
+        }
+        kev_load(cat + "]}");
+        set_hw(kFortiOS, "7.4.8, 7.2.11, 7.0.1");
+        for (const char *v : {"7.4.8", "7.2.11", "7.0.1"}) {
+            set_list("FortiOS", v, rows);
+        }
+        g_tg_room = room;
+        psirt_kev_check();
+        g_tg_room = SIZE_MAX;
+        kev_hour(26);
+        const Strs ids = kev_ids(all_text());
+        CHECK_EQ_INT(ids.size(), 80);
+        CHECK_EQ_INT(std::set<std::string>(ids.begin(), ids.end()).size(), 80);
+        CHECK_EQ_INT(count(all_text(), "\n  Впливає на: FortiOS 7.4.8, 7.2.11, 7.0.1\n"), 80);
+        CHECK(has(g_tg[1].text, room == SIZE_MAX ? "(80) · частина 2</b>" : "· частина 2</b>"));
+        for (const Msg &m : g_tg) {
+            CHECK(util_tg_visible_len(m.text.c_str()) <= 4096 && m.text.size() < cfg::kTgMsgSize);
+        }
+        CHECK_EQ_INT(s_kev_sent_n, 240);
+    }
+}
+
 int main()
 {
     psirt_init();
@@ -2448,6 +2775,12 @@ int main()
         {"каталог CISA KEV: збої", test_kev_fail},
         {"🔥 за каталогом: сповіщення", test_kev_new},
         {"🔥 за каталогом: списки й звіт", test_kev_lists},
+        {"звірка з каталогом: текст, порядок", test_kev_check_text},
+        {"звірка з каталогом: 10 діб, перезапуск", test_kev_check_days},
+        {"звірка з каталогом: кожен збіг — один раз", test_kev_check_once},
+        {"звірка з каталогом: збої FortiGuard", test_kev_check_fail},
+        {"звірка з каталогом: звіт, черга", test_kev_check_busy},
+        {"звірка з каталогом: 80 вразливостей", test_kev_check_many},
         {"версія: розбір повідомлення", test_version_parse},
         {"версія: відповідь, кеш, зайнято", test_version_answer},
         {"версія: довгий перелік — два повідомлення", test_version_long},

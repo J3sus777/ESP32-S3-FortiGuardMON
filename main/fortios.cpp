@@ -2993,6 +2993,9 @@ static void do_check(int scope = 0)
     }
     finish(ok1 && ok2 >= 0, t);
     s_checking = false;
+    if (scope != 1) {
+        psirt_kev_check();   // після відповіді: завантаження списків може тривати кілька хвилин
+    }
 }
 
 // Найновіший звичайний реліз групи — у Telegram як тест формату
@@ -3144,6 +3147,7 @@ static void fortios_task(void *)
                 s_ps_failed = ok2 < 0;
             }
             s_checking = false;
+            psirt_kev_check();
         }
         uint16_t rm = s_resend_mask.exchange(0);
         if (rm) {

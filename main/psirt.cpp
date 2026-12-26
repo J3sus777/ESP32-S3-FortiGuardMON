@@ -2932,6 +2932,8 @@ bool psirt_json(char *buf, size_t size)
 
 static void report_load();
 static void rep_tg_done(uint8_t origin, const uint32_t *refs, size_t n, bool delivered);
+static void kev_sent_load();
+static void kev_tg_done(uint8_t origin, const uint32_t *refs, size_t n, bool delivered);
 
 void psirt_init()
 {
@@ -2940,10 +2942,12 @@ void psirt_init()
     telegram_set_done_cb(kTgOrigPsirt, psirt_tg_done);
     telegram_set_done_cb(kTgOrigPsirtUpd, rev_tg_done);
     telegram_set_done_cb(kTgOrigReport, rep_tg_done);
+    telegram_set_done_cb(kTgOrigKev, kev_tg_done);
 #if CONFIG_FG_TEST_HOOKS
     telegram_set_done_cb(kTgOrigTest, test_tg_done);
 #endif
     kev_init();
+    kev_sent_load();
     report_load();
     s_known = static_cast<uint32_t *>(ps_alloc(cfg::kPsirtKnownMax * sizeof(uint32_t)));
     configASSERT(s_known);
@@ -3006,8 +3010,8 @@ static_assert(sizeof(ReportSettings::ver[0]) == cfg::kRepVerLen, "kRepVerLen");
 static ReportSettings s_rep;                 // під Guard
 static uint32_t s_rep_last_key = 0;          // період останнього планового звіту (NVS "rep_key")
 static int64_t s_rep_last_ts = 0;            // коли надіслано останній звіт (NVS "rep_ts")
-static std::atomic<bool> s_rep_busy{false};   // звіт або запит версії: кеш s_rcache — без м'ютекса, FortiGuard — по черзі
-static std::atomic<bool> s_ver_busy{false};   // зайнято саме запитом версії
+static std::atomic<bool> s_rep_busy{false};   // звіт, запит версії або звірка з CISA KEV: кеш s_rcache — без м'ютекса, FortiGuard — по черзі
+static std::atomic<bool> s_ver_busy{false};   // зайнято саме запитом версії або звіркою
 static int64_t s_rep_retry_ms = 0;
 static char s_rep_chat[24];
 static RepKind s_rep_kind = kRepFull;
@@ -3154,7 +3158,7 @@ static int rep_collect(int p, uint8_t plat, const char *ver, ListScan *s, Recent
     return any_ok ? n : -1;
 }
 
-// Кеш зібраних оголошень (лише задача звіту або запиту версії — одночасно одна, без м'ютекса). Неповні й невдалі дані
+// Кеш зібраних оголошень (задача звіту, запиту версії або звірка з CISA KEV — одночасно одна, без м'ютекса). Неповні й невдалі дані
 // (partial, n < 0) дійсні лише в межах того самого звіту (run): друга половина повного звіту не завантажує їх знову
 struct RepCache {
     int p;
@@ -3724,6 +3728,354 @@ bool psirt_ver_request(const char *chat, int prod, uint8_t plat, const char *ver
         telegram_send_chat(chat, "❌ Не вдалося сформувати перелік, причина: мало пам'яті. Спробуйте пізніше.");
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Звірка каталогу CISA KEV з версіями обладнання (вкладка «Звіт»). Чи зачеплено версію, каже той самий список FortiGuard,
+// що й у звіті. Кожен збіг «оголошення + версія» надсилається один раз — власнику і в групу
+// ---------------------------------------------------------------------------
+struct KevPair {
+    uint32_t id;    // хеш номера FG-IR
+    uint32_t ver;   // хеш "FortiOS 7.4.8"
+};
+struct KevFly {
+    uint32_t ref;   // рядок повідомлення (спільний для всіх його версій)
+    KevPair pair;
+};
+static KevPair *s_kev_sent;        // надіслано: NVS "kev_sent", до kKevSentMax (PSRAM, під Guard)
+static size_t s_kev_sent_n = 0;
+static KevFly *s_kev_fly;          // у черзі Telegram, доставку ще не підтверджено (PSRAM, під Guard)
+static size_t s_kev_fly_n = 0;
+static uint32_t s_kev_ref = 0;
+static bool s_kev_done = false;    // звірку після запуску вже завершено
+static int64_t s_kev_done_ms = 0;  // коли розпочато останню завершену
+static uint32_t s_kev_key = 0;     // за яких каталогу, версій і вмикачів її зроблено
+static int64_t s_kev_retry_ms = 0; // незавершену повторити не раніше (0 — немає)
+
+struct KevRow {
+    Recent r;
+    KevHit hit;
+    int p[kProductCount * cfg::kRepMaxVersions];   // продукт і
+    int k[kProductCount * cfg::kRepMaxVersions];   // номер введеної версії — нові збіги цього оголошення
+    int n;
+    uint32_t ref;
+};
+
+static uint32_t kev_ver_hash(int p, int k)
+{
+    char s[64];
+    snprintf(s, sizeof(s), "%s %s", kProducts[p].name, s_hw->s[p][k]);
+    return util_fnv1a(s);
+}
+
+static void kev_sent_save()
+{
+    if (s_kev_sent_n) {
+        storage_set_blob("kev_sent", s_kev_sent, s_kev_sent_n * sizeof(KevPair));
+    } else {
+        storage_erase("kev_sent");
+    }
+}
+
+static void kev_sent_load()
+{
+    if (!s_kev_sent) {
+        s_kev_sent = static_cast<KevPair *>(ps_alloc(cfg::kKevSentMax * sizeof(KevPair)));
+        s_kev_fly = static_cast<KevFly *>(ps_alloc(cfg::kKevSentMax * sizeof(KevFly)));
+        configASSERT(s_kev_sent && s_kev_fly);
+    }
+    s_kev_sent_n = s_kev_fly_n = 0;
+    s_kev_done = false;
+    s_kev_retry_ms = 0;
+    size_t len = cfg::kKevSentMax * sizeof(KevPair);
+    if (storage_get_blob("kev_sent", s_kev_sent, &len) == ESP_OK && len % sizeof(KevPair) == 0) {
+        s_kev_sent_n = len / sizeof(KevPair);
+    }
+}
+
+// Уже надіслано або в дорозі (під Guard)
+static bool kev_pair_has(const KevPair &x)
+{
+    for (size_t i = 0; i < s_kev_sent_n; i++) {
+        if (s_kev_sent[i].id == x.id && s_kev_sent[i].ver == x.ver) {
+            return true;
+        }
+    }
+    for (size_t i = 0; i < s_kev_fly_n; i++) {
+        if (s_kev_fly[i].pair.id == x.id && s_kev_fly[i].pair.ver == x.ver) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Прибрати з «у дорозі» пари рядка ref; done — перенести їх у надіслані (під Guard)
+static void kev_fly_end(uint32_t ref, bool done)
+{
+    size_t o = 0;
+    for (size_t i = 0; i < s_kev_fly_n; i++) {
+        const KevFly f = s_kev_fly[i];
+        if (f.ref != ref) {
+            s_kev_fly[o++] = f;
+        } else if (done && s_kev_sent_n < cfg::kKevSentMax) {
+            s_kev_sent[s_kev_sent_n++] = f.pair;
+        }
+    }
+    s_kev_fly_n = o;
+}
+
+// Колбек Telegram: доставлено або остаточна відмова — записати, більше не надсилати
+static void kev_tg_done(uint8_t origin, const uint32_t *refs, size_t n, bool delivered)
+{
+    (void)origin;
+    Guard g;
+    for (size_t i = 0; i < n; i++) {
+        kev_fly_end(refs[i], true);
+    }
+    kev_sent_save();
+    if (delivered) {
+        ESP_LOGI(TAG, "Сповіщення за каталогом CISA KEV доставлено (оголошень: %u)", (unsigned)n);
+    } else {
+        ESP_LOGW(TAG, "Сповіщення за каталогом CISA KEV не доставлено (оголошень: %u) — більше не надсилаю", (unsigned)n);
+    }
+}
+
+// Версію прибрано з вкладки «Звіт» — забути її пари
+static void kev_sent_prune()
+{
+    uint32_t cur[kProductCount * cfg::kRepMaxVersions];
+    size_t cn = 0;
+    for (int p = 0; p < kProductCount; p++) {
+        for (int k = 0; k < s_hw->n[p]; k++) {
+            cur[cn++] = kev_ver_hash(p, k);
+        }
+    }
+    Guard g;
+    size_t o = 0;
+    for (size_t i = 0; i < s_kev_sent_n; i++) {
+        bool in = false;
+        for (size_t c = 0; c < cn && !in; c++) {
+            in = cur[c] == s_kev_sent[i].ver;
+        }
+        if (in) {
+            s_kev_sent[o++] = s_kev_sent[i];
+        }
+    }
+    if (o != s_kev_sent_n) {
+        s_kev_sent_n = o;
+        kev_sent_save();
+    }
+}
+
+// Від чого залежить результат звірки: записи каталогу, версії, платформи FortiClient, вмикачі продуктів
+static uint32_t kev_check_key(uint16_t notify, uint8_t plat)
+{
+    uint32_t h = 2166136261u;
+    auto mix = [&](uint32_t v) { h = (h ^ v) * 16777619u; };
+    mix(kev_version());
+    mix(notify);
+    mix(plat);
+    for (int p = 0; p < kProductCount; p++) {
+        for (int k = 0; k < s_hw->n[p]; k++) {
+            mix(kev_ver_hash(p, k));
+        }
+    }
+    return h;
+}
+
+// Нові збіги однієї версії — у rows. false — місця для оголошень (kPsirtMaxItems) забракло
+static bool kev_match(const Recent *all, int n, int p, int k, KevRow *rows, int *nr, size_t *pairs)
+{
+    bool fit = true;
+    for (int i = 0; i < n; i++) {
+        KevHit hit;
+        if (!kev_find(all[i].id, all[i].cve, &hit)) {
+            continue;
+        }
+        const KevPair pr = {util_fnv1a(all[i].id), kev_ver_hash(p, k)};
+        {
+            Guard g;
+            if (kev_pair_has(pr)) {
+                continue;
+            }
+            if (s_kev_sent_n + s_kev_fly_n + *pairs >= cfg::kKevSentMax) {
+                ESP_LOGW(TAG, "Каталог CISA KEV: перелік надісланого повний — %s для %s %s не надсилаю", all[i].id,
+                         kProducts[p].name, s_hw->s[p][k]);
+                continue;
+            }
+        }
+        KevRow *row = nullptr;
+        for (int j = 0; j < *nr && !row; j++) {
+            row = strcmp(rows[j].r.id, all[i].id) ? nullptr : &rows[j];
+        }
+        if (!row) {
+            if (*nr >= static_cast<int>(cfg::kPsirtMaxItems)) {
+                fit = false;
+                continue;
+            }
+            row = &rows[(*nr)++];
+            memset(row, 0, sizeof(*row));
+            row->r = all[i];
+            row->hit = hit;
+        }
+        row->p[row->n] = p;
+        row->k[row->n++] = k;
+        (*pairs)++;
+    }
+    return fit;
+}
+
+// Повідомлення про збіги (від Critical до Low, у межах рівня новіші в каталозі вище). true — усе поставлено в чергу
+static bool kev_send(KevRow *rows, int n)
+{
+    int *ord = static_cast<int *>(ps_alloc(static_cast<size_t>(n) * sizeof(int)));
+    char *text = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
+    if (!ord || !text) {
+        free(ord);
+        free(text);
+        ESP_LOGW(TAG, "Каталог CISA KEV: мало пам'яті для повідомлення");
+        return false;
+    }
+    auto above = [&](const KevRow &x, const KevRow &y) {
+        if (x.r.sev != y.r.sev) {
+            return x.r.sev > y.r.sev;
+        }
+        if (x.hit.added != y.hit.added) {
+            return x.hit.added > y.hit.added;
+        }
+        return fgir_num(x.r.id) > fgir_num(y.r.id);
+    };
+    for (int i = 0; i < n; i++) {
+        int pos = i;
+        for (; pos > 0 && above(rows[i], rows[ord[pos - 1]]); pos--) {
+            ord[pos] = ord[pos - 1];
+        }
+        ord[pos] = i;
+    }
+    {
+        Guard g;   // до постановки: колбек може спрацювати раніше, ніж ми повернемося
+        for (int i = 0; i < n; i++) {
+            rows[i].ref = ++s_kev_ref;
+            for (int v = 0; v < rows[i].n && s_kev_fly_n < cfg::kKevSentMax; v++) {
+                s_kev_fly[s_kev_fly_n++] = {rows[i].ref, {util_fnv1a(rows[i].r.id), kev_ver_hash(rows[i].p[v], rows[i].k[v])}};
+            }
+        }
+    }
+    const int queued = send_parts(
+        n, text, kTgOrigKev,
+        [&](int part, int parts, char *b, size_t bs) {
+            char pt[32] = "";
+            if (parts > 1) {
+                snprintf(pt, sizeof(pt), " · частина %d", part);
+            }
+            snprintf(b, bs, "<b>🔥 За даними американського агентства з кібербезпеки <a href=\"%s\">CISA</a>, ці вразливості вже "
+                            "застосовують у реальних атаках. (%d)%s</b>\n\n", cfg::kKevPageUrl, n, pt);
+        },
+        [&](int i, char *b, size_t bs) {
+            const KevRow &w = rows[ord[i]];
+            char t[sizeof(w.r.title) * 2];
+            char d[16];
+            util_html_escape(t, sizeof(t), w.r.title);
+            util_fmt_date(w.hit.added, d, sizeof(d));
+            snprintf(b, bs, "• %s <a href=\"%s%s\">%s</a> · %s — %s (у CISA KEV з %s)\n  ", sev_emoji(-1, w.r.sev), kArticlePrefix,
+                     w.r.id, w.r.id, w.hit.cves, t, d);
+            HwRes hw = {};
+            uint16_t mask = 0;
+            for (int v = 0; v < w.n; v++) {
+                mask |= product_bit(w.p[v]);
+                hw.yes[w.p[v]] |= static_cast<uint8_t>(1u << w.k[v]);
+            }
+            hw_lines(mask, hw, true, b, bs);
+        },
+        [&](int i) { return rows[ord[i]].ref; });
+    {
+        Guard g;
+        for (int i = queued; i < n; i++) {
+            kev_fly_end(rows[ord[i]].ref, false);
+        }
+    }
+    free(ord);
+    free(text);
+    return queued == n;
+}
+
+// Списки версій завантажено, збіги надіслано. false — дані неповні або не все поставлено в чергу: повторити пізніше.
+// Виконується, поки зайнято s_rep_busy: кеш списків — без м'ютекса
+static bool kev_scan(uint16_t notify, uint8_t plat)
+{
+    ListScan *s = static_cast<ListScan *>(ps_alloc(sizeof(ListScan)));
+    Recent *all = static_cast<Recent *>(ps_alloc(cfg::kRepMaxItems * sizeof(Recent)));
+    KevRow *rows = static_cast<KevRow *>(ps_alloc(cfg::kPsirtMaxItems * sizeof(KevRow)));
+    bool ok = s && all && rows;
+    if (!ok) {
+        ESP_LOGW(TAG, "Каталог CISA KEV: мало пам'яті для звірки");
+    }
+    int nr = 0, bad = 0;
+    size_t pairs = 0;
+    s_rep_run++;
+    for (int p = 0; p < kProductCount && s && all && rows && bad < 2; p++) {
+        for (int k = 0; k < s_hw->n[p] && (notify & product_bit(p)) && bad < 2; k++) {
+            bool dup = false;   // ту саму версію введено двічі
+            for (int j = 0; j < k; j++) {
+                dup = dup || !strcmp(s_hw->s[p][j], s_hw->s[p][k]);
+            }
+            if (dup) {
+                continue;
+            }
+            health_task_beat(kTaskFortios);
+            bool partial = false;
+            const int n = rep_collect_cached(p, plat, s_hw->s[p][k], s, all, cfg::kRepMaxItems, &partial);
+            const bool full = n >= 0 && !partial;
+            bad = full ? 0 : bad + 1;   // дві поспіль — FortiGuard недоступний, решту не чекати
+            ok = ok && full;
+            ok = kev_match(all, n, p, k, rows, &nr, &pairs) && ok;
+        }
+    }
+    free(s);
+    free(all);
+    health_task_beat(kTaskFortios);
+    if (nr) {
+        ok = kev_send(rows, nr) && ok;
+    }
+    free(rows);
+    ESP_LOGI(TAG, "Каталог CISA KEV: звірено з версіями обладнання, нових збігів — %d%s", nr, ok ? "" : " (решта — пізніше)");
+    return ok;
+}
+
+void psirt_kev_check()
+{
+    hw_load();
+    kev_sent_prune();
+    if (!telegram_configured() || !kev_count()) {
+        return;
+    }
+    PsirtSettings set;
+    psirt_get_settings(&set);
+    FosSettings fs;
+    fortios_get_settings(&fs);
+    const uint8_t plat = (fs.fct_plat & kFctPlatAll) ? (fs.fct_plat & kFctPlatAll) : kFctPlatAll;   // як у звіті
+    const uint32_t key = kev_check_key(set.notify, plat);
+    const int64_t now = esp_timer_get_time() / 1000;
+    if (s_kev_retry_ms ? now < s_kev_retry_ms
+                       : s_kev_done && key == s_kev_key && now - s_kev_done_ms < static_cast<int64_t>(cfg::kKevEveryMs)) {
+        return;
+    }
+    if (s_rep_busy.exchange(true)) {
+        return;   // формується звіт або виконується запит версії — наступна перевірка
+    }
+    s_ver_busy = true;   // на «Report» бот відповість, що виконується попередній запит
+    const bool ok = kev_scan(set.notify, plat);
+    health_task_done(kTaskReport);   // rep_collect() вмикає нагляд за звітом
+    s_ver_busy = false;
+    s_rep_busy = false;
+    if (ok) {
+        s_kev_done = true;
+        s_kev_done_ms = now;
+        s_kev_key = key;
+        s_kev_retry_ms = 0;
+    } else {
+        s_kev_retry_ms = now + cfg::kKevRetryMs;
+    }
 }
 
 // ---------------------------------------------------------------------------

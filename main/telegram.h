@@ -41,6 +41,7 @@ enum TgOrigin : uint8_t {
     kTgOrigPsirtUpd,   // «Оновлені вразливості» (refs — хеші FG-IR)
     kTgOrigReissue,    // «Повторний випуск» (refs — хеші назви й збірки)
     kTgOrigEol,        // «Кінець підтримки гілок» (refs — хеші гілки, дати й порога)
+    kTgOrigKev,        // звірка з каталогом CISA KEV (refs — номери рядків, див. psirt_kev_check)
     kTgOrigCount,
 };
 
