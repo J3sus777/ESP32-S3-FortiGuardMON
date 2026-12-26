@@ -3294,14 +3294,15 @@ static int rep_block(char *blk, const RepVer &r, int hi, int lo, bool advice, bo
     for (int i = 0; i < r.n; i++) {
         cnt[r.all[i].sev <= 4 ? r.all[i].sev : 0]++;
     }
-    snprintf(blk, cfg::kTgMsgSize, "\n<b>%s %s</b>\nвразливостей: %d (🔴 %d · 🟠 %d · 🟡 %d · 🟢 %d)\n", r.name, r.ver, r.n,
+    snprintf(blk, cfg::kTgMsgSize, "\n<b>%s %s</b>\nВразливостей: %d (🔴 %d · 🟠 %d · 🟡 %d · 🟢 %d)\n", r.name, r.ver, r.n,
              cnt[4], cnt[3], cnt[2], cnt[1]);
-    // Пояснення позначки — лише якщо вона стосується цього блоку; у короткому звіті рядків немає, тож за всіма рівнями
+    // Скільки з них 🔥 — за всіма рівнями, як і лічильники вище, у кожній частині звіту; немає — без рядка
+    int fire = 0;
     for (int i = 0; i < r.n; i++) {
-        if ((brief || (r.all[i].sev <= hi && r.all[i].sev >= lo)) && rec_exploited_lock(r.all[i])) {
-            util_append(blk, cfg::kTgMsgSize, "<i>🔥 Використовують у реальних атаках</i>\n");
-            break;
-        }
+        fire += rec_exploited_lock(r.all[i]);
+    }
+    if (fire) {
+        util_append(blk, cfg::kTgMsgSize, "🔥 Використовують у реальних атаках: %d\n", fire);
     }
     if (r.partial) {
         util_append(blk, cfg::kTgMsgSize, "⚠️ <i>Частину даних отримати не вдалося — перелік може бути неповним</i>\n");

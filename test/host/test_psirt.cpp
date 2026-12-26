@@ -1795,7 +1795,7 @@ static void test_version_answer()
     CHECK(psirt_ver_request("77", kFortiOS, 0, "7.4.8"));
     CHECK_EQ_INT(g_tg.size(), 1);
     const std::string t = g_tg.empty() ? "" : g_tg[0].text;
-    CHECK(t.rfind("<b>FortiOS 7.4.8</b>\nвразливостей: 17 (🔴 5 · 🟠 5 · 🟡 4 · 🟢 3)\n🔴 ", 0) == 0);
+    CHECK(t.rfind("<b>FortiOS 7.4.8</b>\nВразливостей: 17 (🔴 5 · 🟠 5 · 🟡 4 · 🟢 3)\n🔴 ", 0) == 0);
     CHECK_EQ_INT(count(t, "\">FG-IR-26-"), 17);
     CHECK(t.find("🔴") < t.find("🟠 <a") && t.find("🟠 <a") < t.find("🟡 <a") && t.find("🟡 <a") < t.find("🟢 <a"));
     CHECK(has(t, "⬆️ Рекомендовано оновитися до <b>FortiOS 7.4.14</b> (найновіша в гілці 7.4)"));
@@ -1870,7 +1870,7 @@ static void test_version_forticlient()
     set_list("FortiClientWindows", "7.4.3", {{"FG-IR-24-001", 4}, {"FG-IR-24-002", 3}});
     set_list("FortiClientMac", "7.4.3", {{"FG-IR-24-002", 3}, {"FG-IR-24-003", 1}});
     psirt_ver_request("77", kFortiClient, 0, "7.4.3");
-    CHECK(g_tg.size() == 1 && has(g_tg[0].text, "<b>FortiClient (Windows, macOS) 7.4.3</b>\nвразливостей: 3 "));
+    CHECK(g_tg.size() == 1 && has(g_tg[0].text, "<b>FortiClient (Windows, macOS) 7.4.3</b>\nВразливостей: 3 "));
     CHECK_EQ_INT(g_urls.size(), 2);
 }
 
@@ -1944,11 +1944,11 @@ static void test_brief_exact()
     const std::string want =
         "<b>Потребує оновлення</b>\n"
         "\n<b>FortiOS 7.2.12</b>\n"
-        "вразливостей: 39 (🔴 4 · 🟠 3 · 🟡 19 · 🟢 13)\n"
+        "Вразливостей: 39 (🔴 4 · 🟠 3 · 🟡 19 · 🟢 13)\n"
         "⬆️ Рекомендовано оновитися до <b>FortiOS 7.2.14</b> (найновіша в гілці 7.2)\n"
         "⚠️ гілка застаріла: підтримку завершено 30.09.2026 — варто перейти на новішу гілку\n"
         "\n<b>FortiAnalyzer 7.4.12</b>\n"
-        "вразливостей: 2 (🔴 0 · 🟠 0 · 🟡 1 · 🟢 1)\n"
+        "Вразливостей: 2 (🔴 0 · 🟠 0 · 🟡 1 · 🟢 1)\n"
         "✅ Critical та High відсутні\n"
         "⬆️ Рекомендовано оновитися до <b>FortiAnalyzer 7.4.13</b> (найновіша в гілці 7.4)\n"
         "\n<b>FortiPAM 1.9.3</b>\n"
@@ -2000,9 +2000,9 @@ static void test_brief_rules()
     g_note["0:6.4"] = "гілка застаріла: підтримку завершено";
     brief = run_report(kRepUpdate);
     CHECK_EQ_STR(brief, "<b>Потребує оновлення</b>\n"
-                        "\n<b>FortiOS 7.0.17</b>\nвразливостей: 1 (🔴 1 · 🟠 0 · 🟡 0 · 🟢 0)\n"
+                        "\n<b>FortiOS 7.0.17</b>\nВразливостей: 1 (🔴 1 · 🟠 0 · 🟡 0 · 🟢 0)\n"
                         "⚠️ гілка застаріла: підтримку завершено 30.09.2025 — варто перейти на новішу гілку\n"
-                        "\n<b>FortiOS 6.4.15</b>\nвразливостей: 2 (🔴 0 · 🟠 2 · 🟡 0 · 🟢 0)\n"
+                        "\n<b>FortiOS 6.4.15</b>\nВразливостей: 2 (🔴 0 · 🟠 2 · 🟡 0 · 🟢 0)\n"
                         "⚠️ гілка застаріла: підтримку завершено — варто перейти на новішу гілку\n");
     CHECK_EQ_STR(brief, brief_of(run_report(kRepHigh)));
     // Версій не задано — наявний текст
@@ -2128,14 +2128,14 @@ static void test_report_bad_page()
         g_web[p2] = "<html>Just a moment…</html>";
         report_request("77", kind);
         CHECK_EQ_INT(count(all_text(), mark), kind == kRepFull ? 3 : 1);   // повний — у половинах і в короткому
-        CHECK(has(all_text(), "вразливостей: 15 "));
+        CHECK(has(all_text(), "Вразливостей: 15 "));
         CHECK_EQ_INT(std::count(g_urls.begin(), g_urls.end(), p2), 1);
         CHECK(std::any_of(g_health.begin(), g_health.end(), [](const Health &h) { return h.src == kSrcPsirtList && !h.ok && h.fmt; }));
         g_web[p2] = good;   // наступний звіт пробує знову
         g_tg.clear();
         g_tg_done = 0;
         report_request("77", kind);
-        CHECK(!has(all_text(), mark) && has(all_text(), "вразливостей: 39 "));
+        CHECK(!has(all_text(), mark) && has(all_text(), "Вразливостей: 39 "));
         CHECK_EQ_INT(std::count(g_urls.begin(), g_urls.end(), p2), 2);
     }
     reset();
@@ -2147,7 +2147,7 @@ static void test_report_bad_page()
         reset();
         set_list("FortiOS", "7.4.8", make_rows("11", 4, 5, n - 9, 0));
         psirt_ver_request("77", kFortiOS, 0, "7.4.8");
-        CHECK(g_tg.size() == 1 && !has(g_tg[0].text, mark) && has(g_tg[0].text, "вразливостей: " + std::to_string(n) + " "));
+        CHECK(g_tg.size() == 1 && !has(g_tg[0].text, mark) && has(g_tg[0].text, "Вразливостей: " + std::to_string(n) + " "));
     }
 }
 
@@ -2408,14 +2408,25 @@ static void test_kev_lists()
         const std::string line = "🔴 <a href=\"https://fortiguard.fortinet.com/psirt/" + id + link + (fire ? " 🔥 " : " ") + "Title · " + cve + "\n";
         CHECK(!g_tg.empty() && has(g_tg.back().text, line));
         // Пояснення — одразу під лічильниками і лише там, де позначка є
-        const std::string cnt = "вразливостей: 1 (🔴 1 · 🟠 0 · 🟡 0 · 🟢 0)\n", note = "<i>🔥 Використовують у реальних атаках</i>\n";
+        const std::string cnt = "Вразливостей: 1 (🔴 1 · 🟠 0 · 🟡 0 · 🟢 0)\n", note = "🔥 Використовують у реальних атаках: 1\n";
         CHECK(has(g_tg.back().text, cnt + (fire ? note : "") + line));
         set_hw(kFortiOS, "7.4.8");
         CHECK(has(run_report(kRepHigh), cnt + (fire ? note : "") + line));
-        CHECK(!has(run_report(kRepLow), "🔥"));   // вразливість — Critical, у частині Medium/Low її немає
+        // Лічильник — за всіма рівнями: і в частині Medium/Low, хоча сама вразливість — Critical
+        CHECK(has(run_report(kRepLow), cnt + (fire ? note : "") + "✅ Medium та Low відсутні\n"));
         g_newest["0:7.4"] = "7.4.14";
         const std::string brief = run_report(kRepUpdate);
         CHECK(has(brief, cnt + (fire ? note : "") + "⬆️") && !has(brief, "FG-IR"));
+        if (c == 0) {   // кілька 🔥 різних рівнів і одна без позначки
+            const auto li = [](const char *i, const char *lv) {
+                return std::string("fwb_id_1 <b>") + i + " Title</b><span class=\"cve\">CVE-2026-5</span><b>Published:</b><br>Dec 01, 2026<p><b> " +
+                       lv + " </b></p>";
+            };
+            g_web[list_url("FortiOS", "7.4.7", 1)] = "<html>" + li("FG-IR-26-060", "Critical") + li("FG-IR-25-084", "High") +
+                                                     li("FG-IR-26-122", "Medium") + li("FG-IR-26-902", "Low") + "</html>";
+            CHECK(psirt_ver_request("77", kFortiOS, 0, "7.4.7"));
+            CHECK(has(g_tg.back().text, "Вразливостей: 4 (🔴 1 · 🟠 1 · 🟡 1 · 🟢 1)\n🔥 Використовують у реальних атаках: 3\n🔴 "));
+        }
         psirt_status_text(b.data(), b.size());
         CHECK(has(b.data(), "<i>🔴 Critical · 🟠 High · 🟡 Medium · 🟢 Low\n🔥 Використовують у реальних атаках</i>"));
     }
