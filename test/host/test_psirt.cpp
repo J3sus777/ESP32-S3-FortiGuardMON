@@ -2407,9 +2407,17 @@ static void test_kev_lists()
         CHECK(psirt_ver_request("77", kFortiOS, 0, "7.4.8"));
         const std::string line = "🔴 <a href=\"https://fortiguard.fortinet.com/psirt/" + id + link + (fire ? " 🔥 " : " ") + "Title · " + cve + "\n";
         CHECK(!g_tg.empty() && has(g_tg.back().text, line));
+        // Пояснення — одразу під лічильниками і лише там, де позначка є
+        const std::string cnt = "вразливостей: 1 (🔴 1 · 🟠 0 · 🟡 0 · 🟢 0)\n", note = "<i>🔥 Використовують у реальних атаках</i>\n";
+        CHECK(has(g_tg.back().text, cnt + (fire ? note : "") + line));
         set_hw(kFortiOS, "7.4.8");
-        CHECK(has(run_report(kRepHigh), line));
-        CHECK(!has(run_report(kRepUpdate), "🔥"));
+        CHECK(has(run_report(kRepHigh), cnt + (fire ? note : "") + line));
+        CHECK(!has(run_report(kRepLow), "🔥"));   // вразливість — Critical, у частині Medium/Low її немає
+        g_newest["0:7.4"] = "7.4.14";
+        const std::string brief = run_report(kRepUpdate);
+        CHECK(has(brief, cnt + (fire ? note : "") + "⬆️") && !has(brief, "FG-IR"));
+        psirt_status_text(b.data(), b.size());
+        CHECK(has(b.data(), "<i>🔴 Critical · 🟠 High · 🟡 Medium · 🟢 Low\n🔥 Використовують у реальних атаках</i>"));
     }
 }
 
@@ -2485,7 +2493,7 @@ static void test_report_clear()
 // ---------------------------------------------------------------------------
 static const std::string kKevHead =
     "<b>🔥 За даними американського агентства з кібербезпеки <a href=\"https://www.cisa.gov/known-exploited-vulnerabilities-catalog\">"
-    "CISA</a>, ці вразливості вже застосовують у реальних атаках. (";
+    "CISA</a>, ці вразливості вже використовують у реальних атаках. (";
 static std::string kev_link(const std::string &id)
 {
     return "<a href=\"https://fortiguard.fortinet.com/psirt/" + id + "\">" + id + "</a>";

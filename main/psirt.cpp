@@ -3296,6 +3296,13 @@ static int rep_block(char *blk, const RepVer &r, int hi, int lo, bool advice, bo
     }
     snprintf(blk, cfg::kTgMsgSize, "\n<b>%s %s</b>\nвразливостей: %d (🔴 %d · 🟠 %d · 🟡 %d · 🟢 %d)\n", r.name, r.ver, r.n,
              cnt[4], cnt[3], cnt[2], cnt[1]);
+    // Пояснення позначки — лише якщо вона стосується цього блоку; у короткому звіті рядків немає, тож за всіма рівнями
+    for (int i = 0; i < r.n; i++) {
+        if ((brief || (r.all[i].sev <= hi && r.all[i].sev >= lo)) && rec_exploited_lock(r.all[i])) {
+            util_append(blk, cfg::kTgMsgSize, "<i>🔥 Використовують у реальних атаках</i>\n");
+            break;
+        }
+    }
     if (r.partial) {
         util_append(blk, cfg::kTgMsgSize, "⚠️ <i>Частину даних отримати не вдалося — перелік може бути неповним</i>\n");
     }
@@ -3973,7 +3980,7 @@ static bool kev_send(KevRow *rows, int n)
                 snprintf(pt, sizeof(pt), " · частина %d", part);
             }
             snprintf(b, bs, "<b>🔥 За даними американського агентства з кібербезпеки <a href=\"%s\">CISA</a>, ці вразливості вже "
-                            "застосовують у реальних атаках. (%d)%s</b>\n\n", cfg::kKevPageUrl, n, pt);
+                            "використовують у реальних атаках. (%d)%s</b>\n\n", cfg::kKevPageUrl, n, pt);
         },
         [&](int i, char *b, size_t bs) {
             const KevRow &w = rows[ord[i]];
@@ -4615,7 +4622,7 @@ void psirt_status_text(char *buf, size_t size)
         }
         util_append(buf, size, "%s\n", prod_on(s_set, p) ? "" : " · сповіщення вимкнено");
     }
-    util_append(buf, size, "<i>🔴 Critical · 🟠 High · 🟡 Medium · 🟢 Low</i>");
+    util_append(buf, size, "<i>🔴 Critical · 🟠 High · 🟡 Medium · 🟢 Low\n🔥 Використовують у реальних атаках</i>");
 }
 
 // ---------------------------------------------------------------------------
