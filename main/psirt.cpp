@@ -516,18 +516,74 @@ static void strip_tags(char *s)
     *o = '\0';
 }
 
-static bool contains_ci(const char *hay, const char *needle)
+// &nbsp; і U+00A0 — звичайні пробіли (на місці)
+static void nbsp_to_space(char *s)
 {
-    size_t n = strlen(needle);
-    for (const char *p = hay; *p; p++) {
-        if (strncasecmp(p, needle, n) == 0) {
-            return true;
+    static const char *const kNbsp[] = {"&nbsp;", "&#160;", "\xC2\xA0"};
+    char *o = s;
+    for (const char *p = s; *p;) {
+        size_t l = 0;
+        for (const char *n : kNbsp) {
+            if (!strncasecmp(p, n, strlen(n))) {
+                l = strlen(n);
+                break;
+            }
+        }
+        *o++ = l ? ' ' : *p;
+        p += l ? l : 1;
+    }
+    *o = '\0';
+}
+
+// Чи починається в s, на межі слова і раніше за end, одна з фраз (сама фраза може заходити за end)
+static bool starts_before(const char *s, const char *end, const char *const *list, size_t n)
+{
+    for (const char *p = s; p < end; p++) {
+        if (p > s && isalnum(static_cast<unsigned char>(p[-1]))) {
+            continue;
+        }
+        for (size_t i = 0; i < n; i++) {
+            if (!strncasecmp(p, list[i], strlen(list[i]))) {
+                return true;
+            }
         }
     }
     return false;
 }
 
-// Текст (HTML, len байтів) каже, що вразливість експлуатують. Шукає в копії без тегів і переносів, у PSRAM
+// Одне речення (без тегів, пробіли згорнуто) каже, що вразливість експлуатують
+static bool sentence_exploited(const char *s)
+{
+    static const char *const kDirect[] = {"active exploitation", "actively exploited", "actively being exploited",
+                                          "exploited in the wild", "exploitation in the wild"};
+    static const char *const kGeneral[] = {"was exploited", "were exploited", "been exploited", "being exploited"};
+    // Може заходити на саму фразу: "has not been exploited", "no active exploitation"
+    static const char *const kNeg[] = {"not aware", "unaware", "no evidence", "no indication", "no report", "no known",
+                                       "not known", "not been", "not being", "never been", "no active", "not actively"};
+    static const char *const kCond[] = {"if ", "whether", "prevent"};
+    constexpr size_t kNegN = sizeof(kNeg) / sizeof(kNeg[0]);
+    constexpr size_t kCondN = sizeof(kCond) / sizeof(kCond[0]);
+    for (const char *p = s; *p; p++) {
+        if (p > s && isalnum(static_cast<unsigned char>(p[-1]))) {
+            continue;
+        }
+        for (const char *f : kDirect) {
+            if (!strncasecmp(p, f, strlen(f)) && !starts_before(s, p, kNeg, kNegN)) {
+                return true;
+            }
+        }
+        for (const char *f : kGeneral) {
+            if (!strncasecmp(p, f, strlen(f)) && !starts_before(s, p, kNeg, kNegN) &&
+                !starts_before(s, p, kCond, kCondN)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Текст (HTML, len байтів) каже, що вразливість експлуатують. Перевіряється по реченнях (кінець — . ! ? і пробіл) у
+// копії без тегів і переносів, у PSRAM
 static bool text_exploited(const char *text, size_t len)
 {
     char *t = static_cast<char *>(ps_alloc(len + 1));
@@ -537,9 +593,19 @@ static bool text_exploited(const char *text, size_t len)
     memcpy(t, text, len);
     t[len] = '\0';
     util_xml_decode(t);
+    nbsp_to_space(t);
     strip_tags(t);
-    const bool ex = contains_ci(t, "active exploitation") || contains_ci(t, "actively exploited") ||
-                    contains_ci(t, "exploited in the wild");
+    bool ex = false;
+    for (char *s = t; *s && !ex;) {
+        char *e = s;
+        while (*e && !(strchr(".!?", *e) && e[1] == ' ')) {
+            e++;
+        }
+        char *const next = *e ? e + 1 : e;
+        *e = '\0';
+        ex = sentence_exploited(s);
+        s = next;
+    }
     free(t);
     return ex;
 }

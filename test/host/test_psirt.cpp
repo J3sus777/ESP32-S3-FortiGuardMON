@@ -703,6 +703,61 @@ static void test_exploited()
     CHECK(!g_tg.empty() && !has(g_tg[0].text, "🔥"));
 }
 
+// Формулювання Fortinet: 🔥 — лише коли про атаки сказано ствердно
+static void test_exploited_phrases()
+{
+    const char *const yes[] = {
+        "Fortinet is aware of an instance where this vulnerability was exploited, and recommends immediately validating your systems.",
+        "At this time one issue (FG-IR-23-097) may have been exploited in a limited number of cases",
+        "Reports have shown this vulnerability to be exploited in the wild.",
+        "This vulnerability was found being exploited in the wild on FortiManager",
+        "This vulnerability is currently under active exploitation.",
+        "FortiOS 7.4.8 was exploited by an unknown actor.",
+        "The issue is not enabled by default. It has been exploited since May.",
+        "Several devices were exploited.",
+        "It is ACTIVELY <b>being\n exploited</b>!",
+        "Fortinet has observed exploitation in the wild",
+        "The flaw was&nbsp;exploited.",
+        "The flaw was&amp;nbsp;exploited.",
+        "The flaw was\xC2\xA0""exploited.",
+        "Is it not known? It was exploited.",
+        "A specific identified device was exploited.",   // «specific», «identified» — не «if»
+    };
+    const char *const no[] = {
+        "Practical exploit code for this vulnerability was found in the wild.",
+        "Fortinet is not aware of any instance where this vulnerability was exploited.",
+        "Fortinet is not aware of this vulnerability being exploited in the wild.",
+        "There is no evidence, at this time, that this vulnerability has been exploited.",
+        "This vulnerability is not known to be exploited in the wild.",
+        "This vulnerability has not been exploited.",
+        "There is no active exploitation of this issue.",
+        "Fortinet is unaware of any active exploitation of this issue.",
+        "If you suspect the device has been exploited, contact support.",
+        "Check whether the appliance was exploited using the following commands.",
+        "To prevent this vulnerability from being exploited, disable the feature.",
+        "In order for this vulnerability to be exploited, SSL-VPN must be enabled.",
+        "The issue is not actively exploited.",
+        "This has never been exploited.",
+        "No reports of it being exploited.",
+        "It is not being exploited.",
+        "The device, if it was exploited, must be reset.",
+        "There is no evidence in 7.4.8 that it was exploited.",   // крапки у версії речення не розривають
+        "",
+    };
+    for (const char *t : yes) {
+        if (!text_exploited(t, strlen(t))) {
+            printf("  без 🔥: %s\n", t);
+        }
+        CHECK(text_exploited(t, strlen(t)));
+    }
+    for (const char *t : no) {
+        if (text_exploited(t, strlen(t))) {
+            printf("  хибна 🔥: %s\n", t);
+        }
+        CHECK(!text_exploited(t, strlen(t)));
+    }
+}
+
 static void test_queue_full()
 {
     for (bool later : {false, true}) {
@@ -2124,6 +2179,7 @@ int main()
         {"порядок за однакового балу", test_order_ties},
         {"рядок зведення", test_overflow_line},
         {"ознака експлуатації — увесь опис і CSAF", test_exploited},
+        {"ознака експлуатації — формулювання", test_exploited_phrases},
         {"черга повна — решта наступного разу", test_queue_full},
         {"мало пам'яті — у зведення", test_low_memory},
         {"повтор номера у стрічці", test_feed_duplicate},
