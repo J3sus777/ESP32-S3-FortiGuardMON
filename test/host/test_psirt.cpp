@@ -2412,8 +2412,8 @@ static void test_kev_lists()
         CHECK(has(g_tg.back().text, cnt + (fire ? note : "") + line));
         set_hw(kFortiOS, "7.4.8");
         CHECK(has(run_report(kRepHigh), cnt + (fire ? note : "") + line));
-        // Лічильник — за всіма рівнями: і в частині Medium/Low, хоча сама вразливість — Critical
-        CHECK(has(run_report(kRepLow), cnt + (fire ? note : "") + "✅ Medium та Low відсутні\n"));
+        // Вразливість — Critical: у частині Medium/Low її не враховано
+        CHECK(has(run_report(kRepLow), cnt + "✅ Medium та Low відсутні\n"));
         g_newest["0:7.4"] = "7.4.14";
         const std::string brief = run_report(kRepUpdate);
         CHECK(has(brief, cnt + (fire ? note : "") + "⬆️") && !has(brief, "FG-IR"));
@@ -2426,6 +2426,14 @@ static void test_kev_lists()
                                                      li("FG-IR-26-122", "Medium") + li("FG-IR-26-902", "Low") + "</html>";
             CHECK(psirt_ver_request("77", kFortiOS, 0, "7.4.7"));
             CHECK(has(g_tg.back().text, "Вразливостей: 4 (🔴 1 · 🟠 1 · 🟡 1 · 🟢 1)\n🔥 Використовують у реальних атаках: 3\n🔴 "));
+            // Critical/High і Medium/Low — окремо, «Потребує оновлення» — разом; у повному звіті так само
+            set_hw(kFortiOS, "7.4.7");
+            const std::string c4 = "Вразливостей: 4 (🔴 1 · 🟠 1 · 🟡 1 · 🟢 1)\n🔥 Використовують у реальних атаках: ";
+            CHECK(has(run_report(kRepHigh), c4 + "2\n🔴 "));
+            CHECK(has(run_report(kRepLow), c4 + "1\n🟡 "));
+            CHECK(has(run_report(kRepUpdate), c4 + "3\n⬆️"));
+            const std::string full = run_report(kRepFull);
+            CHECK(has(full, c4 + "2\n🔴 ") && has(full, c4 + "1\n🟡 ") && has(full, c4 + "3\n⬆️"));
         }
         psirt_status_text(b.data(), b.size());
         CHECK(has(b.data(), "<i>🔴 Critical · 🟠 High · 🟡 Medium · 🟢 Low\n🔥 Використовують у реальних атаках</i>"));

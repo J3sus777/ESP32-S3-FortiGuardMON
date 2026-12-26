@@ -3296,10 +3296,10 @@ static int rep_block(char *blk, const RepVer &r, int hi, int lo, bool advice, bo
     }
     snprintf(blk, cfg::kTgMsgSize, "\n<b>%s %s</b>\nВразливостей: %d (🔴 %d · 🟠 %d · 🟡 %d · 🟢 %d)\n", r.name, r.ver, r.n,
              cnt[4], cnt[3], cnt[2], cnt[1]);
-    // Скільки з них 🔥 — за всіма рівнями, як і лічильники вище, у кожній частині звіту; немає — без рядка
+    // Скільки з них 🔥: у частинах звіту — лише рівні цієї частини, у короткому — усі разом; немає — без рядка
     int fire = 0;
     for (int i = 0; i < r.n; i++) {
-        fire += rec_exploited_lock(r.all[i]);
+        fire += (brief || (r.all[i].sev <= hi && r.all[i].sev >= lo)) && rec_exploited_lock(r.all[i]);
     }
     if (fire) {
         util_append(blk, cfg::kTgMsgSize, "🔥 Використовують у реальних атаках: %d\n", fire);
