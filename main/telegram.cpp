@@ -400,7 +400,7 @@ static void add_keyboard(cJSON *root, int kb)
 }
 static void note_msg_id(const char *chat, int64_t id);
 static int64_t sent_message_id();
-static void temp_add_last(const char *chat);
+static void temp_add_last(const char *chat, uint32_t ttl);
 
 // ---------------------------------------------------------------------------
 // Надсилання: розбір помилок Telegram, темп, повтори (лише задача telegram)
@@ -636,7 +636,7 @@ enum StepRes : uint8_t {
 };
 
 // Надіслати наступну частину повідомлення: клавіатура — лише під останньою, temp — для кожної
-static StepRes send_step(const char *chat, const char *text, int kb, bool temp, TgDeliv &d)
+static StepRes send_step(const char *chat, const char *text, int kb, uint32_t temp, TgDeliv &d)
 {
     const char *body = text;
     bool plain_part = false;
@@ -670,7 +670,7 @@ static StepRes send_step(const char *chat, const char *text, int kb, bool temp, 
     }
     if (st == 200) {
         if (temp) {
-            temp_add_last(chat);
+            temp_add_last(chat, temp);
         }
         d.part++;
         if (nparts > 1) {
@@ -698,7 +698,7 @@ static StepRes send_step(const char *chat, const char *text, int kb, bool temp, 
 
 // Відповідь одразу (команди, кнопки, тест): частинами, якщо треба, з тими самими запасними варіантами; між
 // частинами — пауза kTgGapChatMs / kTgGapGroupMs. 200 — доставлено повністю, інакше — останній HTTP-статус
-static int send_text(const char *chat_id, const char *text, int kb = kKbNone, bool temp = false)
+static int send_text(const char *chat_id, const char *text, int kb = kKbNone, uint32_t temp = 0)
 {
     TgDeliv d = {};
     for (int guard = 0; guard < 64; guard++) {
@@ -727,11 +727,10 @@ struct TgMsg {
     uint8_t sent;                        // оброблено (біти kTgOwner/kTgGroup): доставлено або остаточна помилка
     uint8_t ok;                          // з них доставлено
     uint8_t kb;                          // TgKeyboard
-    uint8_t temp;                        // 1 — видалити через kTempMsgTtlSec (звіт)
+    uint32_t temp;                       // через скільки секунд після надсилання видалити; 0 — не видаляти
     TgDeliv d[2];                        // стан доставки: [0] — власник (або chat), [1] — група
     int64_t enq_ms;                      // коли поставлено в чергу (mono_ms)
     char *text;                          // у PSRAM, звільняє задача
-    char *text_group;                    // окремий текст для групи (PSRAM); nullptr — спільний text
     uint32_t *refs;                      // посилання на записи (PSRAM) — для колбека завершення
     uint16_t nrefs;
     uint8_t origin;                      // TgOrigin
@@ -752,10 +751,8 @@ static char *text_dup(const char *s)
 static void msg_free(TgMsg &m)
 {
     free(m.text);
-    free(m.text_group);
     free(m.refs);
     m.text = nullptr;
-    m.text_group = nullptr;
     m.refs = nullptr;
 }
 
@@ -782,12 +779,11 @@ bool telegram_send_ex(const TgSendOpts &o)
     util_copy(m.chat, sizeof(m.chat), o.chat ? o.chat : "");
     m.targets = o.chat && o.chat[0] ? kTgOwner : o.targets;   // конкретний чат — біт kTgOwner як позначка «оброблено»
     m.kb = o.kb == kTgKbReportLow ? kKbReportLow : kKbNone;   // публічні kTgKb… -> TgKeyboard
-    m.temp = o.temp ? 1 : 0;
+    m.temp = o.temp;
     m.origin = o.origin < kTgOrigCount ? o.origin : static_cast<uint8_t>(kTgOrigNone);
     m.enq_ms = mono_ms();
     m.text = text_dup(o.html);
-    m.text_group = o.html_group ? text_dup(o.html_group) : nullptr;
-    if (!m.text || (o.html_group && !m.text_group)) {   // без тексту групи не надсилати: у спільному — версії обладнання
+    if (!m.text) {
         msg_free(m);
         return false;
     }
@@ -819,7 +815,7 @@ bool telegram_send_ex(const TgSendOpts &o)
     return true;
 }
 
-static bool enqueue(const char *chat, uint8_t targets, const char *html, uint8_t kb = kKbNone, bool temp = false)
+static bool enqueue(const char *chat, uint8_t targets, const char *html, uint8_t kb = kKbNone, uint32_t temp = 0)
 {
     TgSendOpts o;
     o.chat = chat;
@@ -832,14 +828,14 @@ static bool enqueue(const char *chat, uint8_t targets, const char *html, uint8_t
 
 bool telegram_send(const char *html, uint8_t targets) { return enqueue(nullptr, targets, html); }
 bool telegram_send_chat(const char *chat_id, const char *html) { return enqueue(chat_id, 0, html); }
-bool telegram_send_kb(const char *chat_id, uint8_t targets, const char *html, uint8_t kb, bool temp)
+bool telegram_send_kb(const char *chat_id, uint8_t targets, const char *html, uint8_t kb, uint32_t temp)
 {
     return enqueue(chat_id, chat_id ? 0 : targets, html, kb, temp);
 }
 
 // true — повідомлення оброблено (доставлено або остаточно відхилено)
 // ---------------------------------------------------------------------------
-// Тимчасові повідомлення (звіт): бот видаляє їх через kTempMsgTtlSec — і в групі, і у власника. Перелік — у NVS
+// Тимчасові повідомлення (звіт, прохання пароля): бот видаляє їх у заданий час — і в групі, і у власника. Перелік — у NVS
 // "tg_tmp", щоб видалити й після перезапуску; час — настінний (потрібен NTP)
 // ---------------------------------------------------------------------------
 struct TempMsg {
@@ -847,13 +843,15 @@ struct TempMsg {
     int64_t msg_id;
     int64_t del_at;   // Unix-час
 };
-static TempMsg *s_temp;   // kTempMsgMax записів (PSRAM)
+static TempMsg *s_temp;   // kTempMsgMax + kTempMsgSpare записів (PSRAM)
 static size_t s_temp_n = 0;
 static bool s_temp_loaded = false;
 
 static void temp_save()
 {
-    const esp_err_t err = storage_set_blob("tg_tmp", s_temp, s_temp_n * sizeof(TempMsg));
+    // Понад kTempMsgMax — ті, що вже чекають видалення (у кінці переліку): їх лише в RAM
+    const size_t n = s_temp_n < cfg::kTempMsgMax ? s_temp_n : cfg::kTempMsgMax;
+    const esp_err_t err = storage_set_blob("tg_tmp", s_temp, n * sizeof(TempMsg));
     if (err != ESP_OK) {   // видаляться й так, але не після перезапуску
         ESP_LOGW(TAG, "Перелік тимчасових повідомлень (%u) не збережено: %s", (unsigned)s_temp_n, esp_err_to_name(err));
     }
@@ -868,28 +866,6 @@ static void temp_load()
         s_temp_n = 0;
     }
     s_temp_loaded = true;
-}
-
-// Запам'ятати щойно надіслане повідомлення (message_id — з відповіді sendMessage у s_rx)
-static void temp_add_last(const char *chat)
-{
-    const int64_t id = sent_message_id();
-    if (id <= 0) {
-        return;
-    }
-    if (!s_temp_loaded) {
-        temp_load();
-    }
-    if (s_temp_n >= cfg::kTempMsgMax) {   // переповнено — забути найстаріше
-        memmove(&s_temp[0], &s_temp[1], (s_temp_n - 1) * sizeof(TempMsg));
-        s_temp_n--;
-    }
-    TempMsg &t = s_temp[s_temp_n++];
-    util_copy(t.chat, sizeof(t.chat), chat);
-    t.msg_id = id;
-    // Без NTP — від приблизного часу: видалиться, щойно час синхронізується й мине kTempMsgTtlSec
-    t.del_at = (time_is_synced() ? time_now() : 0) + cfg::kTempMsgTtlSec;
-    temp_save();
 }
 
 // deleteMessage(s): 400 (уже видалено, старше 48 год, немає прав) і 403 — остаточно, повторювати не треба
@@ -912,6 +888,102 @@ static bool del_allowed()
     return now >= s_del_pause_until_ms && now >= s_rl_until_ms;
 }
 
+static void temp_remove(size_t i)
+{
+    memmove(&s_temp[i], &s_temp[i + 1], (s_temp_n - i - 1) * sizeof(TempMsg));
+    s_temp_n--;
+}
+
+static int temp_delete_call(const TempMsg &t)
+{
+    char body[96];
+    snprintf(body, sizeof(body), "{\"chat_id\":%s,\"message_id\":%lld}", t.chat, (long long)t.msg_id);
+    return http_call("deleteMessage", body);
+}
+
+// Строк уже настав: видалить найближчий temp_tick(). Без NTP — лише позначені (0) у temp_make_room()
+static bool temp_due(const TempMsg &t) { return time_is_synced() ? t.del_at > cfg::kTempMsgMaxSec && t.del_at <= time_now() : !t.del_at; }
+
+// Чий строк настане першим: спершу ті, що вже чекають видалення (wait = true), далі за часом; записані без NTP — після
+// решти. id — щойно надіслане, його не чіпати. -1 — немає
+static int temp_first(int64_t id, const char *chat, bool wait)
+{
+    int k = -1;
+    int64_t best = 0;
+    for (size_t i = 0; i < s_temp_n; i++) {
+        const TempMsg &t = s_temp[i];
+        const bool due = temp_due(t);
+        if ((t.msg_id == id && !strcmp(t.chat, chat)) || (due && !wait)) {
+            continue;
+        }
+        const int64_t key = due ? 0 : t.del_at <= cfg::kTempMsgMaxSec ? INT64_MAX / 2 + t.del_at : t.del_at;
+        if (k < 0 || key < best) {
+            k = static_cast<int>(i);
+            best = key;
+        }
+    }
+    return k;
+}
+
+// Перелік повний: одразу видалити повідомлення, чий строк настане першим. Не вдалося — строк «зараз»: чекають у запасі
+static void temp_make_room(int64_t id, const char *chat)
+{
+    for (int k; s_temp_n > cfg::kTempMsgMax && del_allowed() && (k = temp_first(id, chat, true)) >= 0;) {
+        const int st = temp_delete_call(s_temp[k]);
+        if (st != 200 && !del_permanent(st)) {
+            del_pause(st);
+            break;
+        }
+        ESP_LOGI(TAG, "Перелік тимчасових повідомлень повний — %lld у чаті %s видалено раніше: HTTP %d",
+                 (long long)s_temp[k].msg_id, s_temp[k].chat, st);
+        temp_remove(static_cast<size_t>(k));
+    }
+    size_t due = 0;
+    for (size_t i = 0; i < s_temp_n; i++) {
+        due += temp_due(s_temp[i]);
+    }
+    for (int k; due + cfg::kTempMsgMax < s_temp_n && (k = temp_first(id, chat, false)) >= 0; due++) {
+        TempMsg t = s_temp[k];
+        temp_remove(static_cast<size_t>(k));
+        t.del_at = time_is_synced() ? time_now() : 0;
+        s_temp[s_temp_n++] = t;   // у кінець: у NVS — перші kTempMsgMax
+    }
+    if (s_temp_n >= cfg::kTempMsgMax + cfg::kTempMsgSpare) {   // місце для наступного потрібне завжди
+        const int k = temp_first(id, chat, true);
+        ESP_LOGW(TAG, "Тимчасове повідомлення %lld у чаті %s не видалено — запас переповнено", (long long)s_temp[k].msg_id,
+                 s_temp[k].chat);
+        temp_remove(static_cast<size_t>(k));
+    }
+}
+
+// Запам'ятати щойно надіслане повідомлення (message_id — з відповіді sendMessage у s_rx): видалити через ttl секунд
+static void temp_add_last(const char *chat, uint32_t ttl)
+{
+    const int64_t id = sent_message_id();   // спершу: deleteMessage нижче перезапише s_rx
+    if (id <= 0) {
+        return;
+    }
+    if (!s_temp_loaded) {
+        temp_load();
+    }
+    size_t pos = s_temp_n;   // перед тими, що чекають видалення в запасі
+    while (pos > 0 && temp_due(s_temp[pos - 1])) {
+        pos--;
+    }
+    memmove(&s_temp[pos + 1], &s_temp[pos], (s_temp_n - pos) * sizeof(TempMsg));
+    s_temp_n++;
+    TempMsg &t = s_temp[pos];
+    t = {};
+    util_copy(t.chat, sizeof(t.chat), chat);
+    t.msg_id = id;
+    // Без NTP — від нуля: temp_tick() додасть поточний час, щойно він синхронізується
+    t.del_at = (time_is_synced() ? time_now() : 0) + ttl;
+    if (s_temp_n > cfg::kTempMsgMax) {
+        temp_make_room(id, chat);
+    }
+    temp_save();
+}
+
 // Видалити повідомлення, чий час настав (з задачі Telegram)
 static void temp_tick()
 {
@@ -926,7 +998,7 @@ static void temp_tick()
     int calls = 0;
     for (size_t i = 0; i < s_temp_n && calls < cfg::kTempDelPerPass;) {   // решта — наступної секунди
         TempMsg &t = s_temp[i];
-        if (t.del_at < cfg::kTempMsgTtlSec * 2) {
+        if (t.del_at <= cfg::kTempMsgMaxSec) {
             t.del_at += now;   // збережено без NTP — відлік від зараз
             changed = true;
         }
@@ -934,15 +1006,12 @@ static void temp_tick()
             i++;
             continue;
         }
-        char body[96];
-        snprintf(body, sizeof(body), "{\"chat_id\":%s,\"message_id\":%lld}", t.chat, (long long)t.msg_id);
         calls++;
-        const int st = http_call("deleteMessage", body);
+        const int st = temp_delete_call(t);
         // 400 — уже видалено або старше 48 год; інші помилки — повтор, але не довше доби
         if (st == 200 || del_permanent(st) || now - t.del_at > 24 * 3600) {
             ESP_LOGI(TAG, "Тимчасове повідомлення %lld у чаті %s видалено: HTTP %d", (long long)t.msg_id, t.chat, st);
-            memmove(&s_temp[i], &s_temp[i + 1], (s_temp_n - i - 1) * sizeof(TempMsg));
-            s_temp_n--;
+            temp_remove(i);
             changed = true;
         } else {
             del_pause(st);   // мережа, 429, 5xx — спробуємо пізніше
@@ -1065,8 +1134,7 @@ static void clear_step()
         // Тимчасові повідомлення цього чату вже видалено — забути
         for (size_t i = 0; i < s_temp_n;) {
             if (!strcmp(s_temp[i].chat, s_clear.chat)) {
-                memmove(&s_temp[i], &s_temp[i + 1], (s_temp_n - i - 1) * sizeof(TempMsg));
-                s_temp_n--;
+                temp_remove(i);
             } else {
                 i++;
             }
@@ -1178,7 +1246,7 @@ static int64_t deliver_step(TgMsg &m)
         if (s_last_sent_ms[slot] && now < ready) {
             return ready;
         }
-        switch (send_step(chat, slot == 1 && m.text_group ? m.text_group : m.text, m.kb, m.temp, m.d[t])) {
+        switch (send_step(chat, m.text, m.kb, m.temp, m.d[t])) {
         case kStepDone:
             m.sent |= bit;
             m.ok |= bit;
@@ -1932,7 +2000,7 @@ static void respond(TgAct act, int arg, const TgCtx &c, const char *what)
     int kb = run_action(act, arg, c, buf, cfg::kTgMsgSize);
     if (buf[0]) {
         // Відповідь на /report і «⏳ Формую…» — теж тимчасові
-        int st = send_text(c.chat, buf, kb, is_report_act(act));
+        int st = send_text(c.chat, buf, kb, is_report_act(act) ? cfg::kTempMsgTtlSec : 0);
         ESP_LOGI(TAG, "Відповідь на %s: %u байтів -> HTTP %d", what, (unsigned)strlen(buf), st);
     }
     free(buf);
@@ -1989,7 +2057,7 @@ static void rep_session_start(const char *chat, const char *user)
 
 static void send_temp(const char *chat, const char *text)
 {
-    send_text(chat, text, kKbNone, true);
+    send_text(chat, text, kKbNone, cfg::kTempMsgTtlSec);
 }
 
 // Команда звіту без сесії: попросити пароль. false — виконувати команду не треба
@@ -2035,7 +2103,7 @@ static void ask_reppw(const TgCtx &c, TgAct act)
     s_last_sent_ms[chat_slot(c.chat)] = mono_ms();
     if (st == 200) {
         s_rpend.prompt_id = sent_message_id();
-        temp_add_last(c.chat);
+        temp_add_last(c.chat, cfg::kTempMsgTtlSec);
     }
     ESP_LOGI(TAG, "Запит пароля звіту в чаті %s -> HTTP %d", c.chat, st);
 }
@@ -3177,7 +3245,7 @@ void telegram_init()
     s_tx = static_cast<char *>(ps_alloc(cfg::kTgTxBufSize));
     s_part = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
     s_plain = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
-    s_temp = static_cast<TempMsg *>(ps_alloc(cfg::kTempMsgMax * sizeof(TempMsg)));
+    s_temp = static_cast<TempMsg *>(ps_alloc((cfg::kTempMsgMax + cfg::kTempMsgSpare) * sizeof(TempMsg)));
     configASSERT(s_rx && s_tx && s_part && s_plain && s_temp);
     s_rx[0] = '\0';
     configASSERT(s_poll_rx);

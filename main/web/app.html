@@ -331,7 +331,10 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 <input type="number" id="rmday" min="1" max="31" step="1" inputmode="numeric"></div>
 <div id="rtw" class="hidden"><label>Час (за Києвом)</label>
 <input type="time" id="rtime" step="60"></div>
-<p class="muted" style="margin:0 0 10px">Версії прошивки вашого обладнання — через кому, до 3 на продукт; порожньо — продукт у звіт не входить. Ці ж версії плата звіряє з новими вразливостями (🎯 у сповіщенні) й датами кінця підтримки гілок — такі повідомлення з версіями надходять лише власнику, не в групу.</p>
+<label>Автоочищення звіту, хвилин (0 — вимкнено)</label>
+<input type="number" id="rclear" min="0" max="1440" step="1" inputmode="numeric">
+<p class="muted" style="margin:0 0 10px">Через стільки хвилин після надсилання бот прибере звіт у вашому чаті й у групі. Від 5 до 1440 (доба). Діє для наступних звітів.</p>
+<p class="muted" style="margin:0 0 10px">Версії прошивки вашого обладнання — через кому, до 3 на продукт; порожньо — продукт у звіт не входить. Ці ж версії плата звіряє з новими вразливостями (рядок «Впливає на» у сповіщенні), з каталогом CISA KEV (🔥) й датами кінця підтримки гілок. Сповіщення про вразливості з версіями надходять і в групу, нагадування про кінець підтримки — лише власнику.</p>
 <label>FortiOS</label>
 <input type="text" id="rv0" maxlength="39" autocomplete="off" placeholder="наприклад: 7.4.8, 7.2.11">
 <label>FortiSwitchOS</label>
@@ -783,6 +786,8 @@ async function saveFos(M){
 $('ff').onsubmit=async e=>{e.preventDefault();
  const vre=/^\s*\d+\.\d+\.\d+([\s,;]+\d+\.\d+\.\d+){0,2}[\s,;]*$/,d={freq:$('rfreq').value,time:$('rtime').value||'09:00',wday:$('rwday').value,mday:$('rmday').value||'1'};
  const md=+d.mday;if(!(Number.isInteger(md)&&md>=1&&md<=31)){msg('ffm','Число місяця — від 1 до 31',false);return;}
+ d.clear=$('rclear').value.trim();const cl=+d.clear;
+ if(!/^\d+$/.test(d.clear)||(cl&&(cl<5||cl>1440))){msg('ffm','Автоочищення звіту — від 5 до 1440 хвилин або 0, щоб вимкнути',false);return;}
  for(let p=0;p<11;p++){const v=$('rv'+p).value.trim();if(v&&!vre.test(v)){msg('ffm',$('rv'+p).previousElementSibling.textContent+': версії у форматі 7.4.8 через кому (до 3)',false);return;}d['v'+p]=v;}
  try{const j=await api('/api/report',d);if(!j.ok){msg('ffm',j.error,false);return;}loadReport(true);await saveFos('ffm');}catch(x){}};
 // ---------- Звіт вразливостей ----------
@@ -792,7 +797,7 @@ $('rfreq').onchange=repShow;
 async function loadReport(form){
  try{const r=await api('/api/report');set('rlast',r.last);set('rnext',r.freq?r.next:'вимкнено');
   if(form||!repFormLoaded){repFormLoaded=true;$('rfreq').value=String(r.freq);r.ver.forEach((v,p)=>$('rv'+p).value=v);
-   $('rtime').value=String(r.hour).padStart(2,'0')+':'+String(r.minute).padStart(2,'0');$('rwday').value=String(r.wday);$('rmday').value=r.mday;repShow();}
+   $('rtime').value=String(r.hour).padStart(2,'0')+':'+String(r.minute).padStart(2,'0');$('rwday').value=String(r.wday);$('rmday').value=r.mday;$('rclear').value=r.clear;repShow();}
   $('rsend0').disabled=$('rsend').disabled=$('rsend2').disabled=$('rsend3').disabled=r.busy||!r.reppw;$('rpwwarn').classList.toggle('hidden',!!r.reppw);
   // «Пристрій» на вкладці «Стан»: налаштовано — задано періодичність і хоча б одну версію
   const on=!!r.freq&&r.ver.some(v=>v);

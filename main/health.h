@@ -13,6 +13,7 @@ enum HealthSrc {
     kSrcDocs,           // docs.fortinet.com — гілки продуктів, Release Notes, FortiLink Compatibility
     kSrcPsirtList,      // fortiguard.fortinet.com/psirt?product=… — списки оголошень (звіт, «Останні 5 …»)
     kSrcCsaf,           // filestore.fortinet.com/…/csaf_*.json — подробиці оголошення (продукти, CVSS, CVE)
+    kSrcKev,            // raw.githubusercontent.com/cisagov/kev-data — каталог CISA KEV (експлуатовані вразливості)
     kSrcCount
 };
 

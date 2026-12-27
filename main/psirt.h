@@ -29,6 +29,9 @@ bool psirt_save_settings(const PsirtSettings &in, char *err, size_t err_size);
 // Перевірка (викликає задача fortios разом із релізами).
 // -1 — помилка, 0 — вимкнено, 1 — успіх; summary — підсумок одним рядком
 int psirt_run(char *summary, size_t size);
+// Звірити каталог CISA KEV з версіями обладнання (вкладка «Звіт») і сповістити про нові збіги. Після psirt_run(), задача
+// fortios; сама вирішує, чи час: раз на добу або коли змінилися каталог, версії чи вмикачі продуктів
+void psirt_kev_check();
 void psirt_reset_history();   // виконується під час наступної перевірки
 // Надіслати найновішу вразливість продукту у Telegram (тест формату); false — даних ще немає
 bool psirt_request_test(int prod);
@@ -53,13 +56,15 @@ struct ReportSettings {
 void report_get_settings(ReportSettings *out);
 // Версії продукту з налаштувань ("7.4.8, 7.2.11"), до cfg::kRepMaxVersions; повертає кількість, -1 — помилка формату
 int report_split(const char *in, char out[][16], int max);
-bool report_save_settings(const ReportSettings &in, char *err, size_t err_size);
+// clear — автоочищення звіту, хвилин, як його ввели ("0" — вимкнено); nullptr — не змінювати. Помилка в будь-якому полі —
+// не зберігається нічого
+bool report_save_settings(const ReportSettings &in, char *err, size_t err_size, const char *clear = nullptr);
 // Результат report_request
 enum RepReq {
     kRepReqOk,             // формування запущено
     kRepReqBusy,           // звіт уже формується
     kRepReqSchedPending,   // плановий звіт сформовано, його частини ще доставляються — ручний перервав би відстеження
-    kRepReqVerBusy,        // виконується запит вразливостей версії (psirt_ver_request)
+    kRepReqVerBusy,        // виконується запит вразливостей версії (psirt_ver_request) або звірка з CISA KEV
     kRepReqNoPw,           // не задано пароль звіту (auth_has_reppw: без нього звіт не надсилається нікому)
 };
 enum RepKind : uint8_t {

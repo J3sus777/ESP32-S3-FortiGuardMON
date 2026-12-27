@@ -156,14 +156,22 @@ constexpr size_t kPsirtLostMax = 64;                   // Advisory: рядки �
 constexpr size_t kPsirtLineLen = 200;                  // один рядок переліку версій
 constexpr int kPsirtCvesShown = 10;                    // CVE у сповіщенні, далі «і ще N»
 constexpr size_t kPsirtProdsLen = 200;                 // назви всіх продуктів через кому (138 Б) + платформи FortiClient
-constexpr size_t kPsirtHwLen = 1024;                   // рядки 🎯 / ✅ / ❔: до 3 версій кожного продукту
-constexpr size_t kPsirtRowLen = 768 + kPsirtHwLen + 256;   // запис зведення: посилання, продукти, назва, зміни, 🎯
+constexpr size_t kPsirtHwLen = 1024;                   // рядки «Впливає на» / ✅ / ❔: до 3 версій кожного продукту
+constexpr size_t kPsirtRowLen = 768 + kPsirtHwLen + 256;   // запис зведення: посилання, продукти, назва, зміни, «Впливає на»
 constexpr const char *kPsirtListUrl = "https://fortiguard.fortinet.com/psirt?product=";   // список оголошень продукту
 // Буфер розбору списку (PSRAM): має вмістити цілий запис. Записи про спільні бібліотеки перелічують багато продуктів:
 // FG-IR-25-122 (OpenSSH) — 13 077 байтів; довший за буфер запис губиться
 constexpr size_t kPsirtListBufSize = 32768;
 constexpr const char *kPsirtArticleUrl = "https://fortiguard.fortinet.com/psirt/";   // + FG-IR-yy-nnn
 constexpr const char *kPsirtCsafPrefix = "https://filestore.fortinet.com/fortiguard/psirt/csaf_";   // посилання на CSAF у статті
+// Каталог CISA KEV (вразливості, які вже використовують в атаках): офіційна копія на GitHub CISA, ~2 МБ, розбір — потоком
+constexpr const char *kKevUrl = "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json";
+constexpr const char *kKevPageUrl = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog";   // посилання у сповіщенні
+constexpr uint32_t kKevEveryMs = 24UL * 3600 * 1000;   // завантаження каталогу і звірка з версіями обладнання
+constexpr uint32_t kKevRetryMs = 3600UL * 1000;        // після збою — не раніше ніж за стільки
+constexpr size_t kKevRecBuf = 16 * 1024;               // один запис каталогу (найдовший — 2,6 КБ)
+constexpr size_t kKevMax = 256;                        // записів Fortinet (наприкінці 2026 року — 34)
+constexpr size_t kKevSentMax = 512;                    // надіслані збіги «оголошення + версія» (NVS "kev_sent")
 constexpr uint32_t kPsirtListEveryMs = 12UL * 3600 * 1000;   // доповнення «останніх» зі списку — не частіше
 constexpr int kPsirtCsafRetries = 3;
 // Оголошення «в дорозі»: поставлено в чергу Telegram, доставку ще не підтверджено (відомим стане після підтвердження)
@@ -253,8 +261,14 @@ constexpr int kRepPwMaxFails = 5;                      // невірних по�
 constexpr uint32_t kRepPwLockSec = 30 * 60;
 constexpr uint32_t kRepPwTtlSec = 120;                 // скільки бот чекає на пароль у відповідь
 constexpr uint32_t kRepSessionSec = 10 * 60;           // кнопки звіту діють стільки після пароля (для того, хто ввів)
-// Повідомлення зі звітом (плановий, на запит, відповідь на /report) бот видаляє через стільки — і в групі, і у власника
-constexpr int64_t kTempMsgTtlSec = 30 * 60;
+// Прохання пароля звіту, кнопки після /report і «⏳ Формую…» бот видаляє через стільки — і в групі, і у власника
+constexpr uint32_t kTempMsgTtlSec = 30 * 60;
+// Сам звіт — через стільки хвилин, скільки задано на вкладці «Звіт» (NVS "rep_clr"; 0 — не видаляти)
+constexpr uint32_t kRepClearDefaultMin = 30;
+constexpr uint32_t kRepClearMinMin = 5;
+constexpr uint32_t kRepClearMaxMin = 1440;                 // повідомлення, старші за 48 год, Telegram видаляти не дає
+constexpr int64_t kTempMsgMaxSec = kRepClearMaxMin * 60;   // найдовший строк: менший del_at — записано без NTP
+constexpr size_t kTempMsgSpare = 16;                       // понад kTempMsgMax, лише в RAM: чекають видалення після збою
 constexpr size_t kTempMsgMax = 160;                        // скільки повідомлень чекають на видалення (NVS "tg_tmp"):
                                                            // повний звіт при 33 версіях — до 75 частин у два чати
 constexpr int kTempDelPerPass = 5;                         // видалень за прохід: між проходами бот відповідає

@@ -43,7 +43,8 @@ std::atomic<bool> g_have_ip{true};
 static std::map<std::string, std::string> g_nvs;
 
 int64_t time_now() { return 1797900000 + g_timer_us / 1000000; }
-bool time_is_synced() { return true; }
+static bool g_synced = true;
+bool time_is_synced() { return g_synced; }
 int net_get_rssi() { return -50; }
 
 esp_err_t storage_get_blob(const char *key, void *buf, size_t *size)
@@ -186,6 +187,7 @@ struct Srv {
     int member_fail = 0;                                 // відповідь на getChatMember: -1 — обрив, 400, 429, 500
     int member_calls = 0;
     int del_calls = 0;
+    int del_fail = 0;                                    // відповідь на deleteMessage: 500, -1 — обрив
     std::vector<std::string> popups;                     // спливаючі вікна (answerCallbackQuery з show_alert)
 };
 static Srv S;
@@ -289,6 +291,11 @@ static int serve(const std::string &method, const std::string &body, std::string
         }
     } else if (method == "deleteMessage") {
         S.del_calls++;
+        if (S.del_fail) {
+            cJSON_Delete(j);
+            out = err_json(S.del_fail, "Internal Server Error");
+            return S.del_fail;
+        }
         const int64_t id = static_cast<int64_t>(cJSON_GetObjectItem(j, "message_id")->valuedouble);
         std::vector<SrvMsg> &v = S.chats[chat];
         auto it = std::find_if(v.begin(), v.end(), [&](const SrvMsg &m) { return m.id == id; });
@@ -429,6 +436,7 @@ static void reset()
 {
     tick();
     S = Srv();
+    g_synced = true;
     g_timer_us += 3600LL * 1000000;   // паузи й хвилинні межі попереднього тесту минули
     s_rpend = {};
     memset(s_rsess, 0, sizeof(s_rsess));
@@ -591,7 +599,7 @@ static void test_temp_many()
         TgSendOpts o;
         const std::string t = "частина " + std::to_string(i);
         o.html = t.c_str();
-        o.temp = true;
+        o.temp = cfg::kTempMsgTtlSec;
         CHECK(telegram_send_ex(o));
         tick(4);   // темп групи
     }
@@ -759,6 +767,187 @@ static void test_rights_queue_and_settings()
     check_rights(2, 0);
 }
 
+// Частина звіту: власнику і в групу
+static void rep_part(const std::string &text, uint32_t ttl)
+{
+    TgSendOpts o;
+    o.html = text.c_str();
+    o.temp = ttl;
+    CHECK(telegram_send_ex(o));
+}
+static void temp_reboot()
+{
+    s_temp_loaded = false;
+    s_temp_n = 0;
+}
+static void skip(int64_t sec) { g_timer_us += sec * 1000000; }
+static bool both(const char *sub) { return bot_msg(kOwner, sub) && bot_msg(kGroup, sub); }
+static bool none(const char *sub) { return !bot_msg(kOwner, sub) && !bot_msg(kGroup, sub); }
+static size_t chats_total() { return S.chats[kGroup].size() + S.chats[kOwner].size(); }
+
+static void test_temp_ttl()
+{
+    for (int min : {5, 30, 90, 1440}) {
+        for (bool rb : {false, true}) {
+            reset();
+            rep_part("звіт", min * 60);
+            tick(5);
+            CHECK(both("звіт"));
+            skip(min * 30);
+            tick();
+            if (rb) {
+                temp_reboot();
+            }
+            skip(min * 30 - 15);
+            tick();
+            CHECK(both("звіт"));
+            tick(20);
+            CHECK(none("звіт"));
+            CHECK_EQ_INT(s_temp_n, 0);
+        }
+    }
+    // Час змінили: надіслане раніше — за старим, нове — за новим
+    reset();
+    rep_part("старий", 3600);
+    tick(5);
+    rep_part("новий", 300);
+    rep_part("третій", 7200);
+    tick(10);
+    skip(300);
+    tick(2);
+    CHECK(both("старий") && none("новий") && both("третій"));
+    skip(3300);
+    tick(2);
+    CHECK(none("старий") && both("третій"));
+}
+
+static void test_temp_no_ntp()
+{
+    for (int min : {60, 1440}) {
+        reset();
+        g_synced = false;
+        rep_part("звіт", min * 60);
+        tick(5);
+        skip(3600);
+        tick();
+        CHECK(both("звіт"));
+        g_synced = true;
+        tick(5);
+        CHECK(both("звіт"));
+        skip(min * 60 - 10);
+        tick();
+        CHECK(both("звіт"));
+        tick(10);
+        CHECK(none("звіт"));
+    }
+}
+
+// Переповнення переліку: зайве видаляється одразу, а не забувається
+static void test_temp_overflow()
+{
+    reset();
+    for (int i = 0; i < 100; i++) {
+        rep_part("частина " + std::to_string(i), 86400);
+        tick(4);
+        CHECK(chats_total() <= cfg::kTempMsgMax);
+        CHECK(visible(kOwner, S.chats[kOwner].back().id) && both(("частина " + std::to_string(i)).c_str()));
+    }
+    CHECK_EQ_INT(chats_total(), cfg::kTempMsgMax);
+    CHECK_EQ_INT(g_nvs["tg_tmp"].size(), cfg::kTempMsgMax * sizeof(TempMsg));
+    temp_reboot();
+    skip(86400);
+    tick(60);
+    CHECK_EQ_INT(chats_total(), 0);
+    // Прохання пароля з коротким строком не зникає одразу, хоч і настає першим
+    for (int i = 0; i < 80; i++) {
+        rep_part("частина " + std::to_string(i), 86400);
+        tick(4);
+    }
+    dm(kOwner, "/report");
+    CHECK(bot_msg(kOwner, kAsk) != nullptr);
+    // Видалити не вдається (збій Telegram): у запасі, видаляється, коли Telegram відповідає
+    reset();
+    for (int i = 0; i < 80; i++) {
+        rep_part("частина " + std::to_string(i), 86400);
+        tick(4);
+    }
+    S.del_fail = 500;
+    for (int i = 80; i < 85; i++) {
+        rep_part("частина " + std::to_string(i), 86400);
+        tick(4);
+    }
+    CHECK_EQ_INT(chats_total(), 170);
+    CHECK_EQ_INT(s_temp_n, 170);
+    CHECK_EQ_INT(g_nvs["tg_tmp"].size(), cfg::kTempMsgMax * sizeof(TempMsg));
+    TempMsg last;   // у NVS — найновіші: зі 170 записів бракує лише тих, що чекають видалення
+    memcpy(&last, g_nvs["tg_tmp"].data() + (cfg::kTempMsgMax - 1) * sizeof(TempMsg), sizeof(last));
+    CHECK_EQ_INT(last.msg_id, S.log.back().second.id);
+    S.del_fail = 0;
+    skip(cfg::kTgDelPauseMs / 1000 + 60);
+    tick(10);
+    CHECK_EQ_INT(chats_total(), 160);
+    CHECK(S.chats[kOwner].front().text == "частина 5" && S.chats[kGroup].front().text == "частина 5" && both("частина 84"));
+    S.del_fail = 500;   // і запас скінчився — без виходу за межі
+    for (int i = 0; i < 20; i++) {
+        rep_part("ще " + std::to_string(i), 86400);
+        tick(4);
+    }
+    CHECK(s_temp_n <= cfg::kTempMsgMax + cfg::kTempMsgSpare);
+    S.del_fail = 0;
+    // Без NTP: зайве чекає в запасі або видаляється, решта — за строком
+    reset();
+    g_synced = false;
+    for (int i = 0; i < 90; i++) {
+        rep_part("частина " + std::to_string(i), 86400);
+        tick(4);
+    }
+    CHECK_EQ_INT(chats_total(), 160);
+    g_synced = true;
+    tick(5);
+    CHECK_EQ_INT(chats_total(), 160);
+}
+
+// Прохання пароля і кнопки /report — 30 хвилин за будь-якого часу звіту; 0 — звіт лишається
+static void test_temp_report_off()
+{
+    for (uint32_t ttl : {86400u, 0u}) {
+        reset();
+        rep_part("давній", 3600);
+        tick(5);
+        dm(kOwner, "/report");
+        const SrvMsg *q = bot_msg(kOwner, kAsk);
+        CHECK(q != nullptr);
+        dm(kOwner, kPw, q ? q->id : 0);
+        say(kGroup, kAnna, "/report");
+        CHECK(bot_msg(kOwner, kMenu) && bot_msg(kGroup, kAsk));
+        rep_part("звіт", ttl);
+        tick(5);
+        CHECK(telegram_send_chat(kOwner, "відповідь на версію"));
+        tick(5);
+        skip(1740);
+        tick(2);
+        CHECK(bot_msg(kOwner, kMenu) && bot_msg(kGroup, kAsk));
+        skip(60);
+        tick(5);
+        CHECK(!bot_msg(kOwner, kMenu) && !bot_msg(kGroup, kAsk));
+        CHECK(both("звіт") && both("давній") && bot_msg(kOwner, "відповідь на версію"));
+        skip(1800);
+        tick(5);
+        CHECK(both("звіт") && none("давній"));
+        temp_reboot();
+        skip(3 * 86400);
+        tick(5);
+        CHECK(ttl ? none("звіт") : both("звіт"));
+        CHECK(bot_msg(kOwner, "відповідь на версію") != nullptr);
+        // Знову ввімкнули: новий зникає, старий лишається
+        rep_part("наступний", 300);
+        tick(5);
+        skip(300);
+        tick(5);
+        CHECK(none("наступний") && (ttl || both("звіт")));
+    }
+}
+
 int main()
 {
     g_nvs["tg_token"] = std::string("123456789:TEST-token") + '\0';
@@ -782,6 +971,10 @@ int main()
         {"права бота: черга повна, нові налаштування", test_rights_queue_and_settings},
         {"«продукт версія» у чаті", test_version},
         {"тимчасові повідомлення довгого звіту", test_temp_many},
+        {"автоочищення: строки, перезапуск, зміна часу", test_temp_ttl},
+        {"автоочищення: без NTP", test_temp_no_ntp},
+        {"автоочищення: перелік повний, збій видалення", test_temp_overflow},
+        {"автоочищення: вимкнено; прохання пароля — 30 хв", test_temp_report_off},
     };
     for (const auto &t : tests) {
         const int before = g_fail;

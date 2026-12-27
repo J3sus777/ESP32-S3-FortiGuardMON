@@ -197,6 +197,8 @@ int psirt_run(char *summary, size_t)
     summary[0] = '\0';
     return 1;
 }
+static int g_kev_checks = 0;
+void psirt_kev_check() { g_kev_checks++; }
 void psirt_poll_test() {}
 void report_get_settings(ReportSettings *out) { *out = g_rep; }
 int report_split(const char *in, char out[][16], int max)
@@ -841,6 +843,18 @@ static void test_old_branches()
     CHECK_EQ_STR(advice(kProdFortiOS, 6, 4), "+|гілка застаріла: підтримку завершено");
 }
 
+// Звірка з каталогом CISA KEV — після кожної перевірки вразливостей, але не після перевірки лише релізів
+static void test_kev_after_check()
+{
+    reset();
+    g_kev_checks = 0;
+    do_check(1);
+    CHECK_EQ_INT(g_kev_checks, 0);
+    do_check(0);
+    do_check(2);
+    CHECK_EQ_INT(g_kev_checks, 2);
+}
+
 int main()
 {
     setenv("TZ", cfg::kTimezone, 1);
@@ -855,6 +869,7 @@ int main()
         {"повторний випуск: коли мовчки, черга, список", test_reissue_quiet},
         {"кінець підтримки: по днях, з перезапусками", test_eol_days},
         {"кінець підтримки: пропуски, перенесення, збої", test_eol_rules},
+        {"звірка з каталогом CISA KEV — після вразливостей", test_kev_after_check},
         {"стрічка прошивок", test_feed},
         {"Product Lifecycle: дати й межі порцій", test_lifecycle},
         {"docs.fortinet.com: посилання на межі порцій", test_doc_links},

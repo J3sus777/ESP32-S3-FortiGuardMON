@@ -25,7 +25,7 @@ FOS_PID=$!
 TG_PID=$!
 # snprintf у psirt.cpp обрізає навмисно (розміри з запасом) — нові g++ попереджають про це на -O1
 "$CXX" $CXXFLAGS -Wno-format-truncation -I"$DIR/stub" -I"$ROOT/main" -I"$CJSON" \
-    "$ROOT/main/util.cpp" "$ROOT/main/products.cpp" "$DIR/test_psirt.cpp" "$OUT/cJSON.o" -o "$OUT/test_psirt"
+    "$ROOT/main/util.cpp" "$ROOT/main/products.cpp" "$ROOT/main/kev.cpp" "$DIR/test_psirt.cpp" "$OUT/cJSON.o" -o "$OUT/test_psirt"
 wait "$UTIL_PID"
 wait "$FOS_PID"
 wait "$TG_PID"

@@ -131,7 +131,7 @@ static void test_visible_len()
 static std::string make_report(int lines)
 {
     std::string s = "📋 <b>Вразливості Medium та Low</b> · 21.12.2026\n\n<b>FortiOS 7.4.8</b>\n"
-                    "вразливостей: 72 (🔴 0 · 🟠 0 · 🟡 40 · 🟢 32)\n";
+                    "Вразливостей: 72 (🔴 0 · 🟠 0 · 🟡 40 · 🟢 32)\n";
     static const char *const kWords[] = {"Improper", "neutralization", "of", "input", "during", "web", "page",
                                          "generation", "in", "FortiOS", "SSL-VPN", "allows", "remote", "attacker",
                                          "to", "execute", "unauthorized", "code", "via", "crafted", "requests"};
