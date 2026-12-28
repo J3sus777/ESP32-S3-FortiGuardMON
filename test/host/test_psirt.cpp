@@ -1840,8 +1840,8 @@ static void test_version_none()
 {
     reset();
     psirt_ver_request("77", kFortiOS, 0, "9.9.9");
-    CHECK(g_tg.size() == 1 && g_tg[0].text == "За даними FortiGuard, для FortiOS 9.9.9 вразливостей немає. Перевірте, чи "
-                                              "правильно вказано версію.");
+    CHECK(g_tg.size() == 1 && g_tg[0].text == "За даними FortiGuard для версії FortiOS 9.9.9 вразливостей не знайдено.");
+    CHECK(!g_tg.empty() && g_tg[0].origin == kTgOrigVer);
     // Збій і сторінка, що не є списком
     g_http_fail.insert(list_url("FortiOS", "9.9.8", 1));
     psirt_ver_request("77", kFortiOS, 0, "9.9.8");
