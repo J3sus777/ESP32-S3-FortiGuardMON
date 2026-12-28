@@ -272,7 +272,7 @@ static void notify_new(const char *tag, const char *cur, const char *notes)
              "🆕 <b>Вийшла нова версія прошивки %s</b>\nВстановлено: %s%s%s\n\nОновити — /system → «Оновитись» "
              "або вкладка «Стан» у веб-інтерфейсі",
              tag, cur, esc[0] ? "\n\n" : "", esc);
-    if (telegram_send(tg, kTgOwner)) {
+    if (telegram_send(tg, kTgAll)) {
         storage_set_str("ota_ntf", tag);
     }
 }
@@ -323,11 +323,7 @@ static void ota_task(void *)
                 snprintf(m, sizeof(m), "Встановлено %s. Перезапуск…", tag);
                 set_status(kOtaDone, m);
                 snprintf(tg, sizeof(tg), "⬆️ <b>Прошивку оновлено</b>: %s → %s. Перезапуск…", cur, tag);
-                if (s_reply[0]) {
-                    telegram_send_chat(s_reply, tg);
-                } else {
-                    telegram_send(tg, kTgOwner);
-                }
+                telegram_send(tg, kTgAll);
                 vTaskDelay(pdMS_TO_TICKS(cfg::kOtaRestartDelayMs));   // веб-інтерфейс і Telegram встигають
                 esp_restart();
             }
@@ -394,6 +390,15 @@ void ota_status_line(char *buf, size_t size)
     }
 }
 
+void ota_health_line(char *buf, size_t size)
+{
+    char st[128];
+    ota_status_line(st, sizeof(st));
+    const char *sp = strchr(st, ' ');   // «✅ Актуальна прошивка»: знак — на початок рядка, як у джерел
+    const int n = sp ? static_cast<int>(sp - st) : 0;
+    snprintf(buf, size, "%.*s Прошивка плати %s · %s", n, st, esp_app_get_description()->version, sp ? sp + 1 : st);
+}
+
 void ota_json(char *buf, size_t size)
 {
     char msg[sizeof(s_msg)];
@@ -445,7 +450,7 @@ void ota_tick()
     if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
         char tg[120];
         snprintf(tg, sizeof(tg), "✅ Нова прошивка %s працює — підтверджено", esp_app_get_description()->version);
-        telegram_send(tg, kTgOwner);
+        telegram_send(tg, kTgAll);
         ESP_LOGI(TAG, "Прошивку підтверджено, відкат скасовано");
     }
 }

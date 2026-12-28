@@ -79,8 +79,8 @@ enum RepKind : uint8_t {
     kRepLow,    // Medium та Low
     kRepUpdate, // короткий («Need Update»): лише версії, про які є що сказати, без рядків вразливостей
 };
-// Сформувати звіт. chat == nullptr — власнику і в групу
-RepReq report_request(const char *chat, RepKind kind);
+// Сформувати звіт: приходить власнику і в групу, звідки б його не замовили
+RepReq report_request(RepKind kind);
 // Вразливості версії продукту («FortiOS 6.0.12») — у фоні, відповідь у chat. plat — біт платформи FortiClient (0 —
 // вибрані в налаштуваннях). false — виконується звіт або попередній такий запит
 bool psirt_ver_request(const char *chat, int prod, uint8_t plat, const char *ver);

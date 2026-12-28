@@ -348,6 +348,21 @@ void health_rss_text(char *buf, size_t size)
     }
 }
 
+// Групи джерел у /system — ті самі й у тому ж порядку, що на вкладці «Стан» (SRC у web/app.html). Other — остання:
+// рядок про прошивку плати дописує build_system
+static const struct {
+    const char *name;
+    HealthSrc src[4];
+    int n;
+} kSumGrp[] = {
+    {"Firmware", {kSrcFirmware, kSrcLifecycle}, 2},
+    {"Vulnerability", {kSrcPsirt, kSrcPsirtList, kSrcCsaf, kSrcKev}, 4},
+    {"Other", {kSrcDocs}, 1},
+};
+static_assert(kSrcCount == 7, "нове джерело — додати в kSumGrp");
+
+static void summary_src(int i, char *buf, size_t size);
+
 void health_summary_text(char *buf, size_t size)
 {
     char why[sizeof(s_mem_why)];
@@ -376,30 +391,39 @@ void health_summary_text(char *buf, size_t size)
             util_append(buf, size, "Проблеми з %s.\n", we);
         }
     }
-    for (int i = 0; i < kSrcCount; i++) {
-        const SrcState &s = s_st[i];
-        char last[24] = "";
-        if (s.last_ok) {
-            util_fmt_datetime(s.last_ok, last, sizeof(last));
-        }
-        if (!src_bad(i)) {
-            // Один рядок на джерело: джерел сім, а /system має вміститися в ліміт Telegram
-            util_append(buf, size, "%s %s%s%s\n", last[0] ? "✅" : "⏳", kSrc[i].name, last[0] ? " · " : "", last);
-        } else {
-            char since[24];
-            char e[200] = "";
-            util_fmt_datetime(src_since(i), since, sizeof(since));
-            if (src_err(i)[0]) {
-                util_html_escape(e, sizeof(e), src_err(i));
-            }
-            util_append(buf, size, "%s\n❌ %s з %s%s%s%s%s\n", kSrc[i].name,
-                        s_fmt[i].alerted ? "формат не розпізнається" : "збій", since, e[0] ? " · " : "", e,
-                        last[0] ? " · востаннє отримано " : "", last);
+    for (const auto &grp : kSumGrp) {
+        util_append(buf, size, "\n<b>%s</b>\n", grp.name);
+        for (int i = 0; i < grp.n; i++) {
+            summary_src(grp.src[i], buf, size);
         }
     }
     const size_t n = strlen(buf);
     if (n && buf[n - 1] == '\n') {
         buf[n - 1] = '\0';
+    }
+}
+
+// Рядок джерела (під Guard)
+static void summary_src(int i, char *buf, size_t size)
+{
+    const SrcState &s = s_st[i];
+    char last[24] = "";
+    if (s.last_ok) {
+        util_fmt_datetime(s.last_ok, last, sizeof(last));
+    }
+    if (!src_bad(i)) {
+        // Один рядок на джерело: джерел сім, а /system має вміститися в ліміт Telegram
+        util_append(buf, size, "%s %s%s%s\n", last[0] ? "✅" : "⏳", kSrc[i].name, last[0] ? " · " : "", last);
+    } else {
+        char since[24];
+        char e[200] = "";
+        util_fmt_datetime(src_since(i), since, sizeof(since));
+        if (src_err(i)[0]) {
+            util_html_escape(e, sizeof(e), src_err(i));
+        }
+        util_append(buf, size, "%s\n❌ %s з %s%s%s%s%s\n", kSrc[i].name,
+                    s_fmt[i].alerted ? "формат не розпізнається" : "збій", since, e[0] ? " · " : "", e,
+                    last[0] ? " · востаннє отримано " : "", last);
     }
 }
 

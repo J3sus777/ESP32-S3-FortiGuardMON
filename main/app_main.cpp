@@ -106,7 +106,7 @@ extern "C" void app_main()
     if (health_watchdog_note()[0]) {
         util_append(text, sizeof(text), "\n⚠️ Автоматичний перезапуск: %s", health_watchdog_note());
     }
-    telegram_send(text, kTgOwner);
+    telegram_send(text, kTgAll);
     log_heap();
     main_wdt_start();
 

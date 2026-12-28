@@ -182,7 +182,7 @@ static void login_fail_alert(httpd_req_t *req, bool just_locked)
              "🚨 <b>Невдалі спроби входу у веб-інтерфейс</b>\n%d невірних паролів поспіль з пристрою %s. "
              "Вхід заблоковано на %u хв.",
              cfg::kMaxLoginFails, ip[0] ? ip : "?", (unsigned)(cfg::kLoginLockSec / 60));
-    telegram_send(text, kTgOwner);
+    telegram_send(text, kTgAll);
 }
 
 static void url_decode(char *s)
@@ -871,7 +871,7 @@ static esp_err_t h_report_send(httpd_req_t *req)
     if (!auth_has_reppw()) {
         return json_err(req, "400 Bad Request", "Спершу задайте пароль звіту (вкладка «Безпека») — без нього звіт не надсилається");
     }
-    const RepReq rr = report_request(nullptr, kind);
+    const RepReq rr = report_request(kind);
     if (rr == kRepReqSchedPending) {
         return json_err(req, "409 Conflict", "Плановий звіт ще надсилається — спробуйте пізніше");
     }
@@ -1523,6 +1523,6 @@ void web_server_idle_tick()
              "🔒 <b>Веб-інтерфейс вимкнено</b>\nНіхто не користувався ним %u хв.\n"
              "Увімкнути — /system → «🔓 Увімкнути веб-інтерфейс».",
              (unsigned)(cfg::kWebIdleOffSec / 60));
-    telegram_send(text, kTgOwner);
+    telegram_send(text, kTgAll);
     telegram_web_state_changed();
 }

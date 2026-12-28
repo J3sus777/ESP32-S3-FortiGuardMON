@@ -1220,7 +1220,7 @@ static void migrate_group(int64_t to)
     ESP_LOGW(TAG, "Група стала супергрупою: Group ID %s -> %s", old_id, new_id);
     char text[200];
     snprintf(text, sizeof(text), "ℹ️ Група стала супергрупою — Group ID автоматично оновлено: %s → %s", old_id, new_id);
-    enqueue(nullptr, kTgOwner, text);
+    enqueue(nullptr, kTgAll, text);
 }
 
 // Один крок доставки повідомлення з черги: не більше одного sendMessage (крім одразу повтору простим текстом).
@@ -1727,14 +1727,14 @@ static void build_system(char *buf, size_t size)
         free(sec);
     }
     // Стан джерел даних — як на вкладці «Стан» у веб-інтерфейсі
-    char *h = static_cast<char *>(ps_alloc(2560));
+    char *h = static_cast<char *>(ps_alloc(2816));
     if (h) {
-        health_summary_text(h, 2560);
-        char ol[128];
-        ota_status_line(ol, sizeof(ol));
+        health_summary_text(h, 2816);
+        char ol[192];
+        ota_health_line(ol, sizeof(ol));   // останній рядок групи Other
         char tl[512];
         telegram_status_text(tl, sizeof(tl));
-        appendf(buf, size, &o, "%s\n%s\n%s\n\n", h, tl, ol);
+        appendf(buf, size, &o, "🩺 <b>Health:</b>\n%s\n%s\n\n%s\n\n", h, ol, tl);
         free(h);
     }
     if (web_server_enabled()) {
@@ -1813,14 +1813,14 @@ struct TgCtx {
 
 static constexpr const char *kPrevBusy = "⏳ Попередній запит ще виконується — зачекайте.";
 
-static void report_reply(const TgCtx &c, RepKind kind, char *buf, size_t size)
+static void report_reply(RepKind kind, char *buf, size_t size)
 {
     if (!auth_has_reppw()) {
         snprintf(buf, size, "❌ Звіт недоступний, причина: не задано пароль звіту. Задайте його у веб-інтерфейсі "
                             "(вкладка «Безпека»).");
         return;
     }
-    switch (report_request(c.chat, kind)) {
+    switch (report_request(kind)) {
     case kRepReqOk:
         snprintf(buf, size, "⏳ Формую %s…", kind == kRepFull     ? "повний звіт вразливостей"
                                             : kind == kRepLow    ? "перелік вразливостей Medium та Low"
@@ -1889,8 +1889,7 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
     case kActReport:
     case kActReportLow:
     case kActReportUpd:
-        report_reply(c,
-                     act == kActReportFull  ? kRepFull
+        report_reply(act == kActReportFull  ? kRepFull
                      : act == kActReportLow ? kRepLow
                      : act == kActReportUpd ? kRepUpdate
                                             : kRepHigh,
@@ -2832,7 +2831,7 @@ static void rights_tick()
     if (s_rights_alerted || (s_rights != kRightsNoAdmin && s_rights != kRightsNoDelete)) {
         return;
     }
-    s_rights_alerted = enqueue(nullptr, kTgOwner,
+    s_rights_alerted = enqueue(nullptr, kTgAll,
                                s_rights == kRightsNoAdmin
                                    ? "⚠️ <b>Бот у групі не має прав адміністратора</b>\n\n"
                                      "Він не може видаляти повідомлення учасників: пароль звіту й PIN-код, введені в групі, "
@@ -2922,7 +2921,7 @@ static void state_tick()
             s_grp_alerted = true;
         }
     } else if (!g.fail_since && s_grp_alerted) {
-        if (enqueue(nullptr, kTgOwner, "✅ Повідомлення в групу знову доставляються")) {
+        if (enqueue(nullptr, kTgAll, "✅ Повідомлення в групу знову доставляються")) {
             s_grp_alerted = false;
         }
     }

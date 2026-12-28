@@ -81,12 +81,12 @@ esp_err_t storage_erase(const char *key)
 }
 
 void health_task_beat(HealthTask) {}
-void health_summary_text(char *buf, size_t size) { util_copy(buf, size, ""); }
+void health_summary_text(char *buf, size_t size) { util_copy(buf, size, "✅ <b>Проблем не виявлено</b>\n\n<b>Other</b>\n✅ Документація"); }
 bool web_server_enabled() { return true; }
 bool web_server_set_enabled(bool) { return true; }
 bool ota_start(bool, const char *) { return true; }
 void ota_version_text(char *buf, size_t size) { util_copy(buf, size, "1.3.0"); }
-void ota_status_line(char *buf, size_t size) { util_copy(buf, size, ""); }
+void ota_health_line(char *buf, size_t size) { util_copy(buf, size, "✅ Прошивка плати 1.3.0 · Актуальна прошивка"); }
 void fortios_status_text(char *buf, size_t size) { util_copy(buf, size, "FW"); }
 void fortios_check_lines(char *buf, size_t size) { util_copy(buf, size, ""); }
 void fortios_filter_text(char *buf, size_t size) { util_copy(buf, size, "FF"); }
@@ -117,10 +117,10 @@ int psirt_test_rev(int) { return 0; }
 void report_filter_text(char *buf, size_t size) { util_copy(buf, size, "RF"); }
 void report_status_text(char *buf, size_t size, bool) { util_copy(buf, size, "МЕНЮ ЗВІТУ"); }
 
-static std::vector<std::string> g_rep;   // замовлені звіти: "чат:вид"
-RepReq report_request(const char *chat, RepKind kind)
+static std::vector<std::string> g_rep;   // замовлені звіти: вид
+RepReq report_request(RepKind kind)
 {
-    g_rep.push_back(std::string(chat) + (kind == kRepFull ? ":full" : kind == kRepLow ? ":low" : kind == kRepUpdate ? ":update" : ":high"));
+    g_rep.push_back(kind == kRepFull ? "full" : kind == kRepLow ? "low" : kind == kRepUpdate ? "update" : "high");
     return kRepReqOk;
 }
 
@@ -475,13 +475,13 @@ static void check_report(const char *chat, const char *who)
     CHECK(m && m->data == (std::vector<std::string>{"r:f", "r:h", "r:l", "r:u"}));
     const int64_t menu = m ? m->id : 0;
     press(chat, who, "r:f", menu);
-    CHECK(g_rep == std::vector<std::string>{std::string(chat) + ":full"});
+    CHECK(g_rep == std::vector<std::string>{"full"});
     CHECK_EQ_INT(sent(chat, "⏳ Формую повний звіт вразливостей…"), 1);
     press(chat, who, "r:h", menu);
     press(chat, who, "r:l", menu);
     press(chat, who, "r:u", menu);
     CHECK_EQ_INT(g_rep.size(), 4);
-    CHECK(!g_rep.empty() && g_rep.back() == std::string(chat) + ":update");
+    CHECK(!g_rep.empty() && g_rep.back() == "update");
     CHECK_EQ_INT(sent(chat, "⏳ Формую короткий звіт…"), 1);
     CHECK_EQ_INT(sent_total(other), 0);
 }
@@ -817,7 +817,19 @@ static void check_rights(int no_admin, int no_delete)
 {
     CHECK_EQ_INT(sent(kOwner, kNoAdmin), no_admin);
     CHECK_EQ_INT(sent(kOwner, kNoDelete), no_delete);
-    CHECK_EQ_INT(sent(kGroup, "Бот у групі"), 0);
+    // Сповіщення — і власнику, і в групу
+    CHECK_EQ_INT(sent(kGroup, kNoAdmin), no_admin);
+    CHECK_EQ_INT(sent(kGroup, kNoDelete), no_delete);
+}
+
+// /system: блок Health, прошивка плати — останній рядок групи Other
+static void test_system_health()
+{
+    reset();
+    std::vector<char> b(cfg::kTgMsgSize);
+    build_system(b.data(), b.size());
+    CHECK(strstr(b.data(), "\n🩺 <b>Health:</b>\n✅ <b>Проблем не виявлено</b>\n\n<b>Other</b>\n✅ Документація\n"
+                           "✅ Прошивка плати 1.3.0 · Актуальна прошивка\n\n") != nullptr);
 }
 
 static void test_rights()
@@ -831,7 +843,7 @@ static void test_rights()
     tick(600);
     check_rights(1, 0);
     CHECK_EQ_INT(S.member_calls, 1);
-    CHECK_EQ_INT(sent_total(kGroup), 0);
+    CHECK_EQ_INT(sent_total(kGroup), 1);
     set_member("administrator", false);
     check_rights(1, 1);
     set_member("administrator");
@@ -1133,6 +1145,7 @@ int main()
         {"пароль звіту після 2 хв", test_expired},
         {"решта повідомлень під час очікування пароля", test_other_messages},
         {"PIN-код у групі", test_pin},
+        {"/system: Health", test_system_health},
         {"права бота: є, забрали, повернули", test_rights},
         {"права бота: не в групі, не може писати, групу не задано", test_rights_no_group},
         {"права бота: збій запиту", test_rights_errors},
