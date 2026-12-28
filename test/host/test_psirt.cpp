@@ -858,6 +858,7 @@ static void test_feed_duplicate()
     set_feed({dec_item(kDec[0]), dec_item(kDec[1]), dec_item(kDec[0])});
     run_check();
     CHECK_EQ_INT(g_tg.size(), 2);
+    CHECK_EQ_STR(run_check(), "Вразливості: нових вразливостей не виявлено");
 }
 
 static void test_burst()

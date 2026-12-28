@@ -782,8 +782,7 @@ static void test_summary()
         CHECK(has("\n" + t, "\n" + std::string(p.name) + ": запам'ятовано "));
     }
     t = check_text();
-    CHECK_EQ_STR(t, "Без нових релізів: FortiOS, FortiSwitchOS, FortiClient, FortiAuthenticator, FortiManager, FortiNAC-F, "
-                    "FortiWeb, FortiAnalyzer, FortiSIEM, FortiPAM, FortiSOAR");
+    CHECK_EQ_STR(t, "Релізи: нових релізів не виявлено");
     // docs.fortinet.com не відповідає всім, хто від нього залежить; у FortiWeb — новий реліз
     g_docs_down = true;
     memset(s_docs_ms, 0, sizeof(s_docs_ms));
@@ -792,14 +791,20 @@ static void test_summary()
     for (const char *n : {"FortiSwitchOS", "FortiClient", "FortiNAC-F", "FortiSIEM"}) {
         CHECK(has("\n" + t, "\n" + std::string(n) + ": нових релізів немає (у стрічці 0) (docs.fortinet.com недоступний: "));
     }
-    CHECK(has(t, "\nFortiWeb: нових релізів — 1, сповіщення поставлено в чергу\n"));
-    const std::string tail = "\nБез нових релізів: FortiOS, FortiAuthenticator, FortiManager, FortiAnalyzer, FortiPAM, FortiSOAR";
-    CHECK(t.size() > tail.size() && t.substr(t.size() - tail.size()) == tail);
-    // Сповіщення вимкнено — окремим рядком
-    g_docs_down = false;
-    s_set.notify &= ~product_bit(kFortiSoar);
+    CHECK(has(t, "\nFortiWeb: нових релізів — 1, сповіщення поставлено в чергу"));
+    CHECK(!has(t, "не виявлено") && !has(t, "FortiOS:") && !has(t, "FortiPAM"));
+    // Те саме без новин: рядки про docs.fortinet.com і підсумок
+    memset(s_docs_ms, 0, sizeof(s_docs_ms));
     t = check_text();
-    CHECK(has(t, "FortiSOAR: сповіщення вимкнено\nБез нових релізів: FortiOS, ") && has(t, ", FortiPAM"));
+    CHECK(has(t, "FortiSIEM: нових релізів немає (у стрічці 0) (docs.fortinet.com недоступний: "));
+    CHECK(has(t, ")\nРелізи: нових релізів не виявлено") && !has(t, "FortiWeb"));
+    // Новий реліз лише в одного продукту — тільки його рядок
+    g_docs_down = false;
+    set_fw({{"FortiPAM 1.9.9", "B0200", "22 Oct 2026 11:00:00"}, {"FortiWeb 8.0.7", "B0100", "22 Oct 2026 10:00:00"}, kFos});
+    CHECK_EQ_STR(check_text(), "FortiPAM: нових релізів — 1, сповіщення поставлено в чергу");
+    // Сповіщення вимкнено — окремим рядком
+    s_set.notify &= ~product_bit(kFortiSoar);
+    CHECK_EQ_STR(check_text(), "FortiSOAR: сповіщення вимкнено\nРелізи: нових релізів не виявлено");
     // У /api/fortios тексту немає — сторінка бере його з /api/fortios/check
     std::vector<char> j(64 * 1024);
     CHECK(fortios_json(j.data(), j.size()) && !has(j.data(), "\"text\""));

@@ -2550,9 +2550,12 @@ static void finish(bool ok, const char *text)
     }
 }
 
-// Обробити записи групи продуктів; t — підсумок одним рядком. true — сказати про продукт нічого: «нових релізів немає».
+// Що сказати про продукт у підсумку перевірки: нічого (нових релізів немає), є нові, інше (вимкнено, фільтр, перший запуск)
+enum GrpRes { kGrpQuiet, kGrpNew, kGrpNote };
+
+// Обробити записи групи продуктів; t — підсумок одним рядком.
 // FortiClient: нові записи однієї версії на різних платформах — одним повідомленням.
-static bool process_group(int grp, const FosItem *items, int n, const FosSettings &set, char *text, char *t, size_t tsize)
+static GrpRes process_group(int grp, const FosItem *items, int n, const FosSettings &set, char *text, char *t, size_t tsize)
 {
     const char *gname = kProducts[grp].name;
     const uint16_t gm = grp_mask(grp);
@@ -2603,7 +2606,7 @@ static bool process_group(int grp, const FosItem *items, int n, const FosSetting
         }
         ESP_LOGI(TAG, "%s: перший запуск, запам'ятовано %d релізів", gname, count);
         snprintf(t, tsize, "%s: запам'ятовано %d релізів, моніторинг запущено", gname, count);
-        return false;
+        return kGrpNote;
     }
 
     {
@@ -2807,9 +2810,9 @@ static bool process_group(int grp, const FosItem *items, int n, const FosSetting
         snprintf(t, tsize, "%s: сповіщення вимкнено", gname);
     } else {
         snprintf(t, tsize, "%s: нових релізів немає (у стрічці %d)", gname, count);
-        return true;
+        return kGrpQuiet;
     }
-    return false;
+    return notify_n ? kGrpNew : kGrpNote;
 }
 
 // Наприкінці перевірки релізів: docs.fortinet.com відповів не на все — повторити раніше за звичайний інтервал
@@ -2934,14 +2937,15 @@ static bool check_releases(char *t, size_t tsize)
         }
     }
     t[0] = '\0';
-    char quiet[256] = "";   // без новин — одним рядком наприкінці (усі 11 назв — ~130 байтів)
+    bool quiet = false, any_new = false;
     for (int grp = 0; grp < kProductCount; grp++) {
         char part[200];
-        const bool none = process_group(grp, items, n, set, text, part, sizeof(part));
+        const GrpRes res = process_group(grp, items, n, set, text, part, sizeof(part));
         ESP_LOGI(TAG, "%s", part);
+        any_new = any_new || res == kGrpNew;
         const char *e = derr ? derr[grp] : "";
-        if (none && !e[0]) {
-            util_append(quiet, sizeof(quiet), "%s%s", quiet[0] ? ", " : "", kProducts[grp].name);
+        if (res == kGrpQuiet && !e[0]) {
+            quiet = true;   // без новин — одним рядком наприкінці
             continue;
         }
         util_append(t, tsize, "%s%s", t[0] ? "\n" : "", part);
@@ -2949,8 +2953,8 @@ static bool check_releases(char *t, size_t tsize)
             util_append(t, tsize, " (docs.fortinet.com недоступний: %s)", e);
         }
     }
-    if (quiet[0]) {
-        util_append(t, tsize, "%sБез нових релізів: %s", t[0] ? "\n" : "", quiet);
+    if (quiet && !any_new) {
+        util_append(t, tsize, "%sРелізи: нових релізів не виявлено", t[0] ? "\n" : "");
     }
     notify_reissues(text);
     free(text);

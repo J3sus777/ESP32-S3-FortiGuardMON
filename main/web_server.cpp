@@ -899,7 +899,7 @@ static esp_err_t h_fos_resend(httpd_req_t *req)
     char v[8] = "0";
     form_get(body, "prod", v, sizeof(v));
     if (!fortios_request_resend(atoi(v))) {
-        return json_err(req, "400 Bad Request", "Даних про релізи ще немає — натисніть «Провести аналіз»");
+        return json_err(req, "400 Bad Request", "Даних про релізи ще немає — натисніть «Пошук нових релізів»");
     }
     return json_ok(req);
 }

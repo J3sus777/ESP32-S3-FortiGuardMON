@@ -75,8 +75,8 @@ enum RepReq {
 };
 enum RepKind : uint8_t {
     kRepFull,   // Critical/High, потім Medium/Low, наприкінці — короткий; що саме з цього — kRepPart…
-    kRepHigh,   // Critical і High
-    kRepLow,    // Medium і Low
+    kRepHigh,   // Critical та High
+    kRepLow,    // Medium та Low
     kRepUpdate, // короткий («Need Update»): лише версії, про які є що сказати, без рядків вразливостей
 };
 // Сформувати звіт. chat == nullptr — власнику і в групу

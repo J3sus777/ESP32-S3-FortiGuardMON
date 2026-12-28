@@ -805,7 +805,7 @@ async function loadReport(form){
   $('drepl').classList.toggle('hidden',!on);$('drepn').classList.toggle('hidden',!on);
   if(on){set('dreplast',r.last);set('drepnext',r.next);}}catch(e){}
 }
-[['rsend0','full','Формую повний звіт… перевірте Telegram за кілька хвилин'],['rsend','high','Формую звіт Critical і High… перевірте Telegram за хвилину'],['rsend2','low','Формую перелік Medium і Low… перевірте Telegram за хвилину'],['rsend3','update','Формую короткий звіт… перевірте Telegram за кілька хвилин']].forEach(([id,k,t])=>{
+[['rsend0','full','Формую повний звіт… перевірте Telegram за кілька хвилин'],['rsend','high','Формую звіт Critical та High… перевірте Telegram за хвилину'],['rsend2','low','Формую перелік Medium та Low… перевірте Telegram за хвилину'],['rsend3','update','Формую короткий звіт… перевірте Telegram за кілька хвилин']].forEach(([id,k,t])=>{
  $(id).onclick=async()=>{try{const j=await api('/api/report/send',{kind:k});msg('ffm',j.ok?t:j.error,j.ok);loadReport(false);}catch(x){}};});
 $('sf').onsubmit=e=>{e.preventDefault();saveFos('sfm');};
 // «Перевірка синхронізації»
