@@ -1778,7 +1778,7 @@ static bool list_chunk(const char *d, size_t n, void *ctx)
     return true;
 }
 
-// Стан джерела «Списки вразливостей» після завантаження сторінки (рядки вже розібрано, разом з останнім).
+// Стан джерела «Вразливості прошивок (FortiGuard)» після завантаження сторінки (рядки вже розібрано, разом з останнім).
 // 200 без жодного рядка і без «No results» — сторінка вже не така, якою її вміє читати прошивка
 static void list_health(const char *what, int st, const char *err, const ListScan *s)
 {

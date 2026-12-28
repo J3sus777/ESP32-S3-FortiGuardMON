@@ -22,26 +22,28 @@
 static const char *TAG = "health";
 
 struct SrcDef {
+    const char *id;       // у /api/status: за ним сторінка вибирає групу й пояснення
     const char *name;     // у веб-інтерфейсі й сповіщеннях
     const char *what;     // що не надходить
     const char *url;      // показується у сповіщеннях і підказці
     const char *test;     // «Перевірка синхронізації»: що завантажити (nullptr — не перевіряється окремо)
     const char *marker;   // і що порахувати у відповіді (записи)
+    const char *site = nullptr;   // посилання на вкладці «Стан», якщо це не url
 };
 static const SrcDef kSrc[kSrcCount] = {
-    {"Прошивки (support.fortinet.com)", "сповіщення про нові прошивки", cfg::kFwFeedUrl, cfg::kFwFeedUrl, "<item>"},
-    {"Вразливості (FortiGuard PSIRT)", "сповіщення про нові вразливості", cfg::kPsirtFeedUrl, cfg::kPsirtFeedUrl,
+    {"fw", "Прошивки (Product Firmware)", "сповіщення про нові прошивки", cfg::kFwFeedUrl, cfg::kFwFeedUrl, "<item>"},
+    {"ps", "Загальний список вразливостей (FortiGuard PSIRT)", "сповіщення про нові вразливості", cfg::kPsirtFeedUrl,
+     cfg::kPsirtFeedUrl, "<item>"},
+    {"lc", "Життєвий цикл (Product Lifecycle)", "дати кінця підтримки гілок", cfg::kLifecycleUrl, cfg::kLifecycleUrl,
      "<item>"},
-    {"Життєвий цикл (Product Lifecycle)", "дати кінця підтримки гілок", cfg::kLifecycleUrl, cfg::kLifecycleUrl,
-     "<item>"},
-    {"Документація (docs.fortinet.com)", "версії старіших гілок, дати Release Notes і FortiLink Compatibility",
+    {"docs", "Документація (docs.fortinet.com)", "версії старіших гілок, дати Release Notes і FortiLink Compatibility",
      cfg::kDocsBaseUrl, cfg::kFswDocsUrl, "/document/fortiswitch/"},
-    {"Списки вразливостей (fortiguard.fortinet.com)", "звіт вразливостей і списки «Останні 5 …»",
+    {"list", "Вразливості прошивок (FortiGuard)", "звіт вразливостей і списки «Останні 5 …»",
      "https://fortiguard.fortinet.com/psirt", "https://fortiguard.fortinet.com/psirt?product=FortiOS", "fwb_id_"},
-    {"Подробиці вразливостей (CSAF)", "точні продукти, CVSS і CVE у сповіщеннях про вразливості",
-     "https://filestore.fortinet.com/fortiguard/psirt/", nullptr, nullptr},
-    {"Експлуатовані вразливості (CISA KEV)", "сповіщення про експлуатовані вразливості", cfg::kKevUrl, cfg::kKevUrl,
-     "\"Fortinet\""},
+    {"csaf", "Вразливості прошивок (CSAF)", "точні продукти, CVSS і CVE у сповіщеннях про вразливості",
+     "https://filestore.fortinet.com/fortiguard/psirt/", nullptr, nullptr, cfg::kPsirtFeedUrl},
+    {"kev", "Вразливості, які використовують в атаках (CISA KEV)", "сповіщення про експлуатовані вразливості",
+     cfg::kKevUrl, cfg::kKevUrl, "\"Fortinet\"", cfg::kKevSiteUrl},
 };
 
 // Групи «Перевірки синхронізації» (картки у веб-інтерфейсі)
@@ -299,10 +301,11 @@ void health_json(char *buf, size_t size)
         }
         util_json_escape(e, sizeof(e), src_err(i));
         util_append(buf, size,
-                    "%s{\"n\":\"%s\",\"url\":\"%s\",\"ok\":%s,\"tried\":%s,\"last_ok\":\"%s\",\"since\":\"%s\","
-                    "\"err\":\"%s\",\"alerted\":%s,\"fmt\":%s}",
-                    i ? "," : "", kSrc[i].name, kSrc[i].url, ok ? "true" : "false", s_tried[i] ? "true" : "false",
-                    last, since, e, (s.alerted || s_fmt[i].alerted) ? "true" : "false",
+                    "%s{\"id\":\"%s\",\"n\":\"%s\",\"url\":\"%s\",\"site\":\"%s\",\"ok\":%s,\"tried\":%s,"
+                    "\"last_ok\":\"%s\",\"since\":\"%s\",\"err\":\"%s\",\"alerted\":%s,\"fmt\":%s}",
+                    i ? "," : "", kSrc[i].id, kSrc[i].name, kSrc[i].url, kSrc[i].site ? kSrc[i].site : kSrc[i].url,
+                    ok ? "true" : "false", s_tried[i] ? "true" : "false", last, since, e,
+                    (s.alerted || s_fmt[i].alerted) ? "true" : "false",
                     s_fmt[i].alerted ? "true" : "false");
     }
     char we[sizeof(why) * 2];

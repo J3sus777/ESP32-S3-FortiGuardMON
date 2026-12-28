@@ -21,7 +21,7 @@ void health_init();                                   // після storage_init
 // fmt — HTTP 200, але вміст не розпізнано (схоже, Fortinet змінив формат сторінки)
 void health_report(HealthSrc src, bool ok, const char *err, bool fmt = false);
 void health_mem_tick();                               // перевірка пам'яті (раз на kMemCheckMs)
-// {"src":[{"n":"…","url":"…","ok":true,"last_ok":"…","since":"…","err":"…"},…],"rss_ok":true,
+// {"src":[{"id":"…","n":"…","url":"…","site":"…","ok":true,"last_ok":"…","since":"…","err":"…"},…],"rss_ok":true,
 //  "mem":{"ok":true,"why":"…","free":…,"total":…,"min":…,"blk":…,"ps":…,"ps_total":…},"ok":true}
 void health_json(char *buf, size_t size);
 // «В нормі» або «Спостерігаються проблеми з отриманням даних: …» (HTML-безпечний текст) — для /status

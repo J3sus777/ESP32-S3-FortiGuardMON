@@ -499,7 +499,9 @@ static esp_err_t h_status(httpd_req_t *req)
         char fwe[320];
         ota_status_line(fwl, sizeof(fwl));
         util_json_escape(fwe, sizeof(fwe), fwl);
-        util_append(json, kJsonSize, ",\"ntp\":\"%s\",\"fwst\":\"%s\",\"tgd\":", ntp, fwe);
+        char fwu[96];
+        snprintf(fwu, sizeof(fwu), cfg::kOtaSiteFmt, cfg::kOtaRepo);
+        util_append(json, kJsonSize, ",\"ntp\":\"%s\",\"fwst\":\"%s\",\"fwurl\":\"%s\",\"tgd\":", ntp, fwe, fwu);
         jl = strlen(json);
         telegram_status_json(json + jl, kJsonSize - jl - 1);   // стан доставки: власник, група, черга
         util_append(json, kJsonSize, ",\"health\":");
