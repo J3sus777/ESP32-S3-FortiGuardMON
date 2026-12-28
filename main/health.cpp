@@ -14,6 +14,7 @@
 
 #include "config.h"
 #include "https.h"
+#include "ota.h"
 #include "storage.h"
 #include "telegram.h"
 #include "time_sync.h"
@@ -22,26 +23,28 @@
 static const char *TAG = "health";
 
 struct SrcDef {
+    const char *id;       // у /api/status: за ним сторінка вибирає групу й пояснення
     const char *name;     // у веб-інтерфейсі й сповіщеннях
     const char *what;     // що не надходить
     const char *url;      // показується у сповіщеннях і підказці
     const char *test;     // «Перевірка синхронізації»: що завантажити (nullptr — не перевіряється окремо)
     const char *marker;   // і що порахувати у відповіді (записи)
+    const char *site = nullptr;   // посилання на вкладці «Стан», якщо це не url
 };
 static const SrcDef kSrc[kSrcCount] = {
-    {"Прошивки (support.fortinet.com)", "сповіщення про нові прошивки", cfg::kFwFeedUrl, cfg::kFwFeedUrl, "<item>"},
-    {"Вразливості (FortiGuard PSIRT)", "сповіщення про нові вразливості", cfg::kPsirtFeedUrl, cfg::kPsirtFeedUrl,
+    {"fw", "Прошивки (Product Firmware)", "сповіщення про нові прошивки", cfg::kFwFeedUrl, cfg::kFwFeedUrl, "<item>"},
+    {"ps", "Загальний список вразливостей (FortiGuard PSIRT)", "сповіщення про нові вразливості", cfg::kPsirtFeedUrl,
+     cfg::kPsirtFeedUrl, "<item>"},
+    {"lc", "Життєвий цикл (Product Lifecycle)", "дати кінця підтримки гілок", cfg::kLifecycleUrl, cfg::kLifecycleUrl,
      "<item>"},
-    {"Життєвий цикл (Product Lifecycle)", "дати кінця підтримки гілок", cfg::kLifecycleUrl, cfg::kLifecycleUrl,
-     "<item>"},
-    {"Документація (docs.fortinet.com)", "версії старіших гілок, дати Release Notes і FortiLink Compatibility",
+    {"docs", "Документація (docs.fortinet.com)", "версії старіших гілок, дати Release Notes і FortiLink Compatibility",
      cfg::kDocsBaseUrl, cfg::kFswDocsUrl, "/document/fortiswitch/"},
-    {"Списки вразливостей (fortiguard.fortinet.com)", "звіт вразливостей і списки «Останні 5 …»",
+    {"list", "Вразливості прошивок (FortiGuard)", "звіт вразливостей і списки «Останні 5 …»",
      "https://fortiguard.fortinet.com/psirt", "https://fortiguard.fortinet.com/psirt?product=FortiOS", "fwb_id_"},
-    {"Подробиці вразливостей (CSAF)", "точні продукти, CVSS і CVE у сповіщеннях про вразливості",
-     "https://filestore.fortinet.com/fortiguard/psirt/", nullptr, nullptr},
-    {"Експлуатовані вразливості (CISA KEV)", "сповіщення про експлуатовані вразливості", cfg::kKevUrl, cfg::kKevUrl,
-     "\"Fortinet\""},
+    {"csaf", "Вразливості прошивок (CSAF)", "точні продукти, CVSS і CVE у сповіщеннях про вразливості",
+     "https://filestore.fortinet.com/fortiguard/psirt/", nullptr, nullptr, cfg::kPsirtFeedUrl},
+    {"kev", "Вразливості, які використовують в атаках (CISA KEV)", "сповіщення про експлуатовані вразливості",
+     cfg::kKevUrl, cfg::kKevUrl, "\"Fortinet\"", cfg::kKevSiteUrl},
 };
 
 // Групи «Перевірки синхронізації» (картки у веб-інтерфейсі)
@@ -299,10 +302,11 @@ void health_json(char *buf, size_t size)
         }
         util_json_escape(e, sizeof(e), src_err(i));
         util_append(buf, size,
-                    "%s{\"n\":\"%s\",\"url\":\"%s\",\"ok\":%s,\"tried\":%s,\"last_ok\":\"%s\",\"since\":\"%s\","
-                    "\"err\":\"%s\",\"alerted\":%s,\"fmt\":%s}",
-                    i ? "," : "", kSrc[i].name, kSrc[i].url, ok ? "true" : "false", s_tried[i] ? "true" : "false",
-                    last, since, e, (s.alerted || s_fmt[i].alerted) ? "true" : "false",
+                    "%s{\"id\":\"%s\",\"n\":\"%s\",\"url\":\"%s\",\"site\":\"%s\",\"ok\":%s,\"tried\":%s,"
+                    "\"last_ok\":\"%s\",\"since\":\"%s\",\"err\":\"%s\",\"alerted\":%s,\"fmt\":%s}",
+                    i ? "," : "", kSrc[i].id, kSrc[i].name, kSrc[i].url, kSrc[i].site ? kSrc[i].site : kSrc[i].url,
+                    ok ? "true" : "false", s_tried[i] ? "true" : "false", last, since, e,
+                    (s.alerted || s_fmt[i].alerted) ? "true" : "false",
                     s_fmt[i].alerted ? "true" : "false");
     }
     char we[sizeof(why) * 2];
@@ -345,6 +349,21 @@ void health_rss_text(char *buf, size_t size)
     }
 }
 
+// Групи джерел у /system — ті самі й у тому ж порядку, що на вкладці «Стан» (SRC у web/app.html). Other — остання:
+// рядок про прошивку плати дописує build_system
+static const struct {
+    const char *name;
+    HealthSrc src[4];
+    int n;
+} kSumGrp[] = {
+    {"Firmware", {kSrcFirmware, kSrcLifecycle}, 2},
+    {"Vulnerability", {kSrcPsirt, kSrcPsirtList, kSrcCsaf, kSrcKev}, 4},
+    {"Other", {kSrcDocs}, 1},
+};
+static_assert(kSrcCount == 7, "нове джерело — додати в kSumGrp");
+
+static void summary_src(int i, char *buf, size_t size);
+
 void health_summary_text(char *buf, size_t size)
 {
     char why[sizeof(s_mem_why)];
@@ -361,7 +380,7 @@ void health_summary_text(char *buf, size_t size)
         util_append(buf, size, "⏳ <b>Очікування першої перевірки</b>\nПеревірка почнеться після підключення до мережі та "
                                "синхронізації часу\n");
     } else if (src_ok && !why[0]) {
-        util_append(buf, size, "✅ <b>Проблем не виявлено</b>\nДані з Fortinet надходять, пам'ять у нормі\n");
+        util_append(buf, size, "✅ <b>Проблем не виявлено</b>\nДані з Fortinet надходять, пам'ять у нормі, %s\n", ota_state_text());
     } else {
         util_append(buf, size, "⚠️ <b>Спостерігаються проблеми</b>\n");
         if (!src_ok) {
@@ -373,30 +392,41 @@ void health_summary_text(char *buf, size_t size)
             util_append(buf, size, "Проблеми з %s.\n", we);
         }
     }
-    for (int i = 0; i < kSrcCount; i++) {
-        const SrcState &s = s_st[i];
-        char last[24] = "";
-        if (s.last_ok) {
-            util_fmt_datetime(s.last_ok, last, sizeof(last));
-        }
-        if (!src_bad(i)) {
-            // Один рядок на джерело: джерел сім, а /system має вміститися в ліміт Telegram
-            util_append(buf, size, "%s %s%s%s\n", last[0] ? "✅" : "⏳", kSrc[i].name, last[0] ? " · " : "", last);
-        } else {
-            char since[24];
-            char e[200] = "";
-            util_fmt_datetime(src_since(i), since, sizeof(since));
-            if (src_err(i)[0]) {
-                util_html_escape(e, sizeof(e), src_err(i));
-            }
-            util_append(buf, size, "%s\n❌ %s з %s%s%s%s%s\n", kSrc[i].name,
-                        s_fmt[i].alerted ? "формат не розпізнається" : "збій", since, e[0] ? " · " : "", e,
-                        last[0] ? " · востаннє отримано " : "", last);
+    for (const auto &grp : kSumGrp) {
+        util_append(buf, size, "\n<b>%s</b>\n", grp.name);
+        for (int i = 0; i < grp.n; i++) {
+            summary_src(grp.src[i], buf, size);
         }
     }
     const size_t n = strlen(buf);
     if (n && buf[n - 1] == '\n') {
         buf[n - 1] = '\0';
+    }
+}
+
+// Рядок джерела (під Guard)
+static void summary_src(int i, char *buf, size_t size)
+{
+    const SrcState &s = s_st[i];
+    const char *site = kSrc[i].site ? kSrc[i].site : kSrc[i].url;   // назва — посилання, як на вкладці «Стан»
+    char last[24] = "";
+    if (s.last_ok) {
+        util_fmt_datetime(s.last_ok, last, sizeof(last));
+    }
+    if (!src_bad(i)) {
+        // Один рядок на джерело: джерел сім, а /system має вміститися в ліміт Telegram
+        util_append(buf, size, "%s <a href=\"%s\">%s</a>%s%s\n", last[0] ? "✅" : "⏳", site, kSrc[i].name,
+                    last[0] ? " · " : "", last);
+    } else {
+        char since[24];
+        char e[200] = "";
+        util_fmt_datetime(src_since(i), since, sizeof(since));
+        if (src_err(i)[0]) {
+            util_html_escape(e, sizeof(e), src_err(i));
+        }
+        util_append(buf, size, "<a href=\"%s\">%s</a>\n❌ %s з %s%s%s%s%s\n", site, kSrc[i].name,
+                    s_fmt[i].alerted ? "формат не розпізнається" : "збій", since, e[0] ? " · " : "", e,
+                    last[0] ? " · востаннє отримано " : "", last);
     }
 }
 

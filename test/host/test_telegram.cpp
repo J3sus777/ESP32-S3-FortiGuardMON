@@ -81,12 +81,12 @@ esp_err_t storage_erase(const char *key)
 }
 
 void health_task_beat(HealthTask) {}
-void health_summary_text(char *buf, size_t size) { util_copy(buf, size, ""); }
+void health_summary_text(char *buf, size_t size) { util_copy(buf, size, "✅ ПІДСУМОК\n\n<b>Other</b>\n✅ Документація"); }
 bool web_server_enabled() { return true; }
 bool web_server_set_enabled(bool) { return true; }
 bool ota_start(bool, const char *) { return true; }
 void ota_version_text(char *buf, size_t size) { util_copy(buf, size, "1.3.0"); }
-void ota_status_line(char *buf, size_t size) { util_copy(buf, size, ""); }
+void ota_health_line(char *buf, size_t size) { util_copy(buf, size, "✅ Прошивка плати 1.6.0 · Актуальна прошивка"); }
 void fortios_status_text(char *buf, size_t size) { util_copy(buf, size, "FW"); }
 void fortios_check_lines(char *buf, size_t size) { util_copy(buf, size, ""); }
 void fortios_filter_text(char *buf, size_t size) { util_copy(buf, size, "FF"); }
@@ -102,12 +102,15 @@ void psirt_reset_history() {}
 bool psirt_sev_request(const char *, int, int) { return true; }
 static std::vector<std::string> g_ver;   // запити версії: "чат:продукт:платформа:версія"
 static bool g_ver_busy = false;
+static bool g_ver_search = false;   // запит триває, доки не викликано ver_done()
+bool psirt_busy() { return g_ver_busy; }
 bool psirt_ver_request(const char *chat, int prod, uint8_t plat, const char *ver)
 {
     if (g_ver_busy) {
         return false;
     }
     g_ver.push_back(std::string(chat) + ":" + kProducts[prod].name + ":" + std::to_string(plat) + ":" + ver);
+    g_ver_busy = g_ver_search;
     return true;
 }
 bool psirt_test_burst(int) { return true; }
@@ -346,6 +349,7 @@ static void tick(int seconds = 0)
                 has = false;
             }
         }
+        ver_tick();
         temp_tick();
         state_tick();
         rights_tick();
@@ -434,7 +438,11 @@ static const char *const kMenu = "МЕНЮ ЗВІТУ";
 
 static void reset()
 {
-    tick();
+    g_ver_busy = g_ver_search = false;
+    memset(s_ver_st, 0, sizeof(s_ver_st));
+    tick(5);   // черга попереднього тесту: темп групи — 3 с
+    CHECK_EQ_INT(s_ver_q, 0);
+    g_ver.clear();
     S = Srv();
     g_synced = true;
     g_timer_us += 3600LL * 1000000;   // паузи й хвилинні межі попереднього тесту минули
@@ -566,6 +574,9 @@ static void test_pin()
     CHECK_EQ_INT(sent_total(kOwner), 0);
 }
 
+static const char *const kVerAgain = "Для отримання інформації про вразливості надішліть версію прошивки";
+static const char *const kWait = "⏳ Попередній запит ще виконується — зачекайте.";
+
 static void test_version()
 {
     reset();
@@ -587,8 +598,146 @@ static void test_version()
     say(kGroup, kAnna, "FortiOS 6.0.12");
     CHECK_EQ_INT(sent(kGroup, "⏳ Попередній запит ще виконується — зачекайте."), 1);
     g_ver_busy = false;
+    tick(5);
+    CHECK_EQ_INT(sent(kGroup, kVerAgain), 1);
+    CHECK_EQ_INT(sent(kOwner, kVerAgain), 0);
     dm(kOwner, "/info");
     CHECK_EQ_INT(sent(kOwner, "🔎 Вразливості версії — напишіть продукт і версію, наприклад FortiOS 7.4.8"), 1);
+}
+
+// Пошук завершено: відповідь — у черзі, плата вільна (ver_task у psirt.cpp)
+static void ver_done(const char *chat, const char *text)
+{
+    TgSendOpts o;
+    o.chat = chat;
+    o.html = text;
+    o.origin = kTgOrigVer;
+    CHECK(telegram_send_ex(o));
+    g_ver_busy = false;
+}
+static int log_pos(const std::string &chat, const std::string &sub)
+{
+    for (size_t i = 0; i < S.log.size(); i++) {
+        if (S.log[i].first == chat && S.log[i].second.text.find(sub) != std::string::npos) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+static void test_version_repeat()
+{
+    reset();
+    g_ver_search = true;
+    say(kGroup, kAnna, "FortiSIEM 7.6.1");
+    for (const char *v : {"FortiSIEM 7.6.1", "FortiOS 7.4.8", "FortiSIEM 7.6.1", "FortiWeb 8.0.5", "FortiOS 7.4.8"}) {
+        say(kGroup, v[5] == 'O' ? kBohdan : kAnna, v);
+    }
+    tick(10);
+    CHECK_EQ_INT(g_ver.size(), 1);
+    CHECK_EQ_INT(sent(kGroup, kWait), 1);
+    CHECK_EQ_INT(sent_total(kGroup), 2);
+    // Пошук завершено, відповідь ще в черзі (пауза групи): повтори не виконуються
+    CHECK(telegram_send_chat(kGroup, "інше"));
+    tick();
+    ver_done(kGroup, "ВІДПОВІДЬ");
+    say(kGroup, kAnna, "FortiSIEM 7.6.1");
+    CHECK_EQ_INT(sent(kGroup, "ВІДПОВІДЬ"), 0);
+    CHECK_EQ_INT(s_ver_q, 1);
+    CHECK_EQ_INT(g_ver.size(), 1);
+    for (int i = 0; i < 10 && !sent(kGroup, "ВІДПОВІДЬ"); i++) {
+        tick(1);
+    }
+    // Відповідь доставлено, підказка — в черзі: ще мовчки
+    CHECK_EQ_INT(sent(kGroup, "ВІДПОВІДЬ"), 1);
+    CHECK_EQ_INT(sent(kGroup, kVerAgain), 0);
+    CHECK_EQ_INT(s_ver_q, 1);
+    say(kGroup, kBohdan, "FortiOS 7.4.8");
+    CHECK_EQ_INT(g_ver.size(), 1);
+    tick(10);
+    CHECK_EQ_INT(sent(kGroup, kVerAgain), 1);
+    CHECK(log_pos(kGroup, "ВІДПОВІДЬ") < log_pos(kGroup, kVerAgain));
+    CHECK_EQ_INT(sent(kGroup, kWait), 1);
+    // Далі — звичайний запит, без зайвого
+    const int n = sent_total(kGroup);
+    say(kGroup, kBohdan, "FortiOS 7.4.8");
+    ver_done(kGroup, "ДРУГА");
+    tick(20);
+    CHECK_EQ_INT(g_ver.size(), 2);
+    CHECK_EQ_INT(sent_total(kGroup), n + 2);   // «Шукаю…» і відповідь
+    CHECK_EQ_INT(sent_total(kOwner), 0);
+    // Підказка — службова: зникає за 30 хвилин
+    CHECK(bot_msg(kGroup, kVerAgain) != nullptr);
+    g_timer_us += static_cast<int64_t>(cfg::kTempMsgTtlSec) * 1000000;
+    tick(5);
+    CHECK(!bot_msg(kGroup, kVerAgain) && bot_msg(kGroup, "ДРУГА"));
+}
+
+static void test_version_chats()
+{
+    // Запит групи; власник і група — кожен зі своїм «зачекайте» і своєю підказкою
+    reset();
+    g_ver_search = true;
+    say(kGroup, kAnna, "FortiSIEM 7.6.1");
+    for (int i = 0; i < 3; i++) {
+        dm(kOwner, "FortiOS 7.4.8");
+        say(kGroup, kBohdan, "FortiOS 7.4.8");
+    }
+    tick(10);
+    for (const char *c : {kOwner, kGroup}) {
+        CHECK_EQ_INT(sent(c, kWait), 1);
+        CHECK_EQ_INT(sent(c, kVerAgain), 0);
+    }
+    ver_done(kGroup, "ВІДПОВІДЬ");
+    tick(15);
+    CHECK_EQ_INT(g_ver.size(), 1);
+    CHECK_EQ_INT(sent(kOwner, "ВІДПОВІДЬ"), 0);
+    CHECK_EQ_INT(sent(kGroup, "ВІДПОВІДЬ"), 1);
+    for (const char *c : {kOwner, kGroup}) {
+        CHECK_EQ_INT(sent(c, kVerAgain), 1);
+    }
+    // Плата зайнята звітом: те саме, лише в чаті, де питали
+    reset();
+    g_ver_busy = true;
+    for (int i = 0; i < 3; i++) {
+        dm(kOwner, "FortiOS 7.4.8");
+    }
+    tick(10);
+    CHECK_EQ_INT(sent(kOwner, kWait), 1);
+    CHECK_EQ_INT(sent_total(kOwner), 1);
+    g_ver_busy = false;
+    tick(10);
+    CHECK_EQ_INT(sent(kOwner, kVerAgain), 1);
+    CHECK_EQ_INT(sent_total(kGroup), 0);
+    CHECK_EQ_INT(g_ver.size(), 0);
+    dm(kOwner, "FortiOS 7.4.8");
+    CHECK_EQ_INT(g_ver.size(), 1);
+}
+
+// Черга повна: лічильник недоставлених відповідей не застрягає
+static void test_version_queue_full()
+{
+    reset();
+    int n = 0;
+    while (n < 1000 && telegram_send_chat(kOwner, "заповнення")) {
+        n++;
+    }
+    CHECK(n > 0 && n < 1000);
+    TgSendOpts o;
+    o.chat = kGroup;
+    o.html = "ВІДПОВІДЬ";
+    o.origin = kTgOrigVer;
+    CHECK(!telegram_send_ex(o));
+    CHECK_EQ_INT(s_ver_q, 0);
+    // Підказку поставити нікуди — запити знову дозволено
+    s_ver_st[1] = kVerWarned;
+    ver_tick();
+    CHECK(s_ver_st[1] == kVerFree && s_ver_q == 0);
+    TgMsg m;
+    while (xQueueReceive(s_queue, &m, 0) == pdTRUE) {
+        msg_done(m);
+    }
+    CHECK_EQ_INT(s_ver_q, 0);
 }
 
 // Повний звіт при 33 версіях: 70 частин у два чати — через 35 хв не лишилося жодної, видалення — не більше 5 за прохід
@@ -948,6 +1097,23 @@ static void test_temp_report_off()
     }
 }
 
+// /system: блок «❤️ Health:», рядок прошивки плати — останній у групі Other, далі стан Telegram
+static void test_system_health()
+{
+    reset();
+    std::vector<char> b(cfg::kTgMsgSize);
+    build_system(b.data(), b.size());
+    const std::string t = b.data();
+    const std::string want = "\n❤️ <b>Health:</b>\n✅ ПІДСУМОК\n\n<b>Other</b>\n✅ Документація\n"
+                             "✅ Прошивка плати 1.6.0 · Актуальна прошивка\n\n";
+    const size_t p = t.find(want);
+    CHECK(p != std::string::npos);
+    char tl[512];
+    telegram_status_text(tl, sizeof(tl));
+    CHECK(tl[0] && p != std::string::npos && t.compare(p + want.size(), strlen(tl), tl) == 0);
+    CHECK(t.find("Прошивка плати") == t.rfind("Прошивка плати"));
+}
+
 int main()
 {
     g_nvs["tg_token"] = std::string("123456789:TEST-token") + '\0';
@@ -970,6 +1136,10 @@ int main()
         {"права бота: збій запиту", test_rights_errors},
         {"права бота: черга повна, нові налаштування", test_rights_queue_and_settings},
         {"«продукт версія» у чаті", test_version},
+        {"запити версій поспіль", test_version_repeat},
+        {"запити версій: група, власник, звіт", test_version_chats},
+        {"запити версій: черга повна", test_version_queue_full},
+        {"/system: блок Health", test_system_health},
         {"тимчасові повідомлення довгого звіту", test_temp_many},
         {"автоочищення: строки, перезапуск, зміна часу", test_temp_ttl},
         {"автоочищення: без NTP", test_temp_no_ntp},

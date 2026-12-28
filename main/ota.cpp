@@ -394,6 +394,27 @@ void ota_status_line(char *buf, size_t size)
     }
 }
 
+void ota_health_line(char *buf, size_t size)
+{
+    char st[128];
+    ota_status_line(st, sizeof(st));
+    const char *sp = strchr(st, ' ');   // «✅ Актуальна прошивка»: знак — на початок рядка, як у джерел
+    const int n = sp ? static_cast<int>(sp - st) : 0;
+    char url[128];
+    snprintf(url, sizeof(url), cfg::kOtaSiteFmt, cfg::kOtaRepo);
+    snprintf(buf, size, "%.*s <a href=\"%s\">Прошивка плати %s</a> · %s", n, st, url, esp_app_get_description()->version,
+             sp ? sp + 1 : st);
+}
+
+const char *ota_state_text()
+{
+    taskENTER_CRITICAL(&s_mux);
+    const bool newer = s_latest_newer;
+    const bool known = s_latest[0] != '\0';
+    taskEXIT_CRITICAL(&s_mux);
+    return newer ? "доступна нова прошивка" : known ? "прошивка актуальна" : "прошивку ще не перевірено";
+}
+
 void ota_json(char *buf, size_t size)
 {
     char msg[sizeof(s_msg)];

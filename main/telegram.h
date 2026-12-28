@@ -42,6 +42,7 @@ enum TgOrigin : uint8_t {
     kTgOrigReissue,    // «Повторний випуск» (refs — хеші назви й збірки)
     kTgOrigEol,        // «Кінець підтримки гілок» (refs — хеші гілки, дати й порога)
     kTgOrigKev,        // звірка з каталогом CISA KEV (refs — номери рядків, див. psirt_kev_check)
+    kTgOrigVer,        // відповідь на «FortiOS 7.4.8» і підказка після неї (див. handle_version у telegram.cpp)
     kTgOrigCount,
 };
 

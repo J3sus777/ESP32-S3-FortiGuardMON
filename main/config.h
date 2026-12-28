@@ -108,7 +108,7 @@ constexpr size_t kFosFeedMaxBytes = 512 * 1024;        // захист від н
 constexpr size_t kFosMaxItems = 160;                   // записів FortiOS у стрічці (зазвичай 10–20)
 constexpr size_t kFosKnownMax = 256;                   // історія вже відомих релізів (хеші)
 constexpr size_t kFosMaxBranches = 16;
-// Підсумок перевірки («Перевірити релізи», «Провести аналіз»), байтів: 11 продуктів по рядку (до ~250 байтів з помилкою
+// Підсумок перевірки («Перевірити релізи», «Пошук нових релізів»), байтів: 11 продуктів по рядку (до ~250 байтів з помилкою
 // docs.fortinet.com) і підсумок вразливостей. Буфери — у PSRAM
 constexpr size_t kFosSumLen = 3072;
 // FortiClient: Release Notes — kRnFctUrlPrefix + версія + "/windows-release-notes" тощо; гілки — docs.fortinet.com
@@ -166,6 +166,7 @@ constexpr const char *kPsirtArticleUrl = "https://fortiguard.fortinet.com/psirt/
 constexpr const char *kPsirtCsafPrefix = "https://filestore.fortinet.com/fortiguard/psirt/csaf_";   // посилання на CSAF у статті
 // Каталог CISA KEV (вразливості, які вже використовують в атаках): офіційна копія на GitHub CISA, ~2 МБ, розбір — потоком
 constexpr const char *kKevUrl = "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json";
+constexpr const char *kKevSiteUrl = "https://github.com/cisagov/kev-data";   // сторінка цього репозиторію: посилання на вкладці «Стан»
 constexpr const char *kKevPageUrl = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog";   // посилання у сповіщенні
 constexpr uint32_t kKevEveryMs = 24UL * 3600 * 1000;   // завантаження каталогу і звірка з версіями обладнання
 constexpr uint32_t kKevRetryMs = 3600UL * 1000;        // після збою — не раніше ніж за стільки
@@ -317,6 +318,7 @@ constexpr int kMinValidYear = 2025;
 // ---------------- Оновлення прошивки (GitHub Releases) ----------------
 constexpr const char *kOtaRepo = "J3sus777/ESP32-S3-FortiGuardMON";   // публічний репозиторій з випусками
 constexpr const char *kOtaApiFmt = "https://api.github.com/repos/%s/releases/latest";   // %s — kOtaRepo
+constexpr const char *kOtaSiteFmt = "https://github.com/%s/releases/latest";   // %s — kOtaRepo: посилання на вкладці «Стан»
 constexpr const char *kOtaAsset = "fortiguard.bin";    // файл прошивки у випуску
 constexpr size_t kOtaJsonMax = 64 * 1024;              // відповідь api.github.com (releases/latest)
 constexpr size_t kOtaUrlMax = 512;

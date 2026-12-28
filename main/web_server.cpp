@@ -499,7 +499,9 @@ static esp_err_t h_status(httpd_req_t *req)
         char fwe[320];
         ota_status_line(fwl, sizeof(fwl));
         util_json_escape(fwe, sizeof(fwe), fwl);
-        util_append(json, kJsonSize, ",\"ntp\":\"%s\",\"fwst\":\"%s\",\"tgd\":", ntp, fwe);
+        char fwu[96];
+        snprintf(fwu, sizeof(fwu), cfg::kOtaSiteFmt, cfg::kOtaRepo);
+        util_append(json, kJsonSize, ",\"ntp\":\"%s\",\"fwst\":\"%s\",\"fwurl\":\"%s\",\"tgd\":", ntp, fwe, fwu);
         jl = strlen(json);
         telegram_status_json(json + jl, kJsonSize - jl - 1);   // стан доставки: власник, група, черга
         util_append(json, kJsonSize, ",\"health\":");
@@ -828,8 +830,13 @@ static esp_err_t h_report_post(httpd_req_t *req)
         }
         clear = v;
     }
+    int parts = -1;   // те саме: перемикачів старої сторінки немає — не змінювати
+    char f[4], b[4];
+    if (form_get(body, "full", f, sizeof(f)) && form_get(body, "brief", b, sizeof(b))) {
+        parts = (atoi(f) ? kRepPartFull : 0) | (atoi(b) ? kRepPartBrief : 0);
+    }
     char err[160];
-    if (!report_save_settings(rs, err, sizeof(err), clear)) {
+    if (!report_save_settings(rs, err, sizeof(err), clear, parts)) {
         return json_err(req, "400 Bad Request", err);
     }
     return json_ok(req);
@@ -892,7 +899,7 @@ static esp_err_t h_fos_resend(httpd_req_t *req)
     char v[8] = "0";
     form_get(body, "prod", v, sizeof(v));
     if (!fortios_request_resend(atoi(v))) {
-        return json_err(req, "400 Bad Request", "Даних про релізи ще немає — натисніть «Провести аналіз»");
+        return json_err(req, "400 Bad Request", "Даних про релізи ще немає — натисніть «Пошук нових релізів»");
     }
     return json_ok(req);
 }

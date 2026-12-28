@@ -758,6 +758,7 @@ static void msg_free(TgMsg &m)
 
 static TgDoneCb s_done_cb[kTgOrigCount];
 static std::atomic<uint32_t> s_dropped{0};   // відкинуто (черга повна, wait_ms = 0) з моменту запуску
+static std::atomic<int> s_ver_q{0};          // повідомлення kTgOrigVer, ще не доставлені (див. handle_version)
 
 void telegram_set_done_cb(uint8_t origin, TgDoneCb cb)
 {
@@ -797,8 +798,11 @@ bool telegram_send_ex(const TgSendOpts &o)
         memcpy(m.refs, o.refs, n * sizeof(uint32_t));
         m.nrefs = static_cast<uint16_t>(n);
     }
+    const int ver = m.origin == kTgOrigVer;
+    s_ver_q += ver;   // до постановки: задача telegram може доставити повідомлення одразу
     // Повна черга: нічого не викидаємо — сповіщення чекає місця (wait_ms), решта повертає false
     if (xQueueSend(s_queue, &m, o.wait_ms ? pdMS_TO_TICKS(o.wait_ms) : 0) != pdTRUE) {
+        s_ver_q -= ver;
         msg_free(m);
         if (!o.wait_ms) {
             s_dropped++;
@@ -1293,6 +1297,7 @@ static void msg_done(TgMsg &m)
     if (m.origin != kTgOrigNone && m.origin < kTgOrigCount && s_done_cb[m.origin]) {
         s_done_cb[m.origin](m.origin, m.refs, m.nrefs, delivered);
     }
+    s_ver_q -= m.origin == kTgOrigVer;
     msg_free(m);
 }
 
@@ -1722,14 +1727,14 @@ static void build_system(char *buf, size_t size)
         free(sec);
     }
     // Стан джерел даних — як на вкладці «Стан» у веб-інтерфейсі
-    char *h = static_cast<char *>(ps_alloc(2560));
+    char *h = static_cast<char *>(ps_alloc(3584));
     if (h) {
-        health_summary_text(h, 2560);
-        char ol[128];
-        ota_status_line(ol, sizeof(ol));
+        health_summary_text(h, 3584);
+        char ol[320];
+        ota_health_line(ol, sizeof(ol));   // останній рядок групи Other
         char tl[512];
         telegram_status_text(tl, sizeof(tl));
-        appendf(buf, size, &o, "%s\n%s\n%s\n\n", h, tl, ol);
+        appendf(buf, size, &o, "❤️ <b>Health:</b>\n%s\n%s\n\n%s\n\n", h, ol, tl);
         free(h);
     }
     if (web_server_enabled()) {
@@ -1818,7 +1823,7 @@ static void report_reply(const TgCtx &c, RepKind kind, char *buf, size_t size)
     switch (report_request(c.chat, kind)) {
     case kRepReqOk:
         snprintf(buf, size, "⏳ Формую %s…", kind == kRepFull     ? "повний звіт вразливостей"
-                                            : kind == kRepLow    ? "перелік вразливостей Medium і Low"
+                                            : kind == kRepLow    ? "перелік вразливостей Medium та Low"
                                             : kind == kRepUpdate ? "короткий звіт"
                                                                  : "звіт вразливостей");
         break;
@@ -2218,7 +2223,16 @@ static void handle_command(const char *chat, const char *text, int64_t msg_id, b
     respond(act, arg, c, what);
 }
 
-// «FortiOS 6.0.12» — вразливості цієї версії; на інший текст бот не відповідає
+// «FortiOS 6.0.12» — вразливості цієї версії; на інший текст бот не відповідає. Запити виконуються по одному: доки
+// попередній не завершено і відповідь не доставлено, перший наступний отримує «зачекайте», решта — нічого. Після
+// відповіді бот один раз підказує, що можна питати знову (ver_tick). Стан — окремо для чату власника [0] і групи [1]
+enum VerState : uint8_t {
+    kVerFree,     // можна питати
+    kVerWarned,   // були ще запити: попереджено, далі — мовчки
+    kVerHint,     // підказка в черзі: ще мовчки
+};
+static VerState s_ver_st[2];
+
 static void handle_version(const char *chat, const char *text)
 {
     int prod;
@@ -2227,7 +2241,13 @@ static void handle_version(const char *chat, const char *text)
     if (!product_version_parse(text, &prod, &plat, ver, sizeof(ver))) {
         return;
     }
-    if (!psirt_ver_request(chat, prod, plat, ver)) {
+    VerState &st = s_ver_st[chat_slot(chat)];
+    if (st != kVerFree) {
+        return;
+    }
+    // psirt_busy() — перед s_ver_q: відповідь потрапляє в чергу ще до завершення запиту
+    if (psirt_busy() || s_ver_q || !psirt_ver_request(chat, prod, plat, ver)) {
+        st = kVerWarned;
         send_temp(chat, kPrevBusy);
         return;
     }
@@ -2235,6 +2255,27 @@ static void handle_version(const char *chat, const char *text)
     char buf[160];
     snprintf(buf, sizeof(buf), "🔎 Шукаю вразливості %s %s…", kProducts[prod].name, ver);
     send_temp(chat, buf);
+}
+
+// Плата звільнилася, відповідь доставлено, а за цей час у чаті були ще запити версій — підказати
+static void ver_tick()
+{
+    const bool busy = psirt_busy();   // перед s_ver_q, див. handle_version
+    if (s_ver_q) {
+        return;
+    }
+    for (int k = 0; k < 2; k++) {
+        if (s_ver_st[k] == kVerHint) {
+            s_ver_st[k] = kVerFree;
+        } else if (s_ver_st[k] == kVerWarned && !busy) {
+            TgSendOpts o;
+            o.chat = k ? s_tg.group_id : s_tg.chat_id;
+            o.html = "Для отримання інформації про вразливості надішліть версію прошивки";
+            o.temp = cfg::kTempMsgTtlSec;
+            o.origin = kTgOrigVer;
+            s_ver_st[k] = telegram_send_ex(o) ? kVerHint : kVerFree;
+        }
+    }
 }
 
 // Мітка кнопки → дія:
@@ -3129,6 +3170,7 @@ static void telegram_task(void *)
             xSemaphoreGive(s_st_mtx);
             s_grp_alerted = false;
             rights_reset();
+            memset(s_ver_st, 0, sizeof(s_ver_st));
             s_backoff_ms = 0;
             s_backoff_until_ms = 0;
             s_offset_synced = false;
@@ -3206,6 +3248,7 @@ static void telegram_task(void *)
         if (s_panel_refresh.exchange(false)) {
             refresh_panel();
         }
+        ver_tick();
         temp_tick();
         clear_step();
         aclr_tick();

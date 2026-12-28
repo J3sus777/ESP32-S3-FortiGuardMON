@@ -45,6 +45,34 @@ nav button.on{background:#0f141a;color:#5ea8ff;opacity:1}
 .row{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #252e3a;font-size:14px}
 .row span:first-child{color:#b4bcc8;flex-shrink:0}
 .row:last-child{border-bottom:none}.row span:last-child{font-weight:600;text-align:right;word-break:break-word;padding-left:10px}
+/* Підзаголовок у картці; рядок джерела на «Стані»: назва, під нею посилання і час (на телефоні один під одним) */
+.sub{position:relative;margin:20px 0 6px;font-size:14px;font-weight:700}
+.src{flex-wrap:wrap;gap:3px 12px}.src a{font-size:13px;font-weight:600}
+.src .cap{flex:0 0 100%;position:relative;color:#b4bcc8;overflow-wrap:anywhere}
+.src span:last-child{padding-left:0;text-align:left}
+@media (max-width:480px){.src span:last-child{flex:0 0 100%}}
+/* Знак «i»: пояснення спливає від наведення, на телефоні розгортається під рядком від дотику */
+.inf{position:relative;width:17px;height:17px;margin-left:6px;padding:0;border:0;border-radius:50%;background:#1f6fd1;color:#fff;font:700 12px/17px Georgia,serif;cursor:help;user-select:none;-webkit-user-select:none}
+.inf::after{content:'';position:absolute;inset:-7px}
+.tip{display:none;position:absolute;left:0;top:calc(100% + 5px);z-index:5;box-sizing:border-box;width:100%;max-width:420px;padding:10px 12px;border:1px solid #3b5170;border-radius:8px;background:#243142;color:#e6e9ee;font-size:13px;font-weight:400;line-height:1.45;box-shadow:0 6px 18px rgba(0,0,0,.5)}
+.inf.on+.tip,.inf:focus-visible+.tip{display:block}
+@media (hover:hover){.inf:hover+.tip{display:block}}
+@media (hover:none){.tip{position:static;max-width:none;margin:6px 0;box-shadow:none}}
+/* Рядок із перемикачем: назва, «i», праворуч «Увімкнено» і перемикач */
+.opt{position:relative;display:flex;flex-wrap:wrap;align-items:center;font-size:14px;color:#b4bcc8}
+.opt .cap{display:contents}.opt .tip{order:9;flex:0 0 100%}
+.sw{display:inline-flex;align-items:center;gap:8px;margin:0 0 0 auto;cursor:pointer}
+.sw input{position:absolute;opacity:0;width:1px;height:1px;margin:0;padding:0}
+.sw i{position:relative;width:42px;height:24px;border-radius:12px;background:#3a4656}
+.sw i::before{content:'';position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:transform .15s}
+.sw input:checked+i{background:#1f6fd1}.sw input:checked+i::before{transform:translateX(18px)}
+.sw input:focus-visible+i{box-shadow:0 0 0 3px rgba(94,168,255,.35)}
+.sw b{order:-1;font-size:13px;color:#9aa4b2}.sw b::before{content:'Вимкнено'}
+.sw input:checked~b{color:#66bb6a}.sw input:checked~b::before{content:'Увімкнено'}
+.unit{position:relative}.unit span{position:absolute;right:15px;top:13px;font-size:14px;color:#9aa4b2}
+.unit input{appearance:textfield;-moz-appearance:textfield;padding-right:44px}.unit input::-webkit-inner-spin-button{display:none}
+#rclrw{margin-bottom:6px;font-size:13px;font-weight:600}
+.off,.off .sw b{color:#5d6773}.off+.unit{opacity:.45}.off+.unit input{cursor:not-allowed}
 label{font-size:13px;font-weight:600;color:#b4bcc8;display:block;margin-bottom:6px}
 input,select{width:100%;padding:12px 15px;margin-bottom:14px;box-sizing:border-box;border:1px solid #2f3a47;border-radius:8px;font-size:15px;outline:none;background:#11171f;color:#e6e9ee}
 input[type=checkbox]{width:auto;margin:0 8px 0 0;vertical-align:middle}
@@ -118,9 +146,12 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 <div class="warnbox hidden" id="tgwarn0">✉️ <b>Telegram не налаштовано</b> — сповіщення про релізи нікуди не надсилаються. <a href="#" id="tglink">Налаштувати</a></div>
 <div class="warnbox hidden" id="apbox"></div>
 <div class="card">
+<h3>Health</h3>
 <div class="big" id="hbig">…</div>
 <div class="muted" id="hsub"></div>
-<div id="hsrc" style="margin-top:10px"></div>
+<div class="sub">Firmware</div><div id="hg0"></div>
+<div class="sub">Vulnerability</div><div id="hg1"></div>
+<div class="sub">Other</div><div id="hg2"></div>
 </div>
 <div class="card">
 <h3>Пристрій</h3>
@@ -317,6 +348,8 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 <div class="warnbox hidden" id="rpwwarn">🔒 <b>Пароль звіту не задано</b> — для надсилання звіту необхідно задати пароль. <a href="#" id="rpwlink">Задати пароль звіту</a></div>
 <div class="row"><span>Останній звіт</span><span id="rlast">—</span></div>
 <div class="row"><span>Наступний плановий звіт</span><span id="rnext">—</span></div>
+<div class="row opt"><div class="cap">Повна версія звіту<button type="button" class="inf" aria-label="Що це: Повна версія звіту">i</button><div class="tip">Перемикач діє на плановий звіт, надсилає Critical/High та Medium/Low вразливості.</div></div><label class="sw"><input type="checkbox" role="switch" id="rfull" aria-label="Повна версія звіту"><i></i><b></b></label></div>
+<div class="row opt"><div class="cap">Коротка версія звіту<button type="button" class="inf" aria-label="Що це: Коротка версія звіту">i</button><div class="tip">Надсилає список продуктів, версії яких потребують оновлення.</div></div><label class="sw"><input type="checkbox" role="switch" id="rbrief" aria-label="Коротка версія звіту"><i></i><b></b></label></div>
 <form id="ff" style="margin-top:14px">
 <label>Періодичність відправки звіту</label>
 <select id="rfreq">
@@ -331,10 +364,9 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 <input type="number" id="rmday" min="1" max="31" step="1" inputmode="numeric"></div>
 <div id="rtw" class="hidden"><label>Час (за Києвом)</label>
 <input type="time" id="rtime" step="60"></div>
-<label>Автоочищення звіту, хвилин (0 — вимкнено)</label>
-<input type="number" id="rclear" min="0" max="1440" step="1" inputmode="numeric">
-<p class="muted" style="margin:0 0 10px">Через стільки хвилин після надсилання бот прибере звіт у вашому чаті й у групі. Від 5 до 1440 (доба). Діє для наступних звітів.</p>
-<p class="muted" style="margin:0 0 10px">Версії прошивки вашого обладнання — через кому, до 3 на продукт; порожньо — продукт у звіт не входить. Ці ж версії плата звіряє з новими вразливостями (рядок «Впливає на» у сповіщенні), з каталогом CISA KEV (🔥) й датами кінця підтримки гілок. Сповіщення про вразливості з версіями надходять і в групу, нагадування про кінець підтримки — лише власнику.</p>
+<div class="opt" id="rclrw"><div class="cap">Автоочищення звіту<button type="button" class="inf" aria-label="Що це: Автоочищення звіту">i</button><div class="tip">Очищення звіту в особистому чаті та групі. Проміжок від 5 хв до 1440 хв (доба).</div></div><label class="sw"><input type="checkbox" role="switch" id="rclron" aria-label="Автоочищення звіту"><i></i><b></b></label></div>
+<div class="unit"><input type="number" id="rclear" min="5" max="1440" step="1" inputmode="numeric" aria-label="Автоочищення звіту, хвилин"><span>хв</span></div>
+<div class="sub">Наявні версії прошивок<button type="button" class="inf" aria-label="Що це: Наявні версії прошивок">i</button><div class="tip">Версії прошивки вашого обладнання, до 3 на продукт, продукти без версій у звіт не входять. Версії плата звіряє з новими вразливостями, з каталогом CISA KEV (🔥) та датами кінця підтримки гілок.</div></div>
 <label>FortiOS</label>
 <input type="text" id="rv0" maxlength="39" autocomplete="off" placeholder="наприклад: 7.4.8, 7.2.11">
 <label>FortiSwitchOS</label>
@@ -366,10 +398,10 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 </div>
 <input type="submit" class="btn" value="ЗБЕРЕГТИ">
 </form>
-<button class="btn sec" id="rsend0">Надіслати звіт CVE</button>
+<button class="btn sec" id="rsend0">Надіслати повний звіт</button>
+<button class="btn sec" id="rsend3">Надіслати короткий звіт</button>
 <button class="btn sec" id="rsend">Надіслати Critical/High CVE</button>
 <button class="btn sec" id="rsend2">Надіслати Medium/Low CVE</button>
-<button class="btn sec" id="rsend3">Рекомендовано оновити</button>
 <div class="msg" id="ffm"></div>
 </div>
 </section>
@@ -381,14 +413,14 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 <div class="warnbox hidden" id="tgwarn">Токен або Chat ID не задано — сповіщення в Telegram не надсилаються.</div>
 <form id="tgf">
 <label>Токен бота</label>
-<input type="password" name="token" id="token" autocomplete="off" placeholder="порожньо — не змінювати">
+<input type="password" name="token" id="token" autocomplete="off" placeholder="…">
 <label>Власник (Chat ID)</label>
-<input type="text" name="chat_id" id="chat_id" inputmode="numeric" required>
-<label>Груповий чат (Group ID, необов'язково)</label>
-<input type="text" name="group_id" id="group_id" inputmode="numeric" placeholder="-100…">
+<input type="text" name="chat_id" id="chat_id" inputmode="numeric" autocomplete="off" placeholder="…">
+<label>Груповий чат (Group ID, необов'язково; 0 — прибрати)</label>
+<input type="text" name="group_id" id="group_id" inputmode="numeric" autocomplete="off" placeholder="…">
 <input type="submit" class="btn" value="ЗБЕРЕГТИ">
 </form>
-<button class="btn sec" id="tgchk">Перевірити зв'язок зараз</button>
+<button class="btn sec" id="tgchk">Перевірити зв'язок</button>
 <button class="btn sec" id="test">Надіслати тестове повідомлення</button>
 <button class="btn sec" id="tgrst">Скидання синхронізації</button>
 <div class="msg" id="tgm"></div>
@@ -420,7 +452,7 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 </form>
 <button class="btn sec" id="sync_fw">Перевірка синхронізації</button>
 <button class="btn sec" id="tg_fw">Надіслати тестове повідомлення</button>
-<button class="btn sec" id="fchk">Провести аналіз</button>
+<button class="btn sec" id="fchk">Пошук нових релізів</button>
 <button class="btn sec" id="rst_fw">Забути релізи</button>
 <div class="msg" id="sfm"></div>
 <div class="msg" id="sync_fwm"></div>
@@ -454,7 +486,7 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 </form>
 <button class="btn sec" id="sync_ps">Перевірка синхронізації</button>
 <button class="btn sec" id="tg_ps">Надіслати тестове повідомлення</button>
-<button class="btn sec" id="pchk">Провести аналіз</button>
+<button class="btn sec" id="pchk">Пошук нових вразливостей</button>
 <button class="btn sec" id="rst_ps">Забути вразливості</button>
 <div class="msg" id="pm"></div>
 <div class="msg" id="sync_psm"></div>
@@ -632,7 +664,33 @@ async function refresh(){
  }catch(e){}
 }
 
+// ---------- Знак «i» ----------
+const tipOff=()=>document.querySelectorAll('.inf.on').forEach(e=>e.classList.remove('on'));
+document.addEventListener('pointerdown',e=>{if(!e.target.closest('.inf'))tipOff();});
+document.addEventListener('click',e=>{const b=e.target.closest('.inf');if(!b)return;
+ const on=!b.classList.contains('on');tipOff();b.classList.toggle('on',on);});
+
 // ---------- Стан джерел даних ----------
+// id джерела з /api/status: група (0 — Firmware, 1 — Vulnerability, 2 — Other) і пояснення під знаком «i»
+const SRC={
+ fw:[0,'Стрічка нових прошивок Fortinet. З неї плата дізнається, що вийшла нова версія, і надсилає сповіщення про реліз.'],
+ lc:[0,'Дати, до яких Fortinet підтримує кожну гілку прошивки. Звідси «підтримка до …», позначка застарілих гілок і нагадування про кінець підтримки.'],
+ ps:[1,'Стрічка останніх оголошень Fortinet про вразливості всіх продуктів. З неї плата дізнається про нову вразливість і надсилає сповіщення.'],
+ list:[1,'Усі вразливості конкретної версії прошивки. З них складається звіт і відповідь бота на запит на зразок «FortiOS 7.4.8».'],
+ csaf:[1,'Файл до кожного оголошення: точні продукти, версії, CVE і CVSS. За ним плата визначає, чи стосується вразливість вашого обладнання.'],
+ kev:[1,'Каталог агентства CISA: вразливості, які вже використовують у реальних атаках. Раз на добу плата звіряє його з вашими версіями й позначає такі вразливості 🔥.'],
+ docs:[2,'Release Notes і версії старіших гілок, яких немає у стрічці прошивок. Перед сповіщенням про реліз плата перевіряє тут, чи вже є Release Notes.'],
+ board:[2,'Версія програми на самій платі. Раз на добу плата перевіряє на GitHub, чи немає новішої. Оновити можна кнопкою «Оновитись» унизу.']};
+let hsrcKey='';
+function srcRow(id,name,url,cls,txt,title){
+ const mk=(t,c,x)=>{const e=document.createElement(t);e.className=c;e.textContent=x;return e;};
+ const [g,info]=SRC[id]||[2,''],r=mk('div','row src',''),n=mk('div','cap',name);
+ if(info){const b=mk('button','inf','i');b.type='button';b.setAttribute('aria-label','Що це: '+name);
+  n.append('\u2060',b,mk('div','tip',info));}   // \u2060 — не переносити «i» на новий рядок окремо від назви
+ r.append(n);
+ if(url){const l=mk('a','',new URL(url).hostname+' ↗');l.href=url;l.target='_blank';l.rel='noopener';r.append(l);}
+ const t=mk('span',cls,txt);t.title=title||'';r.append(t);$('hg'+g).append(r);
+}
 function health(h,s){
  if(!h)return;
  const st=(id,ok,txt,tip)=>{const e=$(id);e.textContent=ok?'В нормі':'Спостерігаються проблеми з '+txt;e.className=ok?'':'bad';e.title=tip||'';};
@@ -643,24 +701,19 @@ function health(h,s){
  const big=$('hbig'),any=h.src.some(x=>x.tried||x.last_ok||x.since);
  if(!any&&m.ok){big.textContent='⏳ Очікування першої перевірки';big.className='big';
   set('hsub','Перевірка почнеться після підключення до мережі та синхронізації часу');}
- else if(h.ok){big.textContent='✅ Проблем не виявлено';big.className='big ok';set('hsub','Дані з Fortinet надходять, пам\'ять у нормі');}
+ else if(h.ok){big.textContent='✅ Проблем не виявлено';big.className='big ok';const f=s&&s.fwst||'';
+  set('hsub','Дані з Fortinet надходять, пам\'ять у нормі'+(!f?'':f.startsWith('✅')?', прошивка актуальна':f.startsWith('⚠')?', доступна нова прошивка':', прошивку ще не перевірено'));}
  else{big.textContent='⚠️ Спостерігаються проблеми';big.className='big bad';
   set('hsub',[bad.some(x=>!x.fmt)?'Плата не може отримати дані з одного або кількох джерел (якщо збій триває тиждень — надійде сповіщення в Telegram).':'',
    bad.some(x=>x.fmt)?'Схоже, Fortinet змінив формат сторінки: дані надходять, але не розбираються — потрібне оновлення прошивки.':'',
    m.ok?'':'Проблеми з '+m.why+' (якщо триває 5 хв — надійде сповіщення в Telegram).'].filter(x=>x).join(' '));}
- const box=$('hsrc');box.innerHTML='';
- h.src.forEach(x=>{const r=document.createElement('div');r.className='row';
-  const a=document.createElement('span');a.textContent=x.n;a.style.flexShrink='0';
-  const b=document.createElement('span');
-  if(x.ok){b.className='ok';b.textContent=x.last_ok?('✅ отримано '+x.last_ok):'—';}
-  else{b.className='bad';b.textContent='❌ '+(x.fmt?'формат не розпізнається':'збій')+' з '+x.since+(x.err?' · '+x.err:'')+(x.last_ok?' · востаннє отримано '+x.last_ok:'');}
-  b.title=x.url;r.append(a,b);box.appendChild(r);});
+ // Сторінка оновлюється раз на 5 с. Дані ті самі — рядки не чіпаємо, інакше губиться натискання і зникає пояснення
+ const key=JSON.stringify([h.src,s&&[s.fw,s.fwst,s.fwurl]]);if(key===hsrcKey)return;hsrcKey=key;
+ for(let i=0;i<3;i++)$('hg'+i).innerHTML='';
+ h.src.forEach(x=>srcRow(x.id,x.n,x.site,x.ok?'ok':'bad',x.ok?(x.last_ok?'✅ отримано '+x.last_ok:'—'):
+  '❌ '+(x.fmt?'формат не розпізнається':'збій')+' з '+x.since+(x.err?' · '+x.err:'')+(x.last_ok?' · востаннє отримано '+x.last_ok:''),x.url));
  // Актуальність прошивки (той самий рядок, що в /system у Telegram)
- if(s&&s.fwst){const r=document.createElement('div');r.className='row';
-  const a=document.createElement('span');a.textContent='Прошивка плати'+(s.fw?' '+s.fw:'');a.style.flexShrink='0';
-  const b=document.createElement('span');b.textContent=s.fwst;
-  b.className=s.fwst.startsWith('✅')?'ok':(s.fwst.startsWith('⚠')?'bad':'');
-  r.append(a,b);box.appendChild(r);}
+ if(s&&s.fwst)srcRow('board','Прошивка плати'+(s.fw?' '+s.fw:''),s.fwurl,s.fwst.startsWith('✅')?'ok':(s.fwst.startsWith('⚠')?'bad':''),s.fwst);
 }
 
 // ---------- FortiOS ----------
@@ -756,14 +809,14 @@ async function loadFos(form){
 // «Надіслати тестове повідомлення»: стан синхронізації — у Telegram
 ['fw','ps'].forEach(k=>{$('tg_'+k).onclick=async()=>{
  try{const j=await api('/api/sync/tg/'+k,{});msg('tg_'+k+'m',j.ok?'Надсилаю… перевірте Telegram':j.error,j.ok);}catch(x){}};});
-// «Провести аналіз»: scope 1 — релізи (support.fortinet.com), 2 — вразливості (FortiGuard PSIRT)
-[['fchk','fm',1,'Аналізую релізи…'],['pchk','pchkm',2,'Аналізую вразливості…']].forEach(([id,M,sc,wait])=>{const b=$(id);
+// «Пошук нових релізів» (scope 1) і «Пошук нових вразливостей» (2)
+[['fchk','fm',1,'Шукаю нові релізи…'],['pchk','pchkm',2,'Шукаю нові вразливості…']].forEach(([id,M,sc,wait])=>{const b=$(id);
  b.onclick=async()=>{
  try{const j=await api('/api/fortios/check',{scope:String(sc)});if(!j.ok){msg(M,j.error,false);return;}
   b.disabled=true;msg(M,wait,true);
   for(let i=0;i<90;i++){await new Promise(r=>setTimeout(r,2000));const c=await api('/api/fortios/check');
    if(c.state>=2){msg(M,c.text,c.state===2);loadFos(false);b.disabled=false;return;}}
-  msg(M,'Аналіз триває довше 3 хв — подивіться результат пізніше',false);b.disabled=false;
+  msg(M,'Пошук триває довше 3 хв — подивіться результат пізніше',false);b.disabled=false;
  }catch(x){b.disabled=false;}};});
 document.querySelectorAll('.tgt').forEach(b=>b.onclick=async()=>{
  const rel=b.dataset.k==='rel',p=+b.dataset.p,name=['FortiOS','FortiSwitchOS','FortiClient','FortiAuthenticator','FortiManager','FortiNAC-F','FortiWeb','FortiAnalyzer','FortiSIEM','FortiPAM','FortiSOAR'][p];
@@ -786,18 +839,22 @@ async function saveFos(M){
 $('ff').onsubmit=async e=>{e.preventDefault();
  const vre=/^\s*\d+\.\d+\.\d+([\s,;]+\d+\.\d+\.\d+){0,2}[\s,;]*$/,d={freq:$('rfreq').value,time:$('rtime').value||'09:00',wday:$('rwday').value,mday:$('rmday').value||'1'};
  const md=+d.mday;if(!(Number.isInteger(md)&&md>=1&&md<=31)){msg('ffm','Число місяця — від 1 до 31',false);return;}
- d.clear=$('rclear').value.trim();const cl=+d.clear;
- if(!/^\d+$/.test(d.clear)||(cl&&(cl<5||cl>1440))){msg('ffm','Автоочищення звіту — від 5 до 1440 хвилин або 0, щоб вимкнути',false);return;}
+ // Вимкнений перемикач — 0; час плата пам'ятає і поверне, коли його ввімкнуть знову
+ d.clear=$('rclron').checked?$('rclear').value.trim():'0';const cl=+d.clear;
+ if($('rclron').checked&&(!/^\d+$/.test(d.clear)||cl<5||cl>1440)){msg('ffm','Автоочищення звіту — від 5 до 1440 хвилин',false);return;}
+ d.full=$('rfull').checked?'1':'0';d.brief=$('rbrief').checked?'1':'0';
  for(let p=0;p<11;p++){const v=$('rv'+p).value.trim();if(v&&!vre.test(v)){msg('ffm',$('rv'+p).previousElementSibling.textContent+': версії у форматі 7.4.8 через кому (до 3)',false);return;}d['v'+p]=v;}
  try{const j=await api('/api/report',d);if(!j.ok){msg('ffm',j.error,false);return;}loadReport(true);await saveFos('ffm');}catch(x){}};
 // ---------- Звіт вразливостей ----------
 let repFormLoaded=false;
 function repShow(){const f=+$('rfreq').value;$('rtw').classList.toggle('hidden',!f);$('rwdw').classList.toggle('hidden',f!==2);$('rmdw').classList.toggle('hidden',f!==3);}
 $('rfreq').onchange=repShow;
+function clrShow(){const on=$('rclron').checked;$('rclear').disabled=!on;$('rclrw').classList.toggle('off',!on);}
+$('rclron').onchange=clrShow;
 async function loadReport(form){
  try{const r=await api('/api/report');set('rlast',r.last);set('rnext',r.freq?r.next:'вимкнено');
   if(form||!repFormLoaded){repFormLoaded=true;$('rfreq').value=String(r.freq);r.ver.forEach((v,p)=>$('rv'+p).value=v);
-   $('rtime').value=String(r.hour).padStart(2,'0')+':'+String(r.minute).padStart(2,'0');$('rwday').value=String(r.wday);$('rmday').value=r.mday;$('rclear').value=r.clear;repShow();}
+   $('rtime').value=String(r.hour).padStart(2,'0')+':'+String(r.minute).padStart(2,'0');$('rwday').value=String(r.wday);$('rmday').value=r.mday;$('rclear').value=r.clear||r.clear_min;$('rclron').checked=!!r.clear;$('rfull').checked=r.full;$('rbrief').checked=r.brief;repShow();clrShow();}
   $('rsend0').disabled=$('rsend').disabled=$('rsend2').disabled=$('rsend3').disabled=r.busy||!r.reppw;$('rpwwarn').classList.toggle('hidden',!!r.reppw);
   // «Пристрій» на вкладці «Стан»: налаштовано — задано періодичність і хоча б одну версію
   const on=!!r.freq&&r.ver.some(v=>v);
@@ -805,7 +862,7 @@ async function loadReport(form){
   $('drepl').classList.toggle('hidden',!on);$('drepn').classList.toggle('hidden',!on);
   if(on){set('dreplast',r.last);set('drepnext',r.next);}}catch(e){}
 }
-[['rsend0','full','Формую повний звіт… перевірте Telegram за кілька хвилин'],['rsend','high','Формую звіт Critical і High… перевірте Telegram за хвилину'],['rsend2','low','Формую перелік Medium і Low… перевірте Telegram за хвилину'],['rsend3','update','Формую короткий звіт… перевірте Telegram за кілька хвилин']].forEach(([id,k,t])=>{
+[['rsend0','full','Формую повний звіт… перевірте Telegram за кілька хвилин'],['rsend','high','Формую звіт Critical та High… перевірте Telegram за хвилину'],['rsend2','low','Формую перелік Medium та Low… перевірте Telegram за хвилину'],['rsend3','update','Формую короткий звіт… перевірте Telegram за кілька хвилин']].forEach(([id,k,t])=>{
  $(id).onclick=async()=>{try{const j=await api('/api/report/send',{kind:k});msg('ffm',j.ok?t:j.error,j.ok);loadReport(false);}catch(x){}};});
 $('sf').onsubmit=e=>{e.preventDefault();saveFos('sfm');};
 // «Перевірка синхронізації»
@@ -821,7 +878,7 @@ $('sf').onsubmit=e=>{e.preventDefault();saveFos('sfm');};
 [['rst_fw',1,'Забути відомі релізи?\nНаступна перевірка запам\'ятає поточні релізи без окремих сповіщень і надішле одне повідомлення зі списком актуальних версій кожного продукту.'],
  ['rst_ps',2,'Забути відомі вразливості?\nНаступна перевірка запам\'ятає поточні вразливості FortiGuard PSIRT без сповіщень.']].forEach(([id,sc,q])=>{
  $(id).onclick=async()=>{const pw=await askPw(q,id+'m');if(pw===null)return;
-  try{const j=await api('/api/fortios/reset',{scope:String(sc),password:pw});msg(id+'m',j.ok?'Історію скинуто. Натисніть «Провести аналіз»':j.error,j.ok);}catch(x){}};});
+  try{const j=await api('/api/fortios/reset',{scope:String(sc),password:pw});msg(id+'m',j.ok?'Історію скинуто. Натисніть «'+(sc===1?'Пошук нових релізів':'Пошук нових вразливостей')+'»':j.error,j.ok);}catch(x){}};});
 
 // ---------- Вразливості (PSIRT) ----------
 let psFormLoaded=false;
@@ -913,14 +970,23 @@ $('pf').onsubmit=async e=>{e.preventDefault();
   msg('pm',j.ok?'Збережено ✅':j.error,j.ok);if(j.ok)loadPsirt(true);}catch(x){}};
 
 // ---------- Telegram ----------
+// Токен, Chat ID і Group ID сховано: підказка в полі показує стан — «…19bk (Дані задано)» або «Очікує даних».
+// Порожнє поле нічого не змінює, 0 у полі групи прибирає групу
+const tgKeys=['chat_id','group_id'];
+let tgIds={};
+function tgState(k,v){$(k).placeholder=v?'…'+v.slice(-4)+' (Дані задано)':'Очікує даних';}
 async function loadTg(){
- try{const t=await api('/api/telegram');
-  $('token').placeholder=t.token_hint?('…'+t.token_hint+' (порожньо — не змінювати)'):'вставте токен від @BotFather';
-  $('chat_id').value=t.chat_id;$('group_id').value=t.group_id;}catch(e){}
+ try{tgIds=await api('/api/telegram');tgState('token',tgIds.token_hint);
+  tgKeys.forEach(k=>{$(k).value='';tgState(k,tgIds[k]);});$('chat_id').required=!tgIds.chat_id;}catch(e){}
 }
 $('tgf').onsubmit=async e=>{e.preventDefault();
- try{const j=await api('/api/telegram',new FormData(e.target));
-  if(j.ok){$('token').value='';msg('tgm','Збережено ✅ Натисніть «Перевірити зв\'язок зараз»',true);loadTg();refresh();}else msg('tgm',j.error,false);}catch(x){}
+ // Збережених ID сторінка не отримала — порожнє поле стерло б їх
+ if(tgIds.chat_id===undefined){msg('tgm','Збережені налаштування не завантажено — оновіть сторінку',false);return;}
+ const d=new FormData(e.target);
+ tgKeys.forEach(k=>{if(!$(k).value.trim())d.set(k,tgIds[k]||'');});   // порожнє — лишити як є
+ if($('group_id').value.trim()==='0')d.set('group_id','');
+ try{const j=await api('/api/telegram',d);
+  if(j.ok){$('token').value='';msg('tgm','Збережено ✅ Натисніть «Перевірити зв\'язок»',true);loadTg();refresh();}else msg('tgm',j.error,false);}catch(x){}
 };
 $('tgchk').onclick=async()=>{try{const j=await api('/api/telegram/check',{});
  if(!j.ok){msg('tgm',j.error,false);return;}
