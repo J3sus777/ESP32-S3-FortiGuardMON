@@ -3015,6 +3015,7 @@ static int64_t s_rep_last_ts = 0;            // коли надіслано ос
 static std::atomic<bool> s_rep_busy{false};   // звіт, запит версії або звірка з CISA KEV: кеш s_rcache — без м'ютекса, FortiGuard — по черзі
 static std::atomic<bool> s_ver_busy{false};   // зайнято саме запитом версії або звіркою
 static int64_t s_rep_retry_ms = 0;
+static char s_rep_chat[24];
 static RepKind s_rep_kind = kRepFull;
 static bool s_rep_sched = false;
 // Доставка звіту (під Guard): частини — окремі повідомлення черги з refs = {номер звіту}. rep_ts / rep_key
@@ -3242,7 +3243,8 @@ static void rep_send(const char *text, uint8_t kb = 0)
         s_rd.parts++;   // до постановки: колбек може спрацювати раніше, ніж ми повернемося
     }
     TgSendOpts o;
-    o.targets = kTgAll;   // хто б не замовив звіт — власнику і в групу
+    o.chat = s_rep_chat[0] ? s_rep_chat : nullptr;
+    o.targets = kTgAll;
     o.html = text;
     o.kb = kb;
     {
@@ -3601,7 +3603,7 @@ static void report_task(void *)
     vTaskDelete(nullptr);
 }
 
-static RepReq rep_start(RepKind kind, bool sched)
+static RepReq rep_start(const char *chat, RepKind kind, bool sched)
 {
     if (!auth_has_reppw()) {   // без пароля звіту звіт не надсилається нікому (див. report_request)
         return kRepReqNoPw;
@@ -3619,6 +3621,7 @@ static RepReq rep_start(RepKind kind, bool sched)
             return s_ver_busy ? kRepReqVerBusy : kRepReqBusy;
         }
     }
+    util_copy(s_rep_chat, sizeof(s_rep_chat), chat ? chat : "");
     s_rep_kind = kind;
     s_rep_sched = sched;
     if (xTaskCreate(report_task, "report", cfg::kRepStack, nullptr, 3, nullptr) != pdPASS) {
@@ -3628,7 +3631,7 @@ static RepReq rep_start(RepKind kind, bool sched)
     return kRepReqOk;
 }
 
-RepReq report_request(RepKind kind) { return rep_start(kind, false); }
+RepReq report_request(const char *chat, RepKind kind) { return rep_start(chat, kind, false); }
 
 // ---------------------------------------------------------------------------
 // Вразливості версії: «FortiOS 6.0.12» у чаті. Дані відкриті, версію написав сам користувач — без пароля звіту.
@@ -4388,7 +4391,7 @@ void report_tick()
     if (now < tg || rep_key(r.freq, tg) == last) {
         return;
     }
-    rep_start(kRepFull, true);
+    rep_start(nullptr, kRepFull, true);
 }
 
 void report_get_settings(ReportSettings *out)

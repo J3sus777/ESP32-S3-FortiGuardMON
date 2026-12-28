@@ -407,13 +407,15 @@ void health_summary_text(char *buf, size_t size)
 static void summary_src(int i, char *buf, size_t size)
 {
     const SrcState &s = s_st[i];
+    const char *site = kSrc[i].site ? kSrc[i].site : kSrc[i].url;   // назва — посилання, як на вкладці «Стан»
     char last[24] = "";
     if (s.last_ok) {
         util_fmt_datetime(s.last_ok, last, sizeof(last));
     }
     if (!src_bad(i)) {
         // Один рядок на джерело: джерел сім, а /system має вміститися в ліміт Telegram
-        util_append(buf, size, "%s %s%s%s\n", last[0] ? "✅" : "⏳", kSrc[i].name, last[0] ? " · " : "", last);
+        util_append(buf, size, "%s <a href=\"%s\">%s</a>%s%s\n", last[0] ? "✅" : "⏳", site, kSrc[i].name,
+                    last[0] ? " · " : "", last);
     } else {
         char since[24];
         char e[200] = "";
@@ -421,7 +423,7 @@ static void summary_src(int i, char *buf, size_t size)
         if (src_err(i)[0]) {
             util_html_escape(e, sizeof(e), src_err(i));
         }
-        util_append(buf, size, "%s\n❌ %s з %s%s%s%s%s\n", kSrc[i].name,
+        util_append(buf, size, "<a href=\"%s\">%s</a>\n❌ %s з %s%s%s%s%s\n", site, kSrc[i].name,
                     s_fmt[i].alerted ? "формат не розпізнається" : "збій", since, e[0] ? " · " : "", e,
                     last[0] ? " · востаннє отримано " : "", last);
     }

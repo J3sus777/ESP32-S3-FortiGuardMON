@@ -117,10 +117,10 @@ int psirt_test_rev(int) { return 0; }
 void report_filter_text(char *buf, size_t size) { util_copy(buf, size, "RF"); }
 void report_status_text(char *buf, size_t size, bool) { util_copy(buf, size, "МЕНЮ ЗВІТУ"); }
 
-static std::vector<std::string> g_rep;   // замовлені звіти: вид
-RepReq report_request(RepKind kind)
+static std::vector<std::string> g_rep;   // замовлені звіти: "чат:вид"
+RepReq report_request(const char *chat, RepKind kind)
 {
-    g_rep.push_back(kind == kRepFull ? "full" : kind == kRepLow ? "low" : kind == kRepUpdate ? "update" : "high");
+    g_rep.push_back(std::string(chat) + (kind == kRepFull ? ":full" : kind == kRepLow ? ":low" : kind == kRepUpdate ? ":update" : ":high"));
     return kRepReqOk;
 }
 
@@ -475,13 +475,13 @@ static void check_report(const char *chat, const char *who)
     CHECK(m && m->data == (std::vector<std::string>{"r:f", "r:h", "r:l", "r:u"}));
     const int64_t menu = m ? m->id : 0;
     press(chat, who, "r:f", menu);
-    CHECK(g_rep == std::vector<std::string>{"full"});
+    CHECK(g_rep == std::vector<std::string>{std::string(chat) + ":full"});
     CHECK_EQ_INT(sent(chat, "⏳ Формую повний звіт вразливостей…"), 1);
     press(chat, who, "r:h", menu);
     press(chat, who, "r:l", menu);
     press(chat, who, "r:u", menu);
     CHECK_EQ_INT(g_rep.size(), 4);
-    CHECK(!g_rep.empty() && g_rep.back() == "update");
+    CHECK(!g_rep.empty() && g_rep.back() == std::string(chat) + ":update");
     CHECK_EQ_INT(sent(chat, "⏳ Формую короткий звіт…"), 1);
     CHECK_EQ_INT(sent_total(other), 0);
 }
@@ -828,7 +828,7 @@ static void test_system_health()
     reset();
     std::vector<char> b(cfg::kTgMsgSize);
     build_system(b.data(), b.size());
-    CHECK(strstr(b.data(), "\n🩺 <b>Health:</b>\n✅ <b>Проблем не виявлено</b>\n\n<b>Other</b>\n✅ Документація\n"
+    CHECK(strstr(b.data(), "\n❤️ <b>Health:</b>\n✅ <b>Проблем не виявлено</b>\n\n<b>Other</b>\n✅ Документація\n"
                            "✅ Прошивка плати 1.3.0 · Актуальна прошивка\n\n") != nullptr);
 }
 

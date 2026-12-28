@@ -1727,14 +1727,14 @@ static void build_system(char *buf, size_t size)
         free(sec);
     }
     // Стан джерел даних — як на вкладці «Стан» у веб-інтерфейсі
-    char *h = static_cast<char *>(ps_alloc(2816));
+    char *h = static_cast<char *>(ps_alloc(3584));
     if (h) {
-        health_summary_text(h, 2816);
-        char ol[192];
+        health_summary_text(h, 3584);
+        char ol[320];
         ota_health_line(ol, sizeof(ol));   // останній рядок групи Other
         char tl[512];
         telegram_status_text(tl, sizeof(tl));
-        appendf(buf, size, &o, "🩺 <b>Health:</b>\n%s\n%s\n\n%s\n\n", h, ol, tl);
+        appendf(buf, size, &o, "❤️ <b>Health:</b>\n%s\n%s\n\n%s\n\n", h, ol, tl);
         free(h);
     }
     if (web_server_enabled()) {
@@ -1813,14 +1813,14 @@ struct TgCtx {
 
 static constexpr const char *kPrevBusy = "⏳ Попередній запит ще виконується — зачекайте.";
 
-static void report_reply(RepKind kind, char *buf, size_t size)
+static void report_reply(const TgCtx &c, RepKind kind, char *buf, size_t size)
 {
     if (!auth_has_reppw()) {
         snprintf(buf, size, "❌ Звіт недоступний, причина: не задано пароль звіту. Задайте його у веб-інтерфейсі "
                             "(вкладка «Безпека»).");
         return;
     }
-    switch (report_request(kind)) {
+    switch (report_request(c.chat, kind)) {
     case kRepReqOk:
         snprintf(buf, size, "⏳ Формую %s…", kind == kRepFull     ? "повний звіт вразливостей"
                                             : kind == kRepLow    ? "перелік вразливостей Medium та Low"
@@ -1889,7 +1889,8 @@ static int run_action(TgAct act, int arg, const TgCtx &c, char *buf, size_t size
     case kActReport:
     case kActReportLow:
     case kActReportUpd:
-        report_reply(act == kActReportFull  ? kRepFull
+        report_reply(c,
+                     act == kActReportFull  ? kRepFull
                      : act == kActReportLow ? kRepLow
                      : act == kActReportUpd ? kRepUpdate
                                             : kRepHigh,

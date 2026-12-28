@@ -95,7 +95,6 @@ struct Msg {
     std::string chat;    // конкретний чат ("" — власнику і в групу)
     uint8_t kb;
     uint32_t temp;
-    uint8_t targets;
 };
 static std::vector<Msg> g_tg;                  // надіслані повідомлення
 static std::map<int, TgDoneCb> g_tg_cb;
@@ -190,7 +189,7 @@ bool telegram_send_ex(const TgSendOpts &o)
         g_tg_room--;
     }
     g_tg.push_back({o.html, o.origin, std::vector<uint32_t>(o.refs, o.refs + o.nrefs),
-                    o.chat ? o.chat : "", o.kb, o.temp, o.targets});
+                    o.chat ? o.chat : "", o.kb, o.temp});
     if (!g_tg_later) {
         tg_deliver();
     }
@@ -1814,9 +1813,9 @@ static void test_version_answer()
     s_rep_busy = true;
     CHECK(!psirt_ver_request("77", kFortiOS, 0, "7.4.8"));
     s_ver_busy = true;
-    CHECK_EQ_INT(report_request(kRepHigh), kRepReqVerBusy);
+    CHECK_EQ_INT(report_request("77", kRepHigh), kRepReqVerBusy);
     s_ver_busy = false;
-    CHECK_EQ_INT(report_request(kRepHigh), kRepReqBusy);
+    CHECK_EQ_INT(report_request("77", kRepHigh), kRepReqBusy);
     s_rep_busy = false;
 }
 
@@ -1926,7 +1925,7 @@ static std::string run_report(RepKind kind)
 {
     g_tg.clear();
     g_tg_done = 0;
-    CHECK_EQ_INT(report_request(kind), kRepReqOk);
+    CHECK_EQ_INT(report_request("77", kind), kRepReqOk);
     return all_text();
 }
 
@@ -1957,7 +1956,7 @@ static void test_brief_exact()
         "\n<b>FortiPAM 1.9.3</b>\n"
         "❌ Не вдалося отримати дані з fortiguard.fortinet.com\n";
     CHECK_EQ_STR(run_report(kRepUpdate), want);
-    CHECK(g_tg.size() == 1 && g_tg[0].temp && !g_tg[0].kb && g_tg[0].chat.empty() && g_tg[0].targets == kTgAll);
+    CHECK(g_tg.size() == 1 && g_tg[0].temp && !g_tg[0].kb && g_tg[0].chat == "77");
     CHECK_EQ_STR(brief_of(run_report(kRepHigh)), want);
     // Кнопка: ті самі сторінки, що й для Critical/High, — з кешу
     const size_t urls = g_urls.size();
@@ -2044,7 +2043,7 @@ static void test_report_full()
 {
     set_report();
     g_beats = 0;
-    CHECK_EQ_INT(report_request(kRepFull), kRepReqOk);
+    CHECK_EQ_INT(report_request("77", kRepFull), kRepReqOk);
     const std::string t = all_text();
     CHECK_EQ_INT(count(t, "\">FG-IR-"), 140);
     std::set<std::string> ids;
@@ -2061,16 +2060,16 @@ static void test_report_full()
     CHECK(cut != std::string::npos && t.rfind("🔴 <a") < cut && t.rfind("🟠 <a") < cut && t.find("🟡 <a") > cut && t.find("🟢 <a") > cut);
     CHECK(g_beats >= 12);
     for (const Msg &m : g_tg) {
-        CHECK(m.temp && m.kb == 0 && m.chat.empty() && m.targets == kTgAll);
+        CHECK(m.temp && m.kb == 0 && m.chat == "77");
     }
     // Половини окремо — разом те саме, що й повний; кнопка — лише під Critical/High
     const std::vector<Msg> full = g_tg;
     g_tg.clear();
     g_tg_done = 0;
-    report_request(kRepHigh);
+    report_request("77", kRepHigh);
     CHECK(!g_tg.empty() && g_tg.back().kb == kTgKbReportLow);
-    report_request(kRepLow);
-    report_request(kRepUpdate);
+    report_request("77", kRepLow);
+    report_request("77", kRepUpdate);
     CHECK_EQ_STR(all_text(), t);
     CHECK_EQ_INT(g_tg.size(), full.size());
 }
@@ -2081,7 +2080,7 @@ static void test_report_no_minor()
     memset(s_rep.ver, 0, sizeof(s_rep.ver));
     util_copy(s_rep.ver[kFortiWeb], sizeof(s_rep.ver[0]), "8.0.5");
     set_list("FortiWeb", "8.0.5", make_rows("13", 2, 3, 0, 0));
-    report_request(kRepFull);
+    report_request("77", kRepFull);
     std::string t = all_text();
     CHECK_EQ_INT(g_tg.size(), 2);   // Critical/High і короткий
     CHECK(has(t, "\n✅ Medium та Low відсутні\n") && !has(t, "📋"));
@@ -2090,7 +2089,7 @@ static void test_report_no_minor()
     g_tg_done = 0;
     util_copy(s_rep.ver[kFortiSiem], sizeof(s_rep.ver[0]), "7.5.1");
     g_http_fail.insert(list_url("FortiSIEM", "7.5.1", 1));
-    report_request(kRepFull);
+    report_request("77", kRepFull);
     CHECK_EQ_INT(count(all_text(), "📋"), 1);
 }
 
@@ -2099,7 +2098,7 @@ static void test_report_failed_version()
     set_report();
     const std::string bad = list_url("FortiWeb", "8.0.5", 1), part = list_url("FortiOS", "7.4.8", 3);
     g_http_fail = {bad, part};
-    report_request(kRepFull);
+    report_request("77", kRepFull);
     std::string t = all_text();
     CHECK_EQ_INT(count(t, "<b>FortiWeb 8.0.5</b>\n❌ Не вдалося отримати дані"), 3);   // обидві половини і короткий
     CHECK_EQ_INT(count(t, "перелік може бути неповним"), 3);
@@ -2109,7 +2108,7 @@ static void test_report_failed_version()
     g_http_fail.clear();
     g_tg.clear();
     g_tg_done = 0;
-    report_request(kRepFull);
+    report_request("77", kRepFull);
     t = all_text();
     CHECK(!has(t, "❌") && !has(t, "неповним"));
     CHECK_EQ_INT(count(t, "\">FG-IR-"), 140);
@@ -2129,7 +2128,7 @@ static void test_report_bad_page()
         set_list("FortiOS", "7.4.8", make_rows("11", 4, 5, 15, 15));
         const std::string good = g_web[p2];
         g_web[p2] = "<html>Just a moment…</html>";
-        report_request(kind);
+        report_request("77", kind);
         CHECK_EQ_INT(count(all_text(), mark), kind == kRepFull ? 3 : 1);   // повний — у половинах і в короткому
         CHECK(has(all_text(), "Вразливостей: 15 "));
         CHECK_EQ_INT(std::count(g_urls.begin(), g_urls.end(), p2), 1);
@@ -2137,7 +2136,7 @@ static void test_report_bad_page()
         g_web[p2] = good;   // наступний звіт пробує знову
         g_tg.clear();
         g_tg_done = 0;
-        report_request(kind);
+        report_request("77", kind);
         CHECK(!has(all_text(), mark) && has(all_text(), "Вразливостей: 39 "));
         CHECK_EQ_INT(std::count(g_urls.begin(), g_urls.end(), p2), 2);
     }
@@ -2158,13 +2157,13 @@ static void test_report_cache_age()
 {
     // Кеш, що застарів би між половинами, служить до кінця звіту; після 30 хв — нове завантаження
     set_report();
-    report_request(kRepFull);
+    report_request("77", kRepFull);
     const size_t n = g_urls.size();
     g_timer_us += 29LL * 60 * 1000000;
-    report_request(kRepFull);
+    report_request("77", kRepFull);
     CHECK_EQ_INT(g_urls.size(), n);
     g_timer_us += 2LL * 60 * 1000000;
-    report_request(kRepFull);
+    report_request("77", kRepFull);
     CHECK_EQ_INT(g_urls.size(), 2 * n);
 }
 
@@ -2897,14 +2896,14 @@ static void test_kev_check_busy()
     s_rep_busy = false;
     g_on_http = [](const std::string &u) {
         if (has(u, "&version=") && g_kev_req < 0) {
-            g_kev_req = report_request(kRepHigh);
+            g_kev_req = report_request("77", kRepHigh);
         }
     };
     psirt_kev_check();
     g_on_http = nullptr;
     CHECK_EQ_INT(g_kev_req, kRepReqVerBusy);
     CHECK_EQ_INT(g_tg.size(), 1);
-    CHECK_EQ_INT(report_request(kRepHigh), kRepReqOk);
+    CHECK_EQ_INT(report_request("77", kRepHigh), kRepReqOk);
     // Каталог порожній — чекати
     kev_set();
     g_nvs.erase("kev");
