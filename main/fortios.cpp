@@ -1650,7 +1650,7 @@ static void update_eol()
 }
 
 // ---------------------------------------------------------------------------
-// Нагадування про кінець підтримки (End of Support) гілок введених версій обладнання — лише власнику
+// Нагадування про кінець підтримки (End of Support) гілок введених версій обладнання — власнику і в групу
 // ---------------------------------------------------------------------------
 struct EolSent {       // NVS "eol_sent"
     uint8_t prod;      // Product; kEolNoProd — порожній запис (ключ є, гілок немає)
@@ -1823,7 +1823,7 @@ static void eol_remind(char *text)
     }
     TgSendOpts o;
     o.html = text;
-    o.targets = kTgOwner;   // версії обладнання — не для групи
+    o.targets = kTgAll;
     o.wait_ms = cfg::kTgEnqueueWaitMs;
     o.origin = kTgOrigEol;
     o.refs = refs;

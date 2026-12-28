@@ -453,7 +453,7 @@ static std::string eol_days(int days, int reboot_every, int step = 1)
             if (m.origin != kTgOrigEol) {
                 continue;
             }
-            CHECK_EQ_INT(m.targets, kTgOwner);
+            CHECK_EQ_INT(m.targets, kTgAll);
             const std::string head = "📅 <b>Кінець підтримки гілок вашого обладнання</b>\n• ";
             CHECK_EQ_INT(m.text.find(head), 0);
             o += day() + " " + m.text.substr(head.size());
