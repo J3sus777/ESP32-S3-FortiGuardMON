@@ -3651,6 +3651,7 @@ static void ver_send(const char *chat, const char *html)
     o.chat = chat;
     o.html = html;
     o.wait_ms = cfg::kTgEnqueueWaitMs;
+    o.origin = kTgOrigVer;
     if (!telegram_send_ex(o)) {
         ESP_LOGW(TAG, "Вразливості версії: відповідь не поставлено в чергу Telegram");
     }
@@ -3685,8 +3686,7 @@ static void ver_answer(const VerReq &q, ListScan *s, Recent *all, char *blk)
         return;
     }
     if (!n) {
-        snprintf(blk, cfg::kTgMsgSize,
-                 "За даними FortiGuard, для %s %s вразливостей немає. Перевірте, чи правильно вказано версію.", name, q.ver);
+        snprintf(blk, cfg::kTgMsgSize, "За даними FortiGuard для версії %s %s вразливостей не знайдено.", name, q.ver);
         ver_send(q.chat, blk);
         return;
     }
@@ -3725,6 +3725,8 @@ static void ver_task(void *)
     s_rep_busy = false;
     vTaskDelete(nullptr);
 }
+
+bool psirt_busy() { return s_rep_busy; }
 
 bool psirt_ver_request(const char *chat, int prod, uint8_t plat, const char *ver)
 {

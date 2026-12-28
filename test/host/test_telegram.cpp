@@ -110,6 +110,7 @@ bool psirt_ver_request(const char *chat, int prod, uint8_t plat, const char *ver
     g_ver.push_back(std::string(chat) + ":" + kProducts[prod].name + ":" + std::to_string(plat) + ":" + ver);
     return true;
 }
+bool psirt_busy() { return g_ver_busy; }
 bool psirt_test_burst(int) { return true; }
 int psirt_test_forget(int) { return 0; }
 int psirt_test_rev(int) { return 0; }
@@ -346,6 +347,7 @@ static void tick(int seconds = 0)
                 has = false;
             }
         }
+        ver_tick();
         temp_tick();
         state_tick();
         rights_tick();
@@ -446,6 +448,9 @@ static void reset()
     s_grp_alerted = false;
     s_offset_synced = true;
     rights_reset();
+    memset(s_ver_st, 0, sizeof(s_ver_st));
+    g_ver.clear();
+    g_ver_busy = false;
     g_rep.clear();
     g_pw = kPw;
     g_pw_fails = 0;
@@ -566,6 +571,9 @@ static void test_pin()
     CHECK_EQ_INT(sent_total(kOwner), 0);
 }
 
+static const char *const kVerHintText = "Для отримання інформації про вразливості надішліть версію прошивки";
+static const char *const kWait = "⏳ Попередній запит ще виконується — зачекайте.";
+
 static void test_version()
 {
     reset();
@@ -587,8 +595,168 @@ static void test_version()
     say(kGroup, kAnna, "FortiOS 6.0.12");
     CHECK_EQ_INT(sent(kGroup, "⏳ Попередній запит ще виконується — зачекайте."), 1);
     g_ver_busy = false;
+    tick(5);
+    CHECK_EQ_INT(sent(kGroup, kVerHintText), 1);
     dm(kOwner, "/info");
     CHECK_EQ_INT(sent(kOwner, "🔎 Вразливості версії — напишіть продукт і версію, наприклад FortiOS 7.4.8"), 1);
+}
+
+// Пошук завершено: відповідь — у чергу, потім плата вільна (як ver_task)
+static void ver_done(const char *chat, const char *text)
+{
+    TgSendOpts o;
+    o.chat = chat;
+    o.html = text;
+    o.wait_ms = 1000;
+    o.origin = kTgOrigVer;
+    CHECK(telegram_send_ex(o));
+    g_ver_busy = false;
+}
+// Запит виконується як звичайний: пошук, відповідь — і нічого зайвого
+static void ver_plain(const char *chat, const char *who, const char *text)
+{
+    const size_t n = g_ver.size();
+    const int total = sent_total(chat);
+    say(chat, who, text);
+    CHECK_EQ_INT(g_ver.size(), n + 1);
+    g_ver_busy = true;
+    tick(5);
+    ver_done(chat, "ЗВИЧАЙНА");
+    tick(20);
+    CHECK_EQ_INT(sent_total(chat), total + 2);   // «Шукаю…» і відповідь
+    CHECK_EQ_INT(s_ver_q.load(), 0);
+}
+
+static void test_version_repeat()
+{
+    // Пошук триває: п'ять запитів від двох людей про різні версії
+    reset();
+    say(kGroup, kAnna, "FortiSIEM 7.6.1");
+    g_ver_busy = true;
+    const char *who = kBohdan;
+    for (const char *t : {"FortiSIEM 7.6.1", "FortiOS 7.4.8", "FortiSIEM 7.6.1", "FortiWeb 8.0.5", "FortiOS 7.4.8"}) {
+        say(kGroup, who, t);
+        who = who == kAnna ? kBohdan : kAnna;
+        tick(1);
+    }
+    CHECK_EQ_INT(g_ver.size(), 1);
+    CHECK_EQ_INT(sent(kGroup, "🔎 Шукаю"), 1);
+    CHECK_EQ_INT(sent(kGroup, kWait), 1);
+    tick(30);
+    CHECK_EQ_INT(sent_total(kGroup), 2);   // доки пошук триває, підказки немає
+    // Плата вільна, відповідь ще в черзі (пауза темпу групи): повтори не виконуються
+    s_last_sent_ms[1] = mono_ms();
+    ver_done(kGroup, "ВІДПОВІДЬ");
+    say(kGroup, kAnna, "FortiSIEM 7.6.1");
+    say(kGroup, kBohdan, "FortiOS 7.4.8");
+    CHECK_EQ_INT(s_ver_q.load(), 1);
+    CHECK_EQ_INT(sent_total(kGroup), 2);
+    // Відповідь доставлено — підказка в черзі: запити ще пропускаються
+    for (int i = 0; i < 10 && !sent(kGroup, "ВІДПОВІДЬ"); i++) {
+        tick(1);
+    }
+    CHECK(sent(kGroup, "ВІДПОВІДЬ") == 1 && !sent(kGroup, kVerHintText) && s_ver_st[1] == kVerHint);
+    say(kGroup, kAnna, "FortiSIEM 7.6.1");
+    tick(10);
+    CHECK_EQ_INT(g_ver.size(), 1);
+    CHECK_EQ_INT(sent_total(kGroup), 4);
+    CHECK(S.log.size() >= 2 && S.log.back().second.text == kVerHintText && S.log[S.log.size() - 2].second.text == "ВІДПОВІДЬ");
+    CHECK_EQ_INT(sent_total(kOwner), 0);
+    // Далі — як звичайний; підказка зникає через 30 хвилин, відповідь лишається
+    ver_plain(kGroup, kBohdan, "FortiOS 7.4.8");
+    g_timer_us += 1800LL * 1000000;
+    tick(5);
+    CHECK(!bot_msg(kGroup, kVerHintText) && !bot_msg(kGroup, kWait) && bot_msg(kGroup, "ВІДПОВІДЬ"));
+}
+
+// Повтор — лише коли пошук уже закінчився, а відповідь чекає в черзі
+static void test_version_queued()
+{
+    reset();
+    say(kGroup, kAnna, "FortiSIEM 7.6.1");
+    ver_done(kGroup, "ВІДПОВІДЬ");
+    for (int i = 0; i < 4; i++) {
+        say(kGroup, kBohdan, "FortiSIEM 7.6.1");
+    }
+    tick(20);
+    CHECK_EQ_INT(g_ver.size(), 1);
+    CHECK_EQ_INT(sent(kGroup, kWait), 1);
+    CHECK_EQ_INT(sent(kGroup, "ВІДПОВІДЬ"), 1);
+    CHECK_EQ_INT(sent(kGroup, kVerHintText), 1);
+    // Повторів не було — підказки немає
+    reset();
+    ver_plain(kGroup, kAnna, "FortiSIEM 7.6.1");
+    ver_plain(kOwner, kOwner, "FortiSIEM 7.6.1");
+    CHECK_EQ_INT(sent(kGroup, kVerHintText) + sent(kOwner, kVerHintText), 0);
+}
+
+// Група й чат власника — кожен зі своїм «зачекайте» і своєю підказкою: під час запиту і під час звіту
+static void test_version_chats()
+{
+    for (bool report : {false, true}) {
+        reset();
+        if (!report) {
+            say(kGroup, kAnna, "FortiSIEM 7.6.1");
+        }
+        g_ver_busy = true;   // запит групи або звіт
+        for (int i = 0; i < 3; i++) {
+            say(kGroup, kAnna, "FortiOS 7.4.8");
+            dm(kOwner, "FortiOS 7.4.8");
+            tick(2);
+        }
+        CHECK_EQ_INT(g_ver.size(), report ? 0 : 1);
+        CHECK(sent(kGroup, kWait) == 1 && sent(kOwner, kWait) == 1);
+        if (report) {
+            g_ver_busy = false;
+        } else {
+            ver_done(kGroup, "ВІДПОВІДЬ");
+        }
+        tick(20);
+        CHECK(sent(kGroup, kVerHintText) == 1 && sent(kOwner, kVerHintText) == 1);
+        CHECK(s_ver_st[0] == kVerFree && s_ver_st[1] == kVerFree && s_ver_q == 0);
+        ver_plain(kOwner, kOwner, "FortiOS 7.4.8");
+        ver_plain(kGroup, kAnna, "FortiOS 7.4.8");
+    }
+    // Чекав лише власник — у групу підказка не йде
+    reset();
+    g_ver_busy = true;
+    dm(kOwner, "FortiOS 7.4.8");
+    g_ver_busy = false;
+    tick(10);
+    CHECK(sent(kOwner, kVerHintText) == 1 && sent_total(kGroup) == 0);
+}
+
+// Черга Telegram повна: лічильник повертається, запити не блокуються назавжди
+static void test_version_queue_full()
+{
+    reset();
+    g_ver_busy = true;
+    say(kGroup, kAnna, "FortiOS 7.4.8");
+    g_ver_busy = false;
+    int n = 0;
+    while (enqueue(nullptr, kTgOwner, "інше")) {
+        n++;
+    }
+    TgSendOpts o;
+    o.chat = kGroup;
+    o.html = "ВІДПОВІДЬ";
+    o.origin = kTgOrigVer;
+    for (uint32_t wait : {0u, 1000u}) {
+        o.wait_ms = wait;
+        CHECK(!telegram_send_ex(o));
+        CHECK_EQ_INT(s_ver_q.load(), 0);
+    }
+    ver_tick();   // підказку не поставлено — запити знову приймаються
+    CHECK(n > 0 && s_ver_q == 0 && s_ver_st[1] == kVerFree);
+    tick(3 * n);
+    CHECK_EQ_INT(sent(kGroup, kVerHintText), 0);
+    ver_plain(kGroup, kAnna, "FortiOS 7.4.8");
+    // Відповідь остаточно не доставлено (бота вилучили) — теж не блокує: лічильник зменшує msg_done()
+    TgMsg m = {};
+    m.origin = kTgOrigVer;
+    s_ver_q++;
+    msg_done(m);
+    CHECK_EQ_INT(s_ver_q.load(), 0);
 }
 
 // Повний звіт при 33 версіях: 70 частин у два чати — через 35 хв не лишилося жодної, видалення — не більше 5 за прохід
@@ -970,6 +1138,10 @@ int main()
         {"права бота: збій запиту", test_rights_errors},
         {"права бота: черга повна, нові налаштування", test_rights_queue_and_settings},
         {"«продукт версія» у чаті", test_version},
+        {"запит версії: повтори, поки бот шукає", test_version_repeat},
+        {"запит версії: повтори, поки відповідь у черзі", test_version_queued},
+        {"запит версії: група й чат власника, звіт", test_version_chats},
+        {"запит версії: черга Telegram повна", test_version_queue_full},
         {"тимчасові повідомлення довгого звіту", test_temp_many},
         {"автоочищення: строки, перезапуск, зміна часу", test_temp_ttl},
         {"автоочищення: без NTP", test_temp_no_ntp},
