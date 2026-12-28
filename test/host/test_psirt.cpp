@@ -360,6 +360,7 @@ static void reset()
     s_rep_retry_ms = 0;
     s_rep_last_key = 0;
     s_rep_last_ts = 0;
+    s_rep_parts = kRepPartAll;
     g_chunk = 1000;
     free(s_kev_sent);
     free(s_kev_fly);
@@ -2462,7 +2463,7 @@ static void test_report_clear()
     for (const char *bad : {"", "1", "4", "1441", "-5", "5.5", "abc", " 30", "4294967296", "00000000030"}) {
         err[0] = '\0';
         CHECK(!report_save_settings(in, err, sizeof(err), bad));
-        CHECK_EQ_STR(err, "Автоочищення звіту — від 5 до 1440 хвилин або 0, щоб вимкнути");
+        CHECK_EQ_STR(err, "Автоочищення звіту — від 5 до 1440 хвилин");
         CHECK(g_nvs["rep_set"] == old && !g_nvs.count("rep_clr") && s_rep.hour == 0 && s_rep_clear == 30);
     }
     in.hour = 24;
@@ -2505,6 +2506,137 @@ static void test_report_clear()
     CHECK(psirt_ver_request("77", kFortiOS, 0, "7.4.8"));
     CHECK(!g_tg.empty() && g_tg[0].temp == 0);
     s_rep_clear = cfg::kRepClearDefaultMin;
+}
+
+// Які частини звіту надіслано: H — Critical/High, L — Medium/Low, B — «Потребує оновлення»
+static std::string rep_parts()
+{
+    std::string o;
+    for (const Msg &m : g_tg) {
+        const char *p = !m.text.rfind("📊", 0) ? "H" : !m.text.rfind("📋", 0) ? "L" : !m.text.rfind("<b>Потребує оновлення</b>", 0) ? "B" : "";
+        o += p;   // продовження довгої частини — без заголовка
+    }
+    return o;
+}
+
+static void test_report_parts()
+{
+    const struct {
+        uint8_t on;
+        const char *sched, *full;
+    } k[] = {{kRepPartAll, "HLB", "HLB"}, {kRepPartFull, "HL", "HL"}, {kRepPartBrief, "B", "HLB"}, {0, "", "HL"}};
+    for (const auto &c : k) {
+        set_report();
+        s_rep_parts = c.on;
+        report_tick();
+        CHECK_EQ_STR(rep_parts(), c.sched);
+        CHECK_EQ_INT(g_nvs.count("rep_key"), c.on ? 1 : 0);
+        CHECK(!c.on == g_tg.empty() && !s_rep_retry_ms);
+        CHECK_EQ_INT(has(rep_js(), "\"next\":\"⚠️ вимкнено обидві версії звіту\""), !c.on);
+        run_report(kRepFull);
+        CHECK_EQ_STR(rep_parts(), c.full);
+        run_report(kRepUpdate);
+        CHECK_EQ_STR(rep_parts(), "B");
+        run_report(kRepHigh);
+        CHECK_EQ_STR(rep_parts(), "H");
+        run_report(kRepLow);
+        CHECK_EQ_STR(rep_parts(), "L");
+    }
+}
+
+static void test_report_parts_save()
+{
+    set_report();
+    char err[160];
+    storage_set_blob("rep_set", &s_rep, sizeof(s_rep));   // NVS від 1.5.0: ключа rep_parts немає
+    s_rep_parts = 0;
+    report_load();
+    CHECK(has(rep_js(), "\"full\":true,\"brief\":true,"));
+    for (uint32_t bad : {4u, 255u, 256u, 0xFFFFFFFFu}) {
+        storage_set_u32("rep_parts", bad);
+        s_rep_parts = 0;
+        report_load();
+        CHECK_EQ_INT(s_rep_parts, kRepPartAll);
+    }
+    for (int parts = 0; parts <= kRepPartAll; parts++) {
+        CHECK(report_save_settings(s_rep, err, sizeof(err), nullptr, parts));
+        s_rep_parts = 77;
+        report_load();   // перезапуск
+        CHECK_EQ_INT(s_rep_parts, parts);
+        CHECK(has(rep_js(), std::string("\"full\":") + (parts & 1 ? "true" : "false") + ",\"brief\":" + (parts & 2 ? "true" : "false") + ","));
+        CHECK(report_save_settings(s_rep, err, sizeof(err)));         // сторінка, відкрита до оновлення
+        CHECK(report_save_settings(s_rep, err, sizeof(err), "45"));
+        CHECK_EQ_INT(s_rep_parts, parts);
+        CHECK(!report_save_settings(s_rep, err, sizeof(err), "4", kRepPartAll - parts));   // помилка — не змінюється нічого
+        CHECK_EQ_INT(s_rep_parts, parts);
+        uint32_t v = 77;
+        CHECK(storage_get_u32("rep_parts", &v) == ESP_OK && v == static_cast<uint32_t>(parts));
+    }
+    CHECK_EQ_INT(g_nvs["rep_set"].size(), 1 + 11 * 40 + 4);   // як у 1.5.0: після відкату вона його прочитає
+    // Обидві було вимкнено, час на сьогодні минув — перший звіт наступного разу
+    for (int parts : {1, 2, 3}) {
+        set_report();
+        CHECK(report_save_settings(s_rep, err, sizeof(err), nullptr, 0));
+        report_tick();
+        CHECK(report_save_settings(s_rep, err, sizeof(err), nullptr, parts));
+        report_tick();
+        CHECK(g_tg.empty() && g_nvs.count("rep_key") == 1);
+        s_rep_last_key = 0;   // наступний період
+        report_tick();
+        CHECK(!g_tg.empty());
+    }
+    // Була ввімкнена хоча б одна — розклад не зсувається
+    for (int was : {1, 2, 3}) {
+        for (int parts : {1, 2, 3}) {
+            set_report();
+            CHECK(report_save_settings(s_rep, err, sizeof(err), nullptr, was));
+            s_rep_last_key = 0;
+            CHECK(report_save_settings(s_rep, err, sizeof(err), nullptr, parts));
+            CHECK_EQ_INT(s_rep_last_key, 0);
+            report_tick();
+            CHECK_EQ_STR(rep_parts(), parts == 1 ? "HL" : parts == 2 ? "B" : "HLB");
+        }
+    }
+}
+
+// Час автоочищення не губиться, поки його вимкнено
+static void test_report_clear_min()
+{
+    set_report();
+    char err[160];
+    storage_set_blob("rep_set", &s_rep, sizeof(s_rep));
+    CHECK(report_save_settings(s_rep, err, sizeof(err), "45"));
+    CHECK(has(rep_js(), "\"clear\":45,\"clear_min\":45,"));
+    CHECK(report_save_settings(s_rep, err, sizeof(err), "0"));
+    CHECK(has(rep_js(), "\"clear\":0,\"clear_min\":45,"));
+    s_rep_clear = s_rep_clear_min = 77;
+    report_load();   // перезапуск
+    CHECK(has(rep_js(), "\"clear\":0,\"clear_min\":45,"));
+    CHECK(report_save_settings(s_rep, err, sizeof(err), "0"));   // ще раз без змін
+    CHECK(has(rep_js(), "\"clear\":0,\"clear_min\":45,"));
+    // NVS від 1.5.0: лише rep_clr
+    g_nvs.erase("rep_clm");
+    storage_set_u32("rep_clr", 45);
+    report_load();
+    CHECK(has(rep_js(), "\"clear\":45,\"clear_min\":45,"));
+    CHECK(report_save_settings(s_rep, err, sizeof(err), "0"));
+    report_load();
+    CHECK(has(rep_js(), "\"clear\":0,\"clear_min\":45,"));
+    // У 1.5.0 було вимкнено — типовий час; хибне значення — теж
+    for (uint32_t bad : {0u, 3u, 1441u}) {
+        storage_set_u32("rep_clm", bad);
+        report_load();
+        CHECK(has(rep_js(), "\"clear\":0,\"clear_min\":30,"));
+    }
+    g_nvs.erase("rep_clm");
+    report_load();
+    CHECK(has(rep_js(), "\"clear\":0,\"clear_min\":30,"));
+    // Після відкату час змінили в 1.5.0 — діє він, а не давній rep_clm
+    storage_set_u32("rep_clm", 90);
+    storage_set_u32("rep_clr", 60);
+    report_load();
+    CHECK(has(rep_js(), "\"clear\":60,\"clear_min\":60,"));
+    s_rep_clear = s_rep_clear_min = cfg::kRepClearDefaultMin;
 }
 
 // ---------------------------------------------------------------------------
@@ -2876,6 +3008,9 @@ int main()
         {"звірка з каталогом: звіт, черга", test_kev_check_busy},
         {"звірка з каталогом: 80 вразливостей", test_kev_check_many},
         {"автоочищення звіту: межі, збереження, види", test_report_clear},
+        {"автоочищення звіту: час, доки вимкнено", test_report_clear_min},
+        {"повна й коротка версії: що надсилається", test_report_parts},
+        {"повна й коротка версії: збереження, розклад", test_report_parts_save},
         {"версія: розбір повідомлення", test_version_parse},
         {"версія: відповідь, кеш, зайнято", test_version_answer},
         {"версія: довгий перелік — два повідомлення", test_version_long},

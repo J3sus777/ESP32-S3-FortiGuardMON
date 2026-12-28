@@ -830,8 +830,13 @@ static esp_err_t h_report_post(httpd_req_t *req)
         }
         clear = v;
     }
+    int parts = -1;   // те саме: перемикачів старої сторінки немає — не змінювати
+    char f[4], b[4];
+    if (form_get(body, "full", f, sizeof(f)) && form_get(body, "brief", b, sizeof(b))) {
+        parts = (atoi(f) ? kRepPartFull : 0) | (atoi(b) ? kRepPartBrief : 0);
+    }
     char err[160];
-    if (!report_save_settings(rs, err, sizeof(err), clear)) {
+    if (!report_save_settings(rs, err, sizeof(err), clear, parts)) {
         return json_err(req, "400 Bad Request", err);
     }
     return json_ok(req);

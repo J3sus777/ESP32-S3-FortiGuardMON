@@ -3001,14 +3001,16 @@ void psirt_init()
 
 // ===========================================================================
 // Загальний звіт вразливостей за версіями обладнання. Дані — список fortiguard.fortinet.com/psirt?product=X&version=V
-// (FortiGuard сам відбирає оголошення, що зачіпають версію): номер, назва, CVE, рівень. Плановий звіт — повний: спершу
-// Critical і High (+ рекомендована версія — найновіша в гілці), потім Medium і Low, наприкінці — короткий («Потребує
-// оновлення»: ті самі блоки без рядків вразливостей); за запитом — і кожна частина окремо.
+// (FortiGuard сам відбирає оголошення, що зачіпають версію): номер, назва, CVE, рівень. Повна версія звіту — спершу
+// Critical та High (+ рекомендована версія — найновіша в гілці), потім Medium та Low. Коротка — «Потребує оновлення»: ті
+// самі блоки без рядків вразливостей. Плановий звіт складається з увімкнених версій; за запитом — і кожна частина окремо.
 // ===========================================================================
 static_assert(sizeof(ReportSettings::ver[0]) == cfg::kRepVerLen, "kRepVerLen");
 
 static ReportSettings s_rep;                 // під Guard
 static uint32_t s_rep_clear = cfg::kRepClearDefaultMin;   // автоочищення звіту, хв (NVS "rep_clr"; 0 — вимкнено), під Guard
+static uint32_t s_rep_clear_min = cfg::kRepClearDefaultMin;   // останній заданий час — для поля, коли вимкнено (NVS "rep_clm"), під Guard
+static uint8_t s_rep_parts = kRepPartAll;    // ввімкнені версії звіту (NVS "rep_parts"), під Guard
 static uint32_t s_rep_last_key = 0;          // період останнього планового звіту (NVS "rep_key")
 static int64_t s_rep_last_ts = 0;            // коли надіслано останній звіт (NVS "rep_ts")
 static std::atomic<bool> s_rep_busy{false};   // звіт, запит версії або звірка з CISA KEV: кеш s_rcache — без м'ютекса, FortiGuard — по черзі
@@ -3403,9 +3405,15 @@ static bool rep_build(RepKind kind, bool sched)
     char today[16];
     util_fmt_date(time_now(), today, sizeof(today));
     bool ok_any = false, ok_all = true;
+    uint8_t on;
+    {
+        Guard g;
+        on = s_rep_parts;
+    }
+    const bool full = kind == kRepFull && (!sched || (on & kRepPartFull));   // за запитом — завжди
     // Critical/High, Medium/Low, короткий
-    bool part[3] = {kind == kRepFull || kind == kRepHigh, kind == kRepFull || kind == kRepLow,
-                    kind == kRepFull || kind == kRepUpdate};
+    bool part[3] = {full || kind == kRepHigh, full || kind == kRepLow,
+                    kind == kRepUpdate || (kind == kRepFull && (on & kRepPartBrief))};
     for (int h = 0; h < 3; h++) {
         if (!part[h]) {
             continue;
@@ -4359,18 +4367,20 @@ void report_tick()
     ReportSettings r;
     uint32_t last;
     bool awaiting;
+    uint8_t parts;
     {
         Guard g;
         r = s_rep;
+        parts = s_rep_parts;
         last = s_rep_last_key;
         awaiting = s_rd.await && s_rd.sched;   // плановий звіт ще доставляється
     }
     if (awaiting) {
         return;
     }
-    if (r.freq == kRepOff || !time_is_synced() || !g_have_ip || s_rep_busy || !auth_has_reppw() ||
+    if (r.freq == kRepOff || !parts || !time_is_synced() || !g_have_ip || s_rep_busy || !auth_has_reppw() ||
         !telegram_configured()) {
-        return;   // без пароля звіту або без Telegram плановий звіт не формується
+        return;   // без пароля звіту, без Telegram або з обома версіями вимкненими плановий звіт не формується
     }
     if (s_rep_retry_ms && esp_timer_get_time() / 1000 < s_rep_retry_ms) {
         return;
@@ -4396,7 +4406,7 @@ static bool rep_clear_ok(uint32_t min)
     return !min || (min >= cfg::kRepClearMinMin && min <= cfg::kRepClearMaxMin);
 }
 
-bool report_save_settings(const ReportSettings &in, char *err, size_t err_size, const char *clear)
+bool report_save_settings(const ReportSettings &in, char *err, size_t err_size, const char *clear, int parts)
 {
     uint32_t clr = 0;
     if (clear) {   // лише цифри: порожнє поле — не нуль, а помилка
@@ -4406,7 +4416,7 @@ bool report_save_settings(const ReportSettings &in, char *err, size_t err_size, 
         }
         clr = ok ? static_cast<uint32_t>(atoi(clear)) : 0;
         if (!ok || !rep_clear_ok(clr)) {
-            snprintf(err, err_size, "Автоочищення звіту — від %u до %u хвилин або 0, щоб вимкнути", (unsigned)cfg::kRepClearMinMin,
+            snprintf(err, err_size, "Автоочищення звіту — від %u до %u хвилин", (unsigned)cfg::kRepClearMinMin,
                      (unsigned)cfg::kRepClearMaxMin);
             return false;
         }
@@ -4426,17 +4436,28 @@ bool report_save_settings(const ReportSettings &in, char *err, size_t err_size, 
             return false;
         }
     }
+    uint32_t clm;
+    {
+        Guard g;
+        clm = clr ? clr : s_rep_clear_min;
+    }
     if (storage_set_blob("rep_set", &in, sizeof(in)) != ESP_OK ||
-        (clear && storage_set_u32("rep_clr", clr) != ESP_OK)) {
+        (clear && (storage_set_u32("rep_clr", clr) != ESP_OK || storage_set_u32("rep_clm", clm) != ESP_OK)) ||
+        (parts >= 0 && storage_set_u32("rep_parts", static_cast<uint32_t>(parts)) != ESP_OK)) {
         snprintf(err, err_size, "Не вдалося зберегти");
         return false;
     }
     Guard g;
     if (clear) {
         s_rep_clear = clr;
+        s_rep_clear_min = clm;
+    }
+    const bool was_off = !s_rep_parts;
+    if (parts >= 0) {
+        s_rep_parts = static_cast<uint8_t>(parts);
     }
     const bool sched_changed = in.freq != s_rep.freq || in.hour != s_rep.hour || in.minute != s_rep.minute ||
-                               in.wday != s_rep.wday || in.mday != s_rep.mday;
+                               in.wday != s_rep.wday || in.mday != s_rep.mday || (was_off && s_rep_parts);
     if (sched_changed && in.freq != kRepOff && time_is_synced()) {
         // Якщо час звіту в поточному періоді вже минув — перший плановий звіт у наступному (не надсилати одразу)
         const time_t now = time(nullptr);
@@ -4501,6 +4522,11 @@ static void report_load()
     uint32_t k = 0;
     s_rep_clear = storage_get_u32("rep_clr", &k) == ESP_OK && rep_clear_ok(k) ? k : cfg::kRepClearDefaultMin;
     k = 0;
+    const bool has_clm = storage_get_u32("rep_clm", &k) == ESP_OK && k && rep_clear_ok(k);
+    s_rep_clear_min = s_rep_clear ? s_rep_clear : has_clm ? k : cfg::kRepClearDefaultMin;
+    k = 0;
+    s_rep_parts = storage_get_u32("rep_parts", &k) == ESP_OK && k <= kRepPartAll ? static_cast<uint8_t>(k) : kRepPartAll;
+    k = 0;
     if (storage_get_u32("rep_key", &k) == ESP_OK) {
         s_rep_last_key = k;
     }
@@ -4520,16 +4546,20 @@ bool report_json(char *buf, size_t size)
     util_fmt_datetime(s_rep_last_ts, last, sizeof(last));
     char next[128];
     rep_next_str(rs, next, sizeof(next));
-    uint32_t clear;
+    uint32_t clear, clear_min;
+    uint8_t parts;
     {
         Guard g;
         clear = s_rep_clear;
+        clear_min = s_rep_clear_min;
+        parts = s_rep_parts;
     }
     int w = snprintf(buf, size,
-                     "{\"reppw\":%s,\"freq\":%u,\"hour\":%u,\"minute\":%u,\"wday\":%u,\"mday\":%u,\"clear\":%u,\"busy\":%s,\"last\":\"%s\","
-                     "\"next\":\"%s\",\"ver\":[",
+                     "{\"reppw\":%s,\"freq\":%u,\"hour\":%u,\"minute\":%u,\"wday\":%u,\"mday\":%u,\"clear\":%u,"
+                     "\"clear_min\":%u,\"full\":%s,\"brief\":%s,\"busy\":%s,\"last\":\"%s\",\"next\":\"%s\",\"ver\":[",
                      auth_has_reppw() ? "true" : "false", (unsigned)rs.freq, (unsigned)rs.hour, (unsigned)rs.minute, (unsigned)rs.wday, (unsigned)rs.mday,
-                     (unsigned)clear,
+                     (unsigned)clear, (unsigned)clear_min, (parts & kRepPartFull) ? "true" : "false",
+                     (parts & kRepPartBrief) ? "true" : "false",
                      s_rep_busy && !s_ver_busy ? "true" : "false", s_rep_last_ts ? last : "—", next);
     for (int p = 0; p < kProductCount && w > 0 && static_cast<size_t>(w) < size; p++) {
         char e[cfg::kRepVerLen * 2];
@@ -4636,13 +4666,19 @@ static void rep_next_str(const ReportSettings &rs, char *next, size_t size)
         util_copy(next, size, "⚠️ вимкнено — не задано пароль звіту (вкладка «Безпека»)");
         return;
     }
-    if (rs.freq == kRepOff || !time_is_synced()) {
-        return;
-    }
     uint32_t lk;
+    uint8_t parts;
     {
         Guard g;
         lk = s_rep_last_key;
+        parts = s_rep_parts;
+    }
+    if (rs.freq != kRepOff && !parts) {
+        util_copy(next, size, "⚠️ вимкнено обидві версії звіту");
+        return;
+    }
+    if (rs.freq == kRepOff || !time_is_synced()) {
+        return;
     }
     const time_t now = time(nullptr);
     time_t tg = rep_target(rs, now, 0);
