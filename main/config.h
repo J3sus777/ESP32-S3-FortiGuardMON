@@ -108,7 +108,7 @@ constexpr size_t kFosFeedMaxBytes = 512 * 1024;        // захист від н
 constexpr size_t kFosMaxItems = 160;                   // записів FortiOS у стрічці (зазвичай 10–20)
 constexpr size_t kFosKnownMax = 256;                   // історія вже відомих релізів (хеші)
 constexpr size_t kFosMaxBranches = 16;
-// Підсумок перевірки («Перевірити релізи», «Провести аналіз»), байтів: 11 продуктів по рядку (до ~250 байтів з помилкою
+// Підсумок перевірки («Перевірити релізи», «Пошук нових релізів»), байтів: 11 продуктів по рядку (до ~250 байтів з помилкою
 // docs.fortinet.com) і підсумок вразливостей. Буфери — у PSRAM
 constexpr size_t kFosSumLen = 3072;
 // FortiClient: Release Notes — kRnFctUrlPrefix + версія + "/windows-release-notes" тощо; гілки — docs.fortinet.com

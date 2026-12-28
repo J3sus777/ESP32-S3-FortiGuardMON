@@ -2586,8 +2586,7 @@ int psirt_run(char *summary, size_t size)
     } else if (fortios_n) {
         snprintf(summary, size, "Вразливості: нових за вашими фільтрами немає (поза фільтром: %d)", fortios_n);
     } else {
-        snprintf(summary, size, "Вразливості: нових для відстежуваних продуктів немає (нових вразливостей PSIRT: %d)",
-                 new_n);
+        util_copy(summary, size, "Вразливості: нових вразливостей не виявлено");
     }
     if (upd_n) {
         util_append(summary, size, "; оновлених — %d%s", upd_n, upd_queued < upd_n ? " (решта — наступного разу)" : "");
@@ -3389,7 +3388,7 @@ static bool rep_build(RepKind kind, bool sched)
         }
         return true;
     }
-    int minor_total = 0;   // Medium і Low у всіх версіях — для кнопки під звітом
+    int minor_total = 0;   // Medium та Low у всіх версіях — для кнопки під звітом
     ListScan *s = static_cast<ListScan *>(ps_alloc(sizeof(ListScan)));
     Recent *all = static_cast<Recent *>(ps_alloc(cfg::kRepMaxItems * sizeof(Recent)));
     char *msg = static_cast<char *>(ps_alloc(cfg::kTgMsgSize));
@@ -3575,9 +3574,9 @@ static void report_task(void *)
     const RepKind kind = s_rep_kind;
     const bool sched = s_rep_sched;
     ESP_LOGI(TAG, "Звіт вразливостей (%s, %s) — формую", kind == kRepFull     ? "повний"
-             : kind == kRepLow    ? "Medium і Low"
+             : kind == kRepLow    ? "Medium та Low"
              : kind == kRepUpdate ? "короткий"
-                                  : "Critical і High",
+                                  : "Critical та High",
              sched ? "плановий" : "на запит");
     {
         Guard g;

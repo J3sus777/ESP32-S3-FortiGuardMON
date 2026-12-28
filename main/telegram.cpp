@@ -1818,7 +1818,7 @@ static void report_reply(const TgCtx &c, RepKind kind, char *buf, size_t size)
     switch (report_request(c.chat, kind)) {
     case kRepReqOk:
         snprintf(buf, size, "⏳ Формую %s…", kind == kRepFull     ? "повний звіт вразливостей"
-                                            : kind == kRepLow    ? "перелік вразливостей Medium і Low"
+                                            : kind == kRepLow    ? "перелік вразливостей Medium та Low"
                                             : kind == kRepUpdate ? "короткий звіт"
                                                                  : "звіт вразливостей");
         break;
