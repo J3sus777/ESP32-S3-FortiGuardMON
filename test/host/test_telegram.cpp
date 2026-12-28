@@ -81,12 +81,12 @@ esp_err_t storage_erase(const char *key)
 }
 
 void health_task_beat(HealthTask) {}
-void health_summary_text(char *buf, size_t size) { util_copy(buf, size, ""); }
+void health_summary_text(char *buf, size_t size) { util_copy(buf, size, "✅ ПІДСУМОК\n\n<b>Other</b>\n✅ Документація"); }
 bool web_server_enabled() { return true; }
 bool web_server_set_enabled(bool) { return true; }
 bool ota_start(bool, const char *) { return true; }
 void ota_version_text(char *buf, size_t size) { util_copy(buf, size, "1.3.0"); }
-void ota_status_line(char *buf, size_t size) { util_copy(buf, size, ""); }
+void ota_health_line(char *buf, size_t size) { util_copy(buf, size, "✅ Прошивка плати 1.6.0 · Актуальна прошивка"); }
 void fortios_status_text(char *buf, size_t size) { util_copy(buf, size, "FW"); }
 void fortios_check_lines(char *buf, size_t size) { util_copy(buf, size, ""); }
 void fortios_filter_text(char *buf, size_t size) { util_copy(buf, size, "FF"); }
@@ -948,6 +948,23 @@ static void test_temp_report_off()
     }
 }
 
+// /system: блок «❤️ Health:», рядок прошивки плати — останній у групі Other, далі стан Telegram
+static void test_system_health()
+{
+    reset();
+    std::vector<char> b(cfg::kTgMsgSize);
+    build_system(b.data(), b.size());
+    const std::string t = b.data();
+    const std::string want = "\n❤️ <b>Health:</b>\n✅ ПІДСУМОК\n\n<b>Other</b>\n✅ Документація\n"
+                             "✅ Прошивка плати 1.6.0 · Актуальна прошивка\n\n";
+    const size_t p = t.find(want);
+    CHECK(p != std::string::npos);
+    char tl[512];
+    telegram_status_text(tl, sizeof(tl));
+    CHECK(tl[0] && p != std::string::npos && t.compare(p + want.size(), strlen(tl), tl) == 0);
+    CHECK(t.find("Прошивка плати") == t.rfind("Прошивка плати"));
+}
+
 int main()
 {
     g_nvs["tg_token"] = std::string("123456789:TEST-token") + '\0';
@@ -970,6 +987,7 @@ int main()
         {"права бота: збій запиту", test_rights_errors},
         {"права бота: черга повна, нові налаштування", test_rights_queue_and_settings},
         {"«продукт версія» у чаті", test_version},
+        {"/system: блок Health", test_system_health},
         {"тимчасові повідомлення довгого звіту", test_temp_many},
         {"автоочищення: строки, перезапуск, зміна часу", test_temp_ttl},
         {"автоочищення: без NTP", test_temp_no_ntp},

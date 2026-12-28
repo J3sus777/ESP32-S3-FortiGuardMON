@@ -1722,14 +1722,14 @@ static void build_system(char *buf, size_t size)
         free(sec);
     }
     // Стан джерел даних — як на вкладці «Стан» у веб-інтерфейсі
-    char *h = static_cast<char *>(ps_alloc(2560));
+    char *h = static_cast<char *>(ps_alloc(3584));
     if (h) {
-        health_summary_text(h, 2560);
-        char ol[128];
-        ota_status_line(ol, sizeof(ol));
+        health_summary_text(h, 3584);
+        char ol[320];
+        ota_health_line(ol, sizeof(ol));   // останній рядок групи Other
         char tl[512];
         telegram_status_text(tl, sizeof(tl));
-        appendf(buf, size, &o, "%s\n%s\n%s\n\n", h, tl, ol);
+        appendf(buf, size, &o, "❤️ <b>Health:</b>\n%s\n%s\n\n%s\n\n", h, ol, tl);
         free(h);
     }
     if (web_server_enabled()) {
