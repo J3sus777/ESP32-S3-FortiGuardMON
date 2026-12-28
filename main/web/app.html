@@ -73,9 +73,6 @@ nav button.on{background:#0f141a;color:#5ea8ff;opacity:1}
 .unit input{appearance:textfield;-moz-appearance:textfield;padding-right:44px}.unit input::-webkit-inner-spin-button{display:none}
 #rclrw{margin-bottom:6px;font-size:13px;font-weight:600}
 .off,.off .sw b{color:#5d6773}.off+.unit{opacity:.45}.off+.unit input{cursor:not-allowed}
-/* Сховане поле: «…19bk (Дані задано)» — кольором тексту, «Очікує даних» — напівпрозоре, як звичайна підказка */
-.given::placeholder{color:#e6e9ee;opacity:1}
-.eye{margin-left:8px;font-weight:400}
 label{font-size:13px;font-weight:600;color:#b4bcc8;display:block;margin-bottom:6px}
 input,select{width:100%;padding:12px 15px;margin-bottom:14px;box-sizing:border-box;border:1px solid #2f3a47;border-radius:8px;font-size:15px;outline:none;background:#11171f;color:#e6e9ee}
 input[type=checkbox]{width:auto;margin:0 8px 0 0;vertical-align:middle}
@@ -417,9 +414,9 @@ input:focus,select:focus{border-color:#5ea8ff;background:#141b24;box-shadow:0 0 
 <form id="tgf">
 <label>Токен бота</label>
 <input type="password" name="token" id="token" autocomplete="off" placeholder="…">
-<label>Власник (Chat ID)<a href="#" class="eye" data-i="chat_id" hidden>показати</a></label>
+<label>Власник (Chat ID)</label>
 <input type="text" name="chat_id" id="chat_id" inputmode="numeric" autocomplete="off" placeholder="…">
-<label>Груповий чат (Group ID, необов'язково)<a href="#" class="eye" data-i="group_id" hidden>показати</a></label>
+<label>Груповий чат (Group ID, необов'язково; 0 — прибрати)</label>
 <input type="text" name="group_id" id="group_id" inputmode="numeric" autocomplete="off" placeholder="…">
 <input type="submit" class="btn" value="ЗБЕРЕГТИ">
 </form>
@@ -973,25 +970,21 @@ $('pf').onsubmit=async e=>{e.preventDefault();
   msg('pm',j.ok?'Збережено ✅':j.error,j.ok);if(j.ok)loadPsirt(true);}catch(x){}};
 
 // ---------- Telegram ----------
-// Токен, Chat ID і Group ID сховано. Поле порожнє і показує стан: «…19bk (Дані задано)» або напівпрозоре «Очікує даних».
-// Порожнє поле нічого не змінює. «показати» вписує збережений ID у поле — там його можна виправити або стерти
-const tgKeys=['chat_id','group_id'],eye=k=>document.querySelector('.eye[data-i='+k+']');
+// Токен, Chat ID і Group ID сховано: підказка в полі показує стан — «…19bk (Дані задано)» або «Очікує даних».
+// Порожнє поле нічого не змінює, 0 у полі групи прибирає групу
+const tgKeys=['chat_id','group_id'];
 let tgIds={};
-function tgState(k,v){$(k).classList.toggle('given',!!v);$(k).placeholder=v?'…'+v.slice(-4)+' (Дані задано)':'Очікує даних';}
-function idShow(k,on){const e=$(k),a=eye(k),v=tgIds[k]||'';
- a.hidden=!v;a.dataset.on=on?'1':'';a.textContent=on?'приховати':'показати';
- if(on)e.value=e.value||v;else if(e.value===v)e.value='';
- e.required=k==='chat_id'&&(on||!v);tgState(k,on?'':v);}
-tgKeys.forEach(k=>eye(k).onclick=e=>{e.preventDefault();idShow(k,!eye(k).dataset.on);});
+function tgState(k,v){$(k).placeholder=v?'…'+v.slice(-4)+' (Дані задано)':'Очікує даних';}
 async function loadTg(){
  try{tgIds=await api('/api/telegram');tgState('token',tgIds.token_hint);
-  tgKeys.forEach(k=>{$(k).value='';idShow(k,false);});}catch(e){}
+  tgKeys.forEach(k=>{$(k).value='';tgState(k,tgIds[k]);});$('chat_id').required=!tgIds.chat_id;}catch(e){}
 }
 $('tgf').onsubmit=async e=>{e.preventDefault();
  // Збережених ID сторінка не отримала — порожнє поле стерло б їх
  if(tgIds.chat_id===undefined){msg('tgm','Збережені налаштування не завантажено — оновіть сторінку',false);return;}
  const d=new FormData(e.target);
- tgKeys.forEach(k=>{if(!$(k).value&&!eye(k).dataset.on)d.set(k,tgIds[k]||'');});   // сховане й порожнє — лишити як є
+ tgKeys.forEach(k=>{if(!$(k).value.trim())d.set(k,tgIds[k]||'');});   // порожнє — лишити як є
+ if($('group_id').value.trim()==='0')d.set('group_id','');
  try{const j=await api('/api/telegram',d);
   if(j.ok){$('token').value='';msg('tgm','Збережено ✅ Натисніть «Перевірити зв\'язок»',true);loadTg();refresh();}else msg('tgm',j.error,false);}catch(x){}
 };
