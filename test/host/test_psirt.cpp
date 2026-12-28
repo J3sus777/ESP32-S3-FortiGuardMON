@@ -360,6 +360,7 @@ static void reset()
     s_rep_retry_ms = 0;
     s_rep_last_key = 0;
     s_rep_last_ts = 0;
+    s_rep_parts = kRepPartAll;
     g_chunk = 1000;
     free(s_kev_sent);
     free(s_kev_fly);
@@ -2462,7 +2463,7 @@ static void test_report_clear()
     for (const char *bad : {"", "1", "4", "1441", "-5", "5.5", "abc", " 30", "4294967296", "00000000030"}) {
         err[0] = '\0';
         CHECK(!report_save_settings(in, err, sizeof(err), bad));
-        CHECK_EQ_STR(err, "Автоочищення звіту — від 5 до 1440 хвилин або 0, щоб вимкнути");
+        CHECK_EQ_STR(err, "Автоочищення звіту — від 5 до 1440 хвилин");
         CHECK(g_nvs["rep_set"] == old && !g_nvs.count("rep_clr") && s_rep.hour == 0 && s_rep_clear == 30);
     }
     in.hour = 24;
@@ -2505,6 +2506,115 @@ static void test_report_clear()
     CHECK(psirt_ver_request("77", kFortiOS, 0, "7.4.8"));
     CHECK(!g_tg.empty() && g_tg[0].temp == 0);
     s_rep_clear = cfg::kRepClearDefaultMin;
+}
+
+// Які частини звіту надіслано: 1 — Critical/High, 2 — Medium/Low, 4 — «Потребує оновлення»
+static int rep_parts_sent()
+{
+    const std::string t = all_text();
+    return (has(t, "📊 <b>Загальний звіт") ? 1 : 0) | (has(t, "📋 <b>") ? 2 : 0) | (has(t, "<b>Потребує оновлення</b>") ? 4 : 0);
+}
+
+// Перемикачі версій: плановий, повний за запитом, короткий
+static void test_report_parts()
+{
+    const struct {
+        int parts, sched, full;
+    } k[] = {{kRepPartAll, 7, 7}, {kRepPartFull, 3, 3}, {kRepPartBrief, 4, 7}, {0, 0, 3}};
+    for (const auto &c : k) {
+        set_report();
+        s_rep_parts = static_cast<uint8_t>(c.parts);
+        report_tick();
+        CHECK_EQ_INT(rep_parts_sent(), c.sched);
+        CHECK_EQ_INT(g_nvs.count("rep_key"), c.sched ? 1 : 0);   // не надсилався — період не позначено
+        CHECK(has(rep_js(), "⚠️ вимкнено обидві версії звіту") == !c.parts);
+        run_report(kRepFull);
+        CHECK_EQ_INT(rep_parts_sent(), c.full);
+        run_report(kRepUpdate);
+        CHECK_EQ_INT(rep_parts_sent(), 4);
+        run_report(kRepHigh);
+        CHECK_EQ_INT(rep_parts_sent(), 1);
+        run_report(kRepLow);
+        CHECK_EQ_INT(rep_parts_sent(), 2);
+    }
+}
+
+static void test_report_parts_nvs()
+{
+    set_report();
+    storage_set_blob("rep_set", &s_rep, sizeof(s_rep));   // NVS від 1.5.0: ключа rep_parts немає
+    const size_t old = g_nvs["rep_set"].size();
+    s_rep_parts = 0;
+    report_load();
+    CHECK_EQ_INT(s_rep_parts, kRepPartAll);
+    for (uint32_t v : {4u, 255u, 259u}) {   // хибне значення
+        storage_set_u32("rep_parts", v);
+        s_rep_parts = 0;
+        report_load();
+        CHECK_EQ_INT(s_rep_parts, kRepPartAll);
+    }
+    char err[160];
+    ReportSettings in = s_rep;
+    for (int v : {0, 1, 2, 3}) {
+        CHECK(report_save_settings(in, err, sizeof(err), nullptr, v));
+        CHECK(report_save_settings(in, err, sizeof(err)));   // стара сторінка перемикачів не надсилає
+        CHECK_EQ_INT(s_rep_parts, v);
+        s_rep_parts = 77;
+        report_load();   // перезапуск
+        CHECK_EQ_INT(s_rep_parts, v);
+        CHECK(has(rep_js(), std::string("\"full\":") + (v & 1 ? "true" : "false") + ",\"brief\":" + (v & 2 ? "true" : "false") + ","));
+        CHECK_EQ_INT(g_nvs["rep_set"].size(), old);   // 1.5.0 після відкату прочитає
+    }
+    // Помилка в іншому полі — перемикачі ті самі
+    in.hour = 24;
+    CHECK(!report_save_settings(in, err, sizeof(err), "60", 0));
+    CHECK_EQ_INT(s_rep_parts, 3);
+}
+
+// Час на сьогодні минув: увімкнули після «обидві вимкнено» — звіт наступного разу; інша зміна перемикачів розкладу не зсуває
+static void test_report_parts_sched()
+{
+    char err[160];
+    const struct {
+        int from, to;
+        bool now;
+    } k[] = {{0, 1, false}, {0, 2, false}, {0, 3, false}, {1, 3, true}, {2, 1, true}, {3, 2, true}};
+    for (const auto &c : k) {
+        set_report();   // щодня о 00:00
+        s_rep_parts = static_cast<uint8_t>(c.from);
+        CHECK(report_save_settings(s_rep, err, sizeof(err), nullptr, c.to));
+        report_tick();
+        CHECK(g_tg.empty() == !c.now);
+    }
+}
+
+// Вимкнене автоочищення пам'ятає час, зокрема коли в NVS від 1.5.0 є лише rep_clr
+static void test_report_clear_min()
+{
+    char err[160];
+    for (bool from150 : {false, true}) {
+        set_report();
+        storage_set_blob("rep_set", &s_rep, sizeof(s_rep));
+        if (from150) {
+            storage_set_u32("rep_clr", 45);
+        }
+        report_load();
+        if (!from150) {
+            CHECK(has(rep_js(), "\"clear\":30,\"clear_min\":30,"));
+            CHECK(report_save_settings(s_rep, err, sizeof(err), "45"));
+        }
+        CHECK(has(rep_js(), "\"clear\":45,\"clear_min\":45,"));
+        CHECK(report_save_settings(s_rep, err, sizeof(err), "0"));
+        CHECK(has(rep_js(), "\"clear\":0,\"clear_min\":45,"));
+        s_rep_clear = s_rep_clear_min = 77;
+        report_load();   // перезапуск
+        CHECK(has(rep_js(), "\"clear\":0,\"clear_min\":45,"));
+        CHECK(report_save_settings(s_rep, err, sizeof(err), "0"));   // ще раз вимкнено — час той самий
+        CHECK_EQ_INT(s_rep_clear_min, 45);
+    }
+    g_nvs.clear();
+    report_load();
+    CHECK(s_rep_clear == cfg::kRepClearDefaultMin && s_rep_clear_min == cfg::kRepClearDefaultMin);
 }
 
 // ---------------------------------------------------------------------------
@@ -2876,6 +2986,10 @@ int main()
         {"звірка з каталогом: звіт, черга", test_kev_check_busy},
         {"звірка з каталогом: 80 вразливостей", test_kev_check_many},
         {"автоочищення звіту: межі, збереження, види", test_report_clear},
+        {"автоочищення звіту: вимкнено — час не губиться", test_report_clear_min},
+        {"версії звіту: перемикачі", test_report_parts},
+        {"версії звіту: збереження", test_report_parts_nvs},
+        {"версії звіту: вимкнені не зсувають розклад", test_report_parts_sched},
         {"версія: розбір повідомлення", test_version_parse},
         {"версія: відповідь, кеш, зайнято", test_version_answer},
         {"версія: довгий перелік — два повідомлення", test_version_long},

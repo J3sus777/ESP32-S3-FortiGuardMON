@@ -56,9 +56,15 @@ struct ReportSettings {
 void report_get_settings(ReportSettings *out);
 // Версії продукту з налаштувань ("7.4.8, 7.2.11"), до cfg::kRepMaxVersions; повертає кількість, -1 — помилка формату
 int report_split(const char *in, char out[][16], int max);
-// clear — автоочищення звіту, хвилин, як його ввели ("0" — вимкнено); nullptr — не змінювати. Помилка в будь-якому полі —
-// не зберігається нічого
-bool report_save_settings(const ReportSettings &in, char *err, size_t err_size, const char *clear = nullptr);
+// Версії звіту, ввімкнені на вкладці «Звіт». Плановий звіт складається лише з них. Повний за запитом надсилає повну
+// версію завжди, а коротку після неї — якщо вона ввімкнена
+constexpr uint8_t kRepPartFull = 1;    // повна: Critical/High та Medium/Low
+constexpr uint8_t kRepPartBrief = 2;   // коротка: «Потребує оновлення»
+constexpr uint8_t kRepPartAll = kRepPartFull | kRepPartBrief;
+// clear — автоочищення звіту, хвилин, як його ввели ("0" — вимкнено); nullptr — не змінювати. parts — ввімкнені версії
+// (kRepPart…), -1 — не змінювати. Помилка в будь-якому полі — не зберігається нічого
+bool report_save_settings(const ReportSettings &in, char *err, size_t err_size, const char *clear = nullptr,
+                          int parts = -1);
 // Результат report_request
 enum RepReq {
     kRepReqOk,             // формування запущено
@@ -68,7 +74,7 @@ enum RepReq {
     kRepReqNoPw,           // не задано пароль звіту (auth_has_reppw: без нього звіт не надсилається нікому)
 };
 enum RepKind : uint8_t {
-    kRepFull,   // Critical/High, потім Medium/Low, наприкінці — короткий (плановий звіт — завжди такий)
+    kRepFull,   // Critical/High, потім Medium/Low, наприкінці — короткий; що саме з цього — kRepPart…
     kRepHigh,   // Critical і High
     kRepLow,    // Medium і Low
     kRepUpdate, // короткий («Need Update»): лише версії, про які є що сказати, без рядків вразливостей
